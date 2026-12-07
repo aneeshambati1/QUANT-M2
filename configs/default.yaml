@@ -9,3 +9,6 @@ risk:
 tax:
   stcg_rate: 0.20
   ltcg_rate: 0.125
+  ltcg_threshold: 125000
+  loss_carry_forward_years: 8
+  stt_rate: 0.001
