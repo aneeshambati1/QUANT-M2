@@ -1,0 +1,474 @@
+"""Cash and settlement ledger."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import List, Dict, Optional, Tuple
+from uuid import UUID, uuid4
+from dataclasses import dataclass, field
+from enum import Enum
+import logging
+
+from quant_next.core.exceptions import InsufficientFundsError, SettlementError
+
+logger = logging.getLogger(__name__)
+
+
+class CashTransactionType(Enum):
+    """Types of cash transactions."""
+    DEPOSIT = "deposit"
+    WITHDRAWAL = "withdrawal"
+    PURCHASE = "purchase"
+    SALE_PROCEEDS = "sale_proceeds"
+    DIVIDEND = "dividend"
+    FEES = "fees"
+    TAX_PAYMENT = "tax_payment"
+    ADVANCE_TAX = "advance_tax"
+    CORPORATE_ACTION = "corporate_action"
+    SETTLEMENT = "settlement"
+
+
+@dataclass(frozen=True)
+class CashTransaction:
+    """Immutable cash transaction record.
+    
+    Attributes:
+        transaction_id: Unique identifier
+        transaction_type: Type of transaction
+        amount: Transaction amount (positive = inflow, negative = outflow)
+        transaction_date: Date of transaction
+        settlement_date: Date when funds settle
+        description: Human-readable description
+        reference_id: Reference to related entity (order, fill, etc.)
+        running_balance: Balance after this transaction
+    """
+    transaction_id: UUID
+    transaction_type: CashTransactionType
+    amount: Decimal
+    transaction_date: date
+    settlement_date: date
+    description: str
+    reference_id: Optional[str] = None
+    running_balance: Decimal = Decimal('0')
+
+
+@dataclass
+class CashPosition:
+    """Current cash position snapshot.
+    
+    Attributes:
+        settled_cash: Cash available for immediate use
+        unsettled_receivables: Cash incoming but not yet settled
+        unsettled_payables: Cash outgoing but not yet settled
+        restricted_cash: Cash restricted (margin, collateral)
+        last_updated: Timestamp of last update
+    """
+    settled_cash: Decimal = Decimal('0')
+    unsettled_receivables: Decimal = Decimal('0')
+    unsettled_payables: Decimal = Decimal('0')
+    restricted_cash: Decimal = Decimal('0')
+    last_updated: datetime = field(default_factory=datetime.utcnow)
+    
+    @property
+    def total_cash(self) -> Decimal:
+        """Total cash including unsettled amounts."""
+        return self.settled_cash + self.unsettled_receivables
+    
+    @property
+    def available_cash(self) -> Decimal:
+        """Cash available for new purchases."""
+        return self.settled_cash - self.restricted_cash
+    
+    @property
+    def net_cash(self) -> Decimal:
+        """Net cash position (settled + receivables - payables - restricted)."""
+        return (
+            self.settled_cash + 
+            self.unsettled_receivables - 
+            self.unsettled_payables - 
+            self.restricted_cash
+        )
+
+
+class CashLedger:
+    """Cash and settlement ledger with complete audit trail.
+    
+    Tracks all cash movements with settlement dates and maintains
+    accurate buying power calculations.
+    
+    Key invariants:
+    - All transactions are immutable once recorded
+    - Running balance is maintained for audit
+    - Settlement dates are respected for buying power
+    - Restricted cash is tracked separately
+    - Negative settled cash is not allowed (except during settlement)
+    """
+    
+    def __init__(self, initial_balance: Decimal = Decimal('0')):
+        self._transactions: List[CashTransaction] = []
+        self._position = CashPosition(settled_cash=initial_balance)
+        self._pending_settlements: Dict[date, Tuple[Decimal, Decimal]] = {}  # date -> (receivable, payable)
+    
+    def deposit(self, amount: Decimal, transaction_date: date,
+               settlement_date: date, description: str = "Deposit",
+               reference_id: Optional[str] = None) -> CashTransaction:
+        """Record a cash deposit.
+        
+        Args:
+            amount: Deposit amount (must be positive)
+            transaction_date: Date of transaction
+            settlement_date: Date when funds become available
+            description: Transaction description
+            reference_id: Optional reference identifier
+            
+        Returns:
+            Created transaction record
+        """
+        if amount <= 0:
+            raise ValueError(f"Deposit amount must be positive, got {amount}")
+        
+        transaction = CashTransaction(
+            transaction_id=uuid4(),
+            transaction_type=CashTransactionType.DEPOSIT,
+            amount=amount,
+            transaction_date=transaction_date,
+            settlement_date=settlement_date,
+            description=description,
+            reference_id=reference_id
+        )
+        
+        self._record_transaction(transaction)
+        return transaction
+    
+    def withdraw(self, amount: Decimal, transaction_date: date,
+                settlement_date: date, description: str = "Withdrawal",
+                reference_id: Optional[str] = None) -> CashTransaction:
+        """Record a cash withdrawal.
+        
+        Args:
+            amount: Withdrawal amount (must be positive)
+            transaction_date: Date of transaction
+            settlement_date: Date when funds are withdrawn
+            description: Transaction description
+            reference_id: Optional reference identifier
+            
+        Returns:
+            Created transaction record
+            
+        Raises:
+            InsufficientFundsError: If insufficient settled cash
+        """
+        if amount <= 0:
+            raise ValueError(f"Withdrawal amount must be positive, got {amount}")
+        
+        if amount > self._position.available_cash:
+            raise InsufficientFundsError(
+                f"Insufficient cash for withdrawal: requested {amount}, "
+                f"available {self._position.available_cash}"
+            )
+        
+        transaction = CashTransaction(
+            transaction_id=uuid4(),
+            transaction_type=CashTransactionType.WITHDRAWAL,
+            amount=-amount,
+            transaction_date=transaction_date,
+            settlement_date=settlement_date,
+            description=description,
+            reference_id=reference_id
+        )
+        
+        self._record_transaction(transaction)
+        return transaction
+    
+    def record_purchase(self, amount: Decimal, transaction_date: date,
+                       settlement_date: date, description: str = "Purchase",
+                       reference_id: Optional[str] = None) -> CashTransaction:
+        """Record a purchase (cash outflow).
+        
+        Args:
+            amount: Purchase amount (must be positive)
+            transaction_date: Date of transaction
+            settlement_date: Settlement date
+            description: Transaction description
+            reference_id: Optional reference (order/fill ID)
+            
+        Returns:
+            Created transaction record
+        """
+        if amount <= 0:
+            raise ValueError(f"Purchase amount must be positive, got {amount}")
+        
+        transaction = CashTransaction(
+            transaction_id=uuid4(),
+            transaction_type=CashTransactionType.PURCHASE,
+            amount=-amount,
+            transaction_date=transaction_date,
+            settlement_date=settlement_date,
+            description=description,
+            reference_id=reference_id
+        )
+        
+        self._record_transaction(transaction)
+        return transaction
+    
+    def record_sale_proceeds(self, amount: Decimal, transaction_date: date,
+                            settlement_date: date, description: str = "Sale Proceeds",
+                            reference_id: Optional[str] = None) -> CashTransaction:
+        """Record sale proceeds (cash inflow).
+        
+        Args:
+            amount: Sale proceeds (must be positive)
+            transaction_date: Date of transaction
+            settlement_date: Settlement date
+            description: Transaction description
+            reference_id: Optional reference (order/fill ID)
+            
+        Returns:
+            Created transaction record
+        """
+        if amount <= 0:
+            raise ValueError(f"Sale proceeds must be positive, got {amount}")
+        
+        transaction = CashTransaction(
+            transaction_id=uuid4(),
+            transaction_type=CashTransactionType.SALE_PROCEEDS,
+            amount=amount,
+            transaction_date=transaction_date,
+            settlement_date=settlement_date,
+            description=description,
+            reference_id=reference_id
+        )
+        
+        self._record_transaction(transaction)
+        return transaction
+    
+    def record_fees(self, amount: Decimal, transaction_date: date,
+                   description: str = "Fees",
+                   reference_id: Optional[str] = None) -> CashTransaction:
+        """Record fees/charges (immediate cash outflow).
+        
+        Args:
+            amount: Fee amount (must be positive)
+            transaction_date: Date of charge
+            description: Fee description
+            reference_id: Optional reference
+            
+        Returns:
+            Created transaction record
+        """
+        if amount <= 0:
+            raise ValueError(f"Fee amount must be positive, got {amount}")
+        
+        transaction = CashTransaction(
+            transaction_id=uuid4(),
+            transaction_type=CashTransactionType.FEES,
+            amount=-amount,
+            transaction_date=transaction_date,
+            settlement_date=transaction_date,  # Fees settle immediately
+            description=description,
+            reference_id=reference_id
+        )
+        
+        self._record_transaction(transaction)
+        return transaction
+    
+    def record_tax_payment(self, amount: Decimal, payment_date: date,
+                          description: str = "Tax Payment",
+                          reference_id: Optional[str] = None) -> CashTransaction:
+        """Record tax payment.
+        
+        Args:
+            amount: Tax amount (must be positive)
+            payment_date: Date of payment
+            description: Payment description
+            reference_id: Optional reference
+            
+        Returns:
+            Created transaction record
+        """
+        if amount <= 0:
+            raise ValueError(f"Tax payment must be positive, got {amount}")
+        
+        transaction = CashTransaction(
+            transaction_id=uuid4(),
+            transaction_type=CashTransactionType.TAX_PAYMENT,
+            amount=-amount,
+            transaction_date=payment_date,
+            settlement_date=payment_date,
+            description=description,
+            reference_id=reference_id
+        )
+        
+        self._record_transaction(transaction)
+        return transaction
+    
+    def _record_transaction(self, transaction: CashTransaction) -> None:
+        """Internal method to record a transaction and update position."""
+        # Calculate running balance
+        if self._transactions:
+            prev_balance = self._transactions[-1].running_balance
+        else:
+            prev_balance = Decimal('0')
+        
+        # Create transaction with running balance
+        transaction_with_balance = CashTransaction(
+            transaction_id=transaction.transaction_id,
+            transaction_type=transaction.transaction_type,
+            amount=transaction.amount,
+            transaction_date=transaction.transaction_date,
+            settlement_date=transaction.settlement_date,
+            description=transaction.description,
+            reference_id=transaction.reference_id,
+            running_balance=prev_balance + transaction.amount
+        )
+        
+        self._transactions.append(transaction_with_balance)
+        
+        # Update pending settlements
+        if transaction.settlement_date not in self._pending_settlements:
+            self._pending_settlements[transaction.settlement_date] = (Decimal('0'), Decimal('0'))
+        
+        receivable, payable = self._pending_settlements[transaction.settlement_date]
+        if transaction.amount > 0:
+            receivable += transaction.amount
+        else:
+            payable += abs(transaction.amount)
+        
+        self._pending_settlements[transaction.settlement_date] = (receivable, payable)
+        
+        # Update position
+        self._update_position()
+        
+        logger.debug(
+            f"Recorded {transaction.transaction_type.value}: {transaction.amount} "
+            f"(balance: {transaction_with_balance.running_balance})"
+        )
+    
+    def _update_position(self) -> None:
+        """Update current cash position based on transactions."""
+        settled = Decimal('0')
+        receivables = Decimal('0')
+        payables = Decimal('0')
+        
+        today = date.today()
+        
+        for txn in self._transactions:
+            if txn.settlement_date <= today:
+                settled += txn.amount
+            elif txn.amount > 0:
+                receivables += txn.amount
+            else:
+                payables += abs(txn.amount)
+        
+        self._position = CashPosition(
+            settled_cash=settled,
+            unsettled_receivables=receivables,
+            unsettled_payables=payables,
+            restricted_cash=self._position.restricted_cash,
+            last_updated=datetime.utcnow()
+        )
+    
+    def get_position(self) -> CashPosition:
+        """Get current cash position.
+        
+        Returns:
+            Current cash position snapshot
+        """
+        self._update_position()
+        return self._position
+    
+    def get_buying_power(self, reserve_pct: Decimal = Decimal('0.01')) -> Decimal:
+        """Calculate available buying power.
+        
+        Args:
+            reserve_pct: Percentage to reserve (default 1%)
+            
+        Returns:
+            Available buying power
+        """
+        position = self.get_position()
+        available = position.available_cash
+        
+        # Apply reserve
+        reserve = available * reserve_pct
+        return max(Decimal('0'), available - reserve)
+    
+    def get_transactions(self, start_date: Optional[date] = None,
+                        end_date: Optional[date] = None,
+                        transaction_type: Optional[CashTransactionType] = None) -> List[CashTransaction]:
+        """Get filtered transaction history.
+        
+        Args:
+            start_date: Filter start date (inclusive)
+            end_date: Filter end date (inclusive)
+            transaction_type: Filter by type
+            
+        Returns:
+            List of matching transactions
+        """
+        result = []
+        
+        for txn in self._transactions:
+            if start_date and txn.transaction_date < start_date:
+                continue
+            if end_date and txn.transaction_date > end_date:
+                continue
+            if transaction_type and txn.transaction_type != transaction_type:
+                continue
+            result.append(txn)
+        
+        return result
+    
+    def reconcile(self, expected_balance: Decimal, as_of: date) -> bool:
+        """Reconcile ledger against expected balance.
+        
+        Args:
+            expected_balance: Expected settled cash balance
+            as_of: Reconciliation date
+            
+        Returns:
+            True if reconciled, False otherwise
+        """
+        # Calculate settled balance as of date
+        settled = Decimal('0')
+        for txn in self._transactions:
+            if txn.settlement_date <= as_of:
+                settled += txn.amount
+        
+        diff = abs(settled - expected_balance)
+        
+        if diff > Decimal('0.01'):  # Allow small rounding differences
+            logger.error(
+                f"Reconciliation failed: expected {expected_balance}, "
+                f"got {settled} (diff: {diff})"
+            )
+            return False
+        
+        logger.info(f"Reconciliation successful as of {as_of}")
+        return True
+    
+    def validate_invariants(self) -> List[str]:
+        """Validate ledger invariants.
+        
+        Returns:
+            List of validation errors (empty if valid)
+        """
+        errors = []
+        
+        # Check running balance consistency
+        running = Decimal('0')
+        for i, txn in enumerate(self._transactions):
+            running += txn.amount
+            if abs(running - txn.running_balance) > Decimal('0.0001'):
+                errors.append(
+                    f"Transaction {i}: Running balance mismatch. "
+                    f"Expected {running}, recorded {txn.running_balance}"
+                )
+        
+        # Check for negative settled cash (excluding normal settlement flows)
+        position = self.get_position()
+        if position.settled_cash < -Decimal('0.01'):
+            errors.append(
+                f"Negative settled cash: {position.settled_cash}"
+            )
+        
+        return errors
