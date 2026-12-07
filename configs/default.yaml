@@ -1,0 +1,11 @@
+database:
+  url: sqlite:///quant_next.db
+  echo: false
+
+risk:
+  max_position_pct: 0.05
+  max_sector_pct: 0.25
+
+tax:
+  stcg_rate: 0.20
+  ltcg_rate: 0.125
