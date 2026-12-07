@@ -1,0 +1,154 @@
+"""Integration tests for paper trading engine."""
+
+import pytest
+from datetime import date, timedelta
+from decimal import Decimal
+from uuid import uuid4
+
+from quant_next.paper.trading_engine import PaperTradingEngine
+from quant_next.paper.broker import PaperBrokerConfig
+
+
+class TestPaperTradingEngine:
+    """Integration tests for PaperTradingEngine."""
+    
+    def test_full_trading_day(self):
+        """Test a complete trading day cycle."""
+        engine = PaperTradingEngine(initial_cash=Decimal('1000000'))
+        security_id = uuid4()
+        
+        # Set market data
+        engine.update_market_data(
+            trade_date=date(2020, 1, 1),
+            prices={security_id: Decimal('100')},
+            volumes={security_id: 1000000}
+        )
+        
+        # Submit order via callback
+        def strategy(eng):
+            eng.submit_order(security_id, 'buy', Decimal('100'), Decimal('100'))
+        
+        engine.set_strategy(strategy)
+        
+        # Process day
+        result = engine.process_day()
+        
+        assert result.trade_date == date(2020, 1, 1)
+        assert result.orders_submitted >= 1
+    
+    def test_multi_day_backtest(self):
+        """Test multi-day backtest."""
+        engine = PaperTradingEngine(initial_cash=Decimal('100000'))
+        security_id = uuid4()
+        
+        # Generate simple price data
+        prices = {}
+        base_price = Decimal('100')
+        start = date(2020, 1, 1)
+        
+        for i in range(20):
+            d = start + timedelta(days=i)
+            if d.weekday() < 5:  # Skip weekends
+                prices[d] = base_price + Decimal(str(i))
+        
+        price_data = {security_id: prices}
+        
+        # Simple buy-and-hold strategy
+        bought = False
+        def strategy(eng):
+            nonlocal bought
+            if not bought:
+                eng.submit_order(security_id, 'buy', Decimal('100'), Decimal('100'))
+                bought = True
+        
+        engine.set_strategy(strategy)
+        
+        # Run backtest
+        results = engine.run_backtest(
+            start_date=date(2020, 1, 1),
+            end_date=date(2020, 1, 31),
+            price_data=price_data
+        )
+        
+        assert len(results) > 0
+        
+        # Check performance summary
+        summary = engine.get_performance_summary()
+        assert 'trading_days' in summary
+        assert summary['trading_days'] > 0
+    
+    def test_risk_authority_integration(self):
+        """Test that risk authority blocks oversized orders."""
+        engine = PaperTradingEngine(initial_cash=Decimal('10000'))
+        security_id = uuid4()
+        
+        engine.update_market_data(
+            trade_date=date(2020, 1, 1),
+            prices={security_id: Decimal('100')}
+        )
+        
+        # Try to buy way more than we can afford
+        order_id = engine.submit_order(
+            security_id=security_id,
+            side='buy',
+            quantity=Decimal('10000'),  # Needs 1M, have 10K
+            price=Decimal('100')
+        )
+        
+        # Should be rejected
+        assert order_id is None
+    
+    def test_portfolio_state_validation(self):
+        """Test portfolio state validation."""
+        engine = PaperTradingEngine()
+        
+        errors = engine.validate_state()
+        
+        # Fresh engine should have no errors
+        assert len(errors) == 0
+    
+    def test_state_save_and_inspect(self):
+        """Test state saving for restart recovery."""
+        import tempfile
+        import os
+        
+        engine = PaperTradingEngine(initial_cash=Decimal('500000'))
+        
+        # Save state
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+            temp_path = f.name
+        
+        try:
+            engine.save_state(temp_path)
+            
+            # Verify file exists
+            assert os.path.exists(temp_path)
+            
+            # Verify content
+            import json
+            with open(temp_path) as f:
+                state = json.load(f)
+            
+            assert 'saved_at' in state
+            assert 'portfolio_summary' in state
+        finally:
+            os.unlink(temp_path)
+    
+    def test_reset_functionality(self):
+        """Test engine reset."""
+        engine = PaperTradingEngine(initial_cash=Decimal('100000'))
+        security_id = uuid4()
+        
+        # Do some trading
+        engine.update_market_data(
+            trade_date=date(2020, 1, 1),
+            prices={security_id: Decimal('100')}
+        )
+        engine.submit_order(security_id, 'buy', Decimal('100'), Decimal('100'))
+        
+        # Reset
+        engine.reset()
+        
+        # Should be back to initial state
+        state = engine.get_portfolio_state()
+        assert state['portfolio_summary']['num_positions'] == 0
