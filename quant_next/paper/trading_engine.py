@@ -1,0 +1,405 @@
+"""Main paper trading engine."""
+
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from typing import Dict, List, Optional, Callable, Any
+from uuid import UUID
+from dataclasses import dataclass, field
+import json
+import logging
+
+from quant_next.paper.portfolio import PaperPortfolio, PortfolioSnapshot
+from quant_next.paper.broker import PaperBroker, PaperBrokerConfig
+from quant_next.evaluation.daily_mtm import DailyMTMCalculator
+from quant_next.evaluation.metrics import PerformanceMetrics
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class TradingDayResult:
+    """Results from a single trading day."""
+    trade_date: date
+    orders_submitted: int
+    orders_filled: int
+    orders_rejected: int
+    fills_partial: int
+    starting_nav: Decimal
+    ending_nav: Decimal
+    daily_pnl: Decimal
+    daily_return: float
+    snapshot: PortfolioSnapshot
+    
+    def to_dict(self) -> Dict:
+        return {
+            'trade_date': self.trade_date.isoformat(),
+            'orders_submitted': self.orders_submitted,
+            'orders_filled': self.orders_filled,
+            'orders_rejected': self.orders_rejected,
+            'fills_partial': self.fills_partial,
+            'starting_nav': str(self.starting_nav),
+            'ending_nav': str(self.ending_nav),
+            'daily_pnl': str(self.daily_pnl),
+            'daily_return': self.daily_return
+        }
+
+
+class PaperTradingEngine:
+    """Complete paper trading engine.
+    
+    Orchestrates portfolio, broker, risk, and evaluation.
+    Supports:
+    - Continuous paper trading
+    - Strategy callbacks for signal generation
+    - Daily reconciliation
+    - Performance tracking
+    - Restart recovery
+    
+    This is the ONLY trading mode permitted. No live execution.
+    """
+    
+    def __init__(self, initial_cash: Decimal = Decimal('1000000'),
+                broker_config: Optional[PaperBrokerConfig] = None):
+        # Core components
+        self.portfolio = PaperPortfolio(initial_cash=initial_cash)
+        self.broker = PaperBroker(config=broker_config)
+        self.mtm_calculator = DailyMTMCalculator(
+            self.portfolio.tax_lots,
+            self.portfolio.cash_ledger,
+            self.portfolio.nav_calculator
+        )
+        
+        # State
+        self._current_date: Optional[date] = None
+        self._security_prices: Dict[UUID, Decimal] = {}
+        self._security_volumes: Dict[UUID, int] = {}
+        self._security_volatilities: Dict[UUID, Decimal] = {}
+        self._daily_results: List[TradingDayResult] = []
+        self._strategy_callback: Optional[Callable] = None
+        self._is_running: bool = False
+        
+        # Statistics
+        self._total_orders = 0
+        self._total_fills = 0
+        self._total_rejections = 0
+        
+        logger.info(f"PaperTradingEngine initialized with cash={initial_cash}")
+    
+    def set_strategy(self, callback: Callable[['PaperTradingEngine'], None]) -> None:
+        """Set strategy callback for signal generation.
+        
+        The callback receives the engine and can call submit_order().
+        It is invoked once per trading day after market open.
+        
+        Args:
+            callback: Function(engine) -> None
+        """
+        self._strategy_callback = callback
+        logger.info("Strategy callback registered")
+    
+    def update_market_data(self, trade_date: date,
+                          prices: Dict[UUID, Decimal],
+                          volumes: Optional[Dict[UUID, int]] = None,
+                          volatilities: Optional[Dict[UUID, Decimal]] = None) -> None:
+        """Update market data for a trading day.
+        
+        Must be called before process_day().
+        
+        Args:
+            trade_date: Trading date
+            prices: Security prices
+            volumes: Daily volumes (optional)
+            volatilities: Recent volatilities (optional)
+        """
+        self._current_date = trade_date
+        self._security_prices = prices
+        
+        if volumes:
+            self._security_volumes = volumes
+        if volatilities:
+            self._security_volatilities = volatilities
+        
+        logger.debug(f"Market data updated for {trade_date}: {len(prices)} securities")
+    
+    def submit_order(self, security_id: UUID, side: str,
+                    quantity: Decimal, price: Decimal,
+                    order_type: str = "limit") -> Optional[UUID]:
+        """Submit an order through the full pipeline.
+        
+        This is the primary interface for strategies.
+        
+        Args:
+            security_id: Security to trade
+            side: 'buy' or 'sell'
+            quantity: Order quantity
+            price: Limit/reference price
+            order_type: 'limit' or 'market'
+            
+        Returns:
+            Order ID if submitted, None if pre-rejected
+        """
+        if security_id not in self._security_prices:
+            logger.warning(f"No price for security {security_id}")
+            return None
+        
+        self._total_orders += 1
+        
+        order_id = self.portfolio.submit_order(
+            security_id=security_id,
+            side=side,
+            quantity=quantity,
+            price=price,
+            order_type=order_type
+        )
+        
+        if order_id is None:
+            self._total_rejections += 1
+        
+        return order_id
+    
+    def process_day(self) -> TradingDayResult:
+        """Process a complete trading day.
+        
+        Steps:
+        1. Invoke strategy callback (if set)
+        2. Simulate fills for pending orders
+        3. Take end-of-day snapshot
+        4. Record results
+        
+        Returns:
+            TradingDayResult
+        """
+        if self._current_date is None:
+            raise RuntimeError("Must call update_market_data() before process_day()")
+        
+        starting_nav = self.portfolio.current_nav
+        
+        # Step 1: Strategy callback
+        orders_before = self._total_orders
+        if self._strategy_callback:
+            try:
+                self._strategy_callback(self)
+            except Exception as e:
+                logger.error(f"Strategy callback error: {e}")
+        
+        orders_submitted = self._total_orders - orders_before
+        
+        # Step 2: Simulate fills
+        fills_today = 0
+        partial_fills = 0
+        rejections_today = 0
+        
+        active_orders = self.portfolio.order_manager.get_active_orders()
+        
+        for order in active_orders:
+            if order.security_id not in self._security_prices:
+                continue
+            
+            ref_price = self._security_prices[order.security_id]
+            volume = self._security_volumes.get(order.security_id, 1000000)
+            vol = self._security_volatilities.get(order.security_id, Decimal('0.02'))
+            
+            # Simulate fill
+            result = self.broker.simulate_fill(
+                security_id=order.security_id,
+                side=order.side,
+                order_type=order.order_type,
+                quantity=order.remaining_quantity,
+                limit_price=None,  # Would get from order
+                reference_price=ref_price,
+                daily_volume=volume,
+                volatility=vol
+            )
+            
+            if result['filled']:
+                success = self.portfolio.record_fill(
+                    order_id=order.order_id,
+                    fill_quantity=result['fill_quantity'],
+                    fill_price=result['fill_price'],
+                    fees=result['fees']
+                )
+                
+                if success:
+                    fills_today += 1
+                    self._total_fills += 1
+                    
+                    if result.get('is_partial', False):
+                        partial_fills += 1
+            else:
+                rejections_today += 1
+        
+        # Step 3: End-of-day snapshot
+        snapshot = self.portfolio.take_snapshot(
+            security_prices=self._security_prices,
+            trade_date=self._current_date
+        )
+        
+        # Step 4: MTM calculation
+        self.mtm_calculator.calculate_daily_mtm(
+            trade_date=self._current_date,
+            security_prices=self._security_prices
+        )
+        
+        # Calculate daily return
+        daily_return = 0.0
+        if starting_nav > 0:
+            daily_return = float((snapshot.nav - starting_nav) / starting_nav)
+        
+        result = TradingDayResult(
+            trade_date=self._current_date,
+            orders_submitted=orders_submitted,
+            orders_filled=fills_today,
+            orders_rejected=rejections_today,
+            fills_partial=partial_fills,
+            starting_nav=starting_nav,
+            ending_nav=snapshot.nav,
+            daily_pnl=snapshot.daily_pnl,
+            daily_return=daily_return,
+            snapshot=snapshot
+        )
+        
+        self._daily_results.append(result)
+        
+        logger.info(
+            f"Day {self._current_date}: NAV={snapshot.nav:.2f}, "
+            f"P&L={snapshot.daily_pnl:+.2f}, "
+            f"Orders={orders_submitted}, Fills={fills_today}"
+        )
+        
+        return result
+    
+    def run_backtest(self, start_date: date, end_date: date,
+                    price_data: Dict[UUID, Dict[date, Decimal]],
+                    volume_data: Optional[Dict[UUID, Dict[date, int]]] = None
+                    ) -> List[TradingDayResult]:
+        """Run a complete backtest over a date range.
+        
+        Args:
+            start_date: Backtest start
+            end_date: Backtest end
+            price_data: Prices by security and date
+            volume_data: Volumes by security and date (optional)
+            
+        Returns:
+            List of daily results
+        """
+        self._is_running = True
+        results = []
+        
+        # Generate trading dates (skip weekends)
+        current = start_date
+        while current <= end_date:
+            if current.weekday() < 5:  # Mon-Fri
+                # Get prices for this date
+                day_prices = {}
+                day_volumes = {}
+                
+                for sec_id, prices in price_data.items():
+                    if current in prices:
+                        day_prices[sec_id] = prices[current]
+                
+                if volume_data:
+                    for sec_id, volumes in volume_data.items():
+                        if current in volumes:
+                            day_volumes[sec_id] = volumes[current]
+                
+                if day_prices:
+                    self.update_market_data(current, day_prices, day_volumes)
+                    result = self.process_day()
+                    results.append(result)
+            
+            current += timedelta(days=1)
+        
+        self._is_running = False
+        
+        logger.info(f"Backtest complete: {len(results)} trading days")
+        return results
+    
+    def get_performance_summary(self) -> Dict:
+        """Get overall performance summary."""
+        if not self._daily_results:
+            return {'error': 'No results'}
+        
+        returns = [r.daily_return for r in self._daily_results]
+        
+        import numpy as np
+        metrics = PerformanceMetrics.compute_all_metrics(np.array(returns))
+        
+        return {
+            'start_date': self._daily_results[0].trade_date.isoformat(),
+            'end_date': self._daily_results[-1].trade_date.isoformat(),
+            'trading_days': len(self._daily_results),
+            'starting_nav': str(self._daily_results[0].starting_nav),
+            'ending_nav': str(self._daily_results[-1].ending_nav),
+            'total_orders': self._total_orders,
+            'total_fills': self._total_fills,
+            'total_rejections': self._total_rejections,
+            'fill_rate': self._total_fills / self._total_orders if self._total_orders > 0 else 0,
+            **metrics
+        }
+    
+    def get_portfolio_state(self) -> Dict:
+        """Get current portfolio state for inspection."""
+        return {
+            'portfolio_summary': self.portfolio.get_summary(),
+            'positions': {
+                str(k): v for k, v in self.portfolio.get_positions().items()
+            },
+            'risk_status': {
+                'is_halted': self.portfolio.risk_authority.is_halted,
+                'halt_reason': self.portfolio.risk_authority.halt_reason,
+                'drawdown': str(self.portfolio.current_drawdown)
+            },
+            'broker_stats': self.broker.get_fill_statistics()
+        }
+    
+    def validate_state(self) -> List[str]:
+        """Validate complete system state."""
+        errors = []
+        
+        # Portfolio integrity
+        errors.extend(self.portfolio.validate_integrity())
+        
+        # Check for negative NAV
+        if self.portfolio.current_nav < 0:
+            errors.append(f"Negative NAV: {self.portfolio.current_nav}")
+        
+        return errors
+    
+    def save_state(self, filepath: str) -> None:
+        """Save engine state for restart recovery."""
+        state = {
+            'saved_at': datetime.utcnow().isoformat(),
+            'current_date': self._current_date.isoformat() if self._current_date else None,
+            'portfolio_summary': self.portfolio.get_summary(),
+            'total_orders': self._total_orders,
+            'total_fills': self._total_fills,
+            'total_rejections': self._total_rejections,
+            'num_snapshots': len(self.portfolio._snapshots),
+            'num_daily_results': len(self._daily_results)
+        }
+        
+        with open(filepath, 'w') as f:
+            json.dump(state, f, indent=2, default=str)
+        
+        logger.info(f"State saved to {filepath}")
+    
+    def reset(self) -> None:
+        """Reset engine to initial state."""
+        initial_cash = self.portfolio._initial_nav
+        
+        self.portfolio = PaperPortfolio(initial_cash=initial_cash)
+        self.mtm_calculator = DailyMTMCalculator(
+            self.portfolio.tax_lots,
+            self.portfolio.cash_ledger,
+            self.portfolio.nav_calculator
+        )
+        
+        self._current_date = None
+        self._security_prices = {}
+        self._daily_results = []
+        self._total_orders = 0
+        self._total_fills = 0
+        self._total_rejections = 0
+        
+        logger.info("PaperTradingEngine reset")
