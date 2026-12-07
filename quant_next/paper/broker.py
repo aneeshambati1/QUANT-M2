@@ -1,0 +1,270 @@
+"""Paper broker with realistic fill simulation."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Dict, Optional, List, Tuple
+from uuid import UUID
+from dataclasses import dataclass
+import random
+import logging
+
+from quant_next.execution.events import OrderSide, OrderType, OrderStatus
+from quant_next.execution.simulator import ExecutionSimulator, SimulatorConfig
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class PaperBrokerConfig:
+    """Configuration for paper broker simulation.
+    
+    All parameters should be calibrated from real execution data
+    before using for research validation.
+    """
+    # Spread model
+    base_spread_bps: Decimal = Decimal('10')      # 10 bps base spread
+    spread_vol_multiplier: Decimal = Decimal('2')  # Spread widens with vol
+    
+    # Slippage model
+    base_slippage_bps: Decimal = Decimal('5')     # 5 bps base slippage
+    slippage_uncertainty_bps: Decimal = Decimal('3')  # Random component
+    
+    # Impact model
+    impact_coefficient: Decimal = Decimal('0.1')
+    impact_exponent: Decimal = Decimal('0.5')     # Square-root impact
+    
+    # Fill probability
+    limit_fill_probability: Decimal = Decimal('0.85')
+    market_fill_probability: Decimal = Decimal('0.99')
+    
+    # Partial fills
+    partial_fill_probability: Decimal = Decimal('0.15')
+    min_partial_fill_ratio: Decimal = Decimal('0.3')
+    
+    # Circuit breaker
+    circuit_lock_probability: Decimal = Decimal('0.01')
+    
+    # Fees
+    brokerage_rate: Decimal = Decimal('0.0003')   # 3 bps
+    min_brokerage: Decimal = Decimal('20')        # ₹20 minimum
+    
+    # Random seed for reproducibility
+    random_seed: Optional[int] = None
+
+
+class PaperBroker:
+    """Paper broker simulating realistic execution.
+    
+    Models:
+    - Bid-ask spread
+    - Market impact
+    - Slippage
+    - Partial fills
+    - Circuit locks
+    - Brokerage fees
+    
+    Does NOT assume every order fills at displayed price.
+    All parameters should be calibrated from real data.
+    """
+    
+    def __init__(self, config: Optional[PaperBrokerConfig] = None):
+        self.config = config or PaperBrokerConfig()
+        
+        # Set random seed for reproducibility
+        if self.config.random_seed is not None:
+            random.seed(self.config.random_seed)
+        
+        # Track simulated fills
+        self._fill_history: List[Dict] = []
+        self._circuit_locked: Dict[UUID, bool] = {}
+        
+        logger.info("PaperBroker initialized")
+    
+    def set_circuit_lock(self, security_id: UUID, locked: bool) -> None:
+        """Set circuit lock status for a security."""
+        self._circuit_locked[security_id] = locked
+    
+    def simulate_fill(self, security_id: UUID, side: OrderSide,
+                     order_type: OrderType, quantity: Decimal,
+                     limit_price: Optional[Decimal],
+                     reference_price: Decimal,
+                     daily_volume: int,
+                     volatility: Decimal) -> Dict:
+        """Simulate order fill.
+        
+        Args:
+            security_id: Security being traded
+            side: Buy or sell
+            order_type: Market or limit
+            quantity: Order quantity
+            limit_price: Limit price (None for market orders)
+            reference_price: Current/reference market price
+            daily_volume: Daily trading volume
+            volatility: Recent volatility (for spread/impact scaling)
+            
+        Returns:
+            Fill result dictionary with keys:
+            - filled: bool
+            - fill_quantity: Decimal
+            - fill_price: Decimal
+            - fees: Decimal
+            - reason: str (if not filled)
+        """
+        # Check circuit lock
+        if self._circuit_locked.get(security_id, False):
+            if side == OrderSide.BUY:
+                return self._no_fill("Upper circuit lock")
+            else:
+                return self._no_fill("Lower circuit lock")
+        
+        # Determine fill probability
+        if order_type == OrderType.MARKET:
+            fill_prob = float(self.config.market_fill_probability)
+        else:
+            fill_prob = float(self.config.limit_fill_probability)
+            
+            # Adjust for limit price vs market
+            if limit_price:
+                if side == OrderSide.BUY and limit_price < reference_price:
+                    # Below market - less likely to fill
+                    price_diff = (reference_price - limit_price) / reference_price
+                    fill_prob *= max(0.1, 1 - float(price_diff) * 10)
+                elif side == OrderSide.SELL and limit_price > reference_price:
+                    # Above market - less likely to fill
+                    price_diff = (limit_price - reference_price) / reference_price
+                    fill_prob *= max(0.1, 1 - float(price_diff) * 10)
+        
+        # Roll for fill
+        if random.random() > fill_prob:
+            return self._no_fill("No fill (probability)")
+        
+        # Calculate fill quantity (possibly partial)
+        fill_quantity = quantity
+        if random.random() < float(self.config.partial_fill_probability):
+            min_ratio = float(self.config.min_partial_fill_ratio)
+            ratio = random.uniform(min_ratio, 1.0)
+            fill_quantity = (quantity * Decimal(str(ratio))).quantize(Decimal('1'))
+        
+        # Calculate fill price
+        fill_price = self._calculate_fill_price(
+            side, order_type, limit_price, reference_price,
+            fill_quantity, daily_volume, volatility
+        )
+        
+        # Calculate fees
+        fees = self._calculate_fees(fill_quantity, fill_price)
+        
+        result = {
+            'filled': True,
+            'fill_quantity': fill_quantity,
+            'fill_price': fill_price,
+            'fees': fees,
+            'is_partial': fill_quantity < quantity,
+            'slippage': abs(fill_price - reference_price),
+            'reference_price': reference_price
+        }
+        
+        self._fill_history.append(result)
+        
+        logger.debug(
+            f"Simulated fill: {side.value} {fill_quantity}/{quantity} @ "
+            f"{fill_price} (ref={reference_price})"
+        )
+        
+        return result
+    
+    def _calculate_fill_price(self, side: OrderSide, order_type: OrderType,
+                             limit_price: Optional[Decimal],
+                             reference_price: Decimal,
+                             quantity: Decimal, daily_volume: int,
+                             volatility: Decimal) -> Decimal:
+        """Calculate realistic fill price."""
+        # Base price
+        if order_type == OrderType.LIMIT and limit_price:
+            base_price = limit_price
+        else:
+            base_price = reference_price
+        
+        # Spread component
+        spread_bps = self.config.base_spread_bps * (
+            1 + float(volatility) * float(self.config.spread_vol_multiplier)
+        )
+        spread = base_price * spread_bps / Decimal('10000')
+        
+        # Impact component
+        if daily_volume > 0:
+            participation = float(quantity) / daily_volume
+            impact = (
+                base_price * 
+                float(self.config.impact_coefficient) * 
+                (participation ** float(self.config.impact_exponent))
+            )
+        else:
+            impact = base_price * Decimal('0.001')  # Default 10bps
+        
+        # Slippage (random)
+        slippage_bps = random.gauss(
+            float(self.config.base_slippage_bps),
+            float(self.config.slippage_uncertainty_bps)
+        )
+        slippage = base_price * Decimal(str(abs(slippage_bps))) / Decimal('10000')
+        
+        # Apply based on side
+        if side == OrderSide.BUY:
+            # Buying: pay spread + impact + slippage
+            fill_price = base_price + spread / 2 + impact + slippage
+        else:
+            # Selling: receive mid minus spread/2, minus impact, minus slippage
+            fill_price = base_price - spread / 2 - impact - slippage
+        
+        # Ensure positive
+        return max(fill_price, Decimal('0.01')).quantize(Decimal('0.05'))
+    
+    def _calculate_fees(self, quantity: Decimal, price: Decimal) -> Decimal:
+        """Calculate transaction fees."""
+        notional = quantity * price
+        
+        # Brokerage
+        brokerage = max(
+            notional * self.config.brokerage_rate,
+            self.config.min_brokerage
+        )
+        
+        # STT (simplified - 0.1% for delivery)
+        stt = notional * Decimal('0.001')
+        
+        # Other charges (exchange, SEBI, stamp duty) - simplified
+        other = notional * Decimal('0.0005')
+        
+        total = brokerage + stt + other
+        return total.quantize(Decimal('0.01'))
+    
+    def _no_fill(self, reason: str) -> Dict:
+        """Return no-fill result."""
+        return {
+            'filled': False,
+            'fill_quantity': Decimal('0'),
+            'fill_price': Decimal('0'),
+            'fees': Decimal('0'),
+            'reason': reason
+        }
+    
+    def get_fill_statistics(self) -> Dict:
+        """Get statistics on simulated fills."""
+        if not self._fill_history:
+            return {'total_fills': 0}
+        
+        filled = [f for f in self._fill_history if f['filled']]
+        partial = [f for f in filled if f.get('is_partial', False)]
+        
+        slippages = [float(f['slippage']) for f in filled]
+        
+        return {
+            'total_attempts': len(self._fill_history),
+            'total_fills': len(filled),
+            'fill_rate': len(filled) / len(self._fill_history),
+            'partial_fills': len(partial),
+            'partial_fill_rate': len(partial) / len(filled) if filled else 0,
+            'avg_slippage': sum(slippages) / len(slippages) if slippages else 0,
+            'max_slippage': max(slippages) if slippages else 0
+        }
