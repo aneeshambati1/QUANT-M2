@@ -1,0 +1,61 @@
+# QUANT-NEXT Risk Limits Configuration
+# 
+# IMPORTANT: These are EXAMPLE limits for development/testing.
+# Production limits must be reviewed and approved by risk management.
+# All limits are subject to change based on market conditions and
+# portfolio characteristics.
+
+limits:
+  position_size:
+    threshold: 0.05  # 5% of NAV per position
+    severity: hard
+    scope: security
+    description: "Maximum single position size"
+  
+  sector_concentration:
+    threshold: 0.25  # 25% of NAV per sector
+    severity: hard
+    scope: sector
+    description: "Maximum sector exposure"
+  
+  gross_exposure:
+    threshold: 1.0  # 100% of NAV
+    severity: hard
+    scope: portfolio
+    description: "Maximum gross exposure"
+  
+  drawdown:
+    threshold: 0.15  # 15% peak-to-trough
+    severity: critical
+    scope: portfolio
+    description: "Maximum allowable drawdown before halt"
+  
+  cash_reserve:
+    threshold: 0.05  # 5% minimum cash
+    severity: hard
+    scope: portfolio
+    description: "Minimum cash reserve"
+  
+  liquidity_days:
+    threshold: 5  # 5 days to liquidate
+    severity: hard
+    scope: security
+    description: "Maximum days to exit position at stressed ADV"
+  
+  turnover_daily:
+    threshold: 0.20  # 20% daily turnover
+    severity: soft
+    scope: portfolio
+    description: "Maximum daily portfolio turnover"
+
+# Approval metadata
+metadata:
+  approved_by: "risk_team"
+  approved_date: "2026-12-07"
+  version: "1.0"
+  review_frequency: "quarterly"
+  notes: |
+    Initial configuration for paper trading.
+    Must be reviewed before any live deployment.
+    Limits should be tightened for production based on
+    backtesting results and risk tolerance assessment.
