@@ -1,0 +1,264 @@
+"""Order lifecycle management."""
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Optional, List, Dict
+from uuid import UUID, uuid4
+import logging
+
+from quant_next.execution.events import (
+    OrderCreatedEvent, OrderSubmittedEvent, OrderCancelledEvent,
+    OrderRejectedEvent, FillReceivedEvent,
+    OrderSide, OrderType, OrderStatus, EventType
+)
+from quant_next.execution.event_store import EventStore
+from quant_next.core.exceptions import OrderError, ExecutionError
+
+logger = logging.getLogger(__name__)
+
+
+class OrderManager:
+    """Manage order lifecycle through event sourcing.
+    
+    All order state changes go through the event store.
+    Direct state mutation is forbidden.
+    """
+    
+    def __init__(self, event_store: EventStore):
+        self.event_store = event_store
+        self._client_order_counter: Dict[str, int] = {}
+    
+    def create_order(self, security_id: UUID, side: OrderSide,
+                    order_type: OrderType, quantity: Decimal,
+                    price: Optional[Decimal] = None,
+                    time_in_force: str = "DAY",
+                    client_order_id: Optional[str] = None) -> UUID:
+        """Create a new order.
+        
+        Args:
+            security_id: Security to trade
+            side: Buy or sell
+            order_type: Market, limit, etc.
+            quantity: Order quantity
+            price: Limit price (required for limit orders)
+            time_in_force: DAY, GTC, etc.
+            client_order_id: Optional client reference
+            
+        Returns:
+            Order ID
+            
+        Raises:
+            OrderError: If order parameters are invalid
+        """
+        # Validate parameters
+        if quantity <= 0:
+            raise OrderError(f"Quantity must be positive, got {quantity}")
+        
+        if order_type == OrderType.LIMIT and price is None:
+            raise OrderError("Limit order requires price")
+        
+        if price is not None and price <= 0:
+            raise OrderError(f"Price must be positive, got {price}")
+        
+        # Generate client order ID if not provided
+        if client_order_id is None:
+            prefix = f"{side.value[0].upper()}{order_type.value[0].upper()}"
+            counter = self._client_order_counter.get(prefix, 0) + 1
+            self._client_order_counter[prefix] = counter
+            client_order_id = f"{prefix}-{counter:06d}"
+        
+        order_id = uuid4()
+        
+        event = OrderCreatedEvent(
+            event_id=uuid4(),
+            event_type=EventType.ORDER_CREATED,
+            timestamp=datetime.utcnow(),
+            order_id=order_id,
+            security_id=security_id,
+            sequence_number=0,  # Will be assigned by store
+            side=side,
+            order_type=order_type,
+            quantity=quantity,
+            price=price,
+            time_in_force=time_in_force,
+            client_order_id=client_order_id
+        )
+        
+        self.event_store.append(event)
+        logger.info(f"Created order {order_id}: {side.value} {quantity} @ {price}")
+        
+        return order_id
+    
+    def submit_order(self, order_id: UUID, 
+                    broker_order_id: Optional[str] = None) -> None:
+        """Submit order to venue.
+        
+        Args:
+            order_id: Order to submit
+            broker_order_id: Broker-assigned ID
+            
+        Raises:
+            OrderError: If order cannot be submitted
+        """
+        state = self.event_store.get_order_state(order_id)
+        if state is None:
+            raise OrderError(f"Order {order_id} not found")
+        
+        if state.status != OrderStatus.CREATED:
+            raise OrderError(
+                f"Cannot submit order in status {state.status.value}"
+            )
+        
+        event = OrderSubmittedEvent(
+            event_id=uuid4(),
+            event_type=EventType.ORDER_SUBMITTED,
+            timestamp=datetime.utcnow(),
+            order_id=order_id,
+            security_id=state.security_id,
+            sequence_number=0,
+            broker_order_id=broker_order_id
+        )
+        
+        self.event_store.append(event)
+        logger.info(f"Submitted order {order_id}")
+    
+    def record_fill(self, order_id: UUID, fill_quantity: Decimal,
+                   fill_price: Decimal, fees: Decimal = Decimal('0'),
+                   broker_fill_id: Optional[str] = None) -> None:
+        """Record a fill against an order.
+        
+        Handles partial fills correctly. Each fill is a separate event.
+        
+        Args:
+            order_id: Order being filled
+            fill_quantity: Quantity filled
+            fill_price: Fill price
+            fees: Fees for this fill
+            broker_fill_id: Broker's fill reference
+            
+        Raises:
+            ExecutionError: If fill is invalid
+        """
+        state = self.event_store.get_order_state(order_id)
+        if state is None:
+            raise ExecutionError(f"Order {order_id} not found")
+        
+        if not state.is_active:
+            raise ExecutionError(
+                f"Cannot fill order in terminal status {state.status.value}"
+            )
+        
+        if fill_quantity <= 0:
+            raise ExecutionError(f"Fill quantity must be positive, got {fill_quantity}")
+        
+        if fill_quantity > state.remaining_quantity:
+            raise ExecutionError(
+                f"Fill quantity {fill_quantity} exceeds remaining {state.remaining_quantity}"
+            )
+        
+        is_partial = fill_quantity < state.remaining_quantity
+        
+        event = FillReceivedEvent(
+            event_id=uuid4(),
+            event_type=EventType.FILL_RECEIVED,
+            timestamp=datetime.utcnow(),
+            order_id=order_id,
+            security_id=state.security_id,
+            sequence_number=0,
+            fill_quantity=fill_quantity,
+            fill_price=fill_price,
+            fees=fees,
+            broker_fill_id=broker_fill_id,
+            is_partial=is_partial
+        )
+        
+        self.event_store.append(event)
+        logger.info(
+            f"Fill recorded for {order_id}: {fill_quantity} @ {fill_price} "
+            f"({'partial' if is_partial else 'complete'})"
+        )
+    
+    def cancel_order(self, order_id: UUID, reason: str = "") -> None:
+        """Cancel an order.
+        
+        Args:
+            order_id: Order to cancel
+            reason: Cancellation reason
+            
+        Raises:
+            OrderError: If order cannot be cancelled
+        """
+        state = self.event_store.get_order_state(order_id)
+        if state is None:
+            raise OrderError(f"Order {order_id} not found")
+        
+        if state.is_terminal:
+            raise OrderError(
+                f"Cannot cancel order in terminal status {state.status.value}"
+            )
+        
+        event = OrderCancelledEvent(
+            event_id=uuid4(),
+            event_type=EventType.ORDER_CANCELLED,
+            timestamp=datetime.utcnow(),
+            order_id=order_id,
+            security_id=state.security_id,
+            sequence_number=0,
+            cancelled_quantity=state.remaining_quantity,
+            reason=reason
+        )
+        
+        self.event_store.append(event)
+        logger.info(f"Cancelled order {order_id}: {reason}")
+    
+    def reject_order(self, order_id: UUID, reason: str) -> None:
+        """Reject an order.
+        
+        Args:
+            order_id: Order to reject
+            reason: Rejection reason
+            
+        Raises:
+            OrderError: If order cannot be rejected
+        """
+        state = self.event_store.get_order_state(order_id)
+        if state is None:
+            raise OrderError(f"Order {order_id} not found")
+        
+        if state.status not in {OrderStatus.CREATED, OrderStatus.SUBMITTED}:
+            raise OrderError(
+                f"Cannot reject order in status {state.status.value}"
+            )
+        
+        event = OrderRejectedEvent(
+            event_id=uuid4(),
+            event_type=EventType.ORDER_REJECTED,
+            timestamp=datetime.utcnow(),
+            order_id=order_id,
+            security_id=state.security_id,
+            sequence_number=0,
+            rejection_reason=reason
+        )
+        
+        self.event_store.append(event)
+        logger.info(f"Rejected order {order_id}: {reason}")
+    
+    def get_order(self, order_id: UUID):
+        """Get current order state."""
+        return self.event_store.get_order_state(order_id)
+    
+    def get_active_orders(self, security_id: Optional[UUID] = None):
+        """Get all active orders, optionally filtered by security."""
+        orders = self.event_store.get_active_orders()
+        if security_id:
+            orders = [o for o in orders if o.security_id == security_id]
+        return orders
+    
+    def get_pending_buy_quantity(self, security_id: UUID) -> Decimal:
+        """Get total pending buy quantity for a security.
+        
+        Critical for risk calculations: pending buys count toward
+        exposure at all reachable fill vertices.
+        """
+        exposure = self.event_store.get_pending_buy_exposure(security_id)
+        return exposure.get(security_id, Decimal('0'))
