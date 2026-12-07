@@ -1,0 +1,51 @@
+"""Evaluation module for QUANT-NEXT."""
+
+from .metrics import PerformanceMetrics
+from .walk_forward import WalkForwardValidator, WalkForwardSplit, WalkForwardResult
+from .purging import PurgingEngine, DependenceEstimator
+from .baselines import (
+    BaselineStrategy, BuyAndHoldBaseline, CashBaseline,
+    MomentumBaseline, ZeroComplexityBenchmark
+)
+from .experiment_manifest import ExperimentManifest, ManifestBuilder
+from .evidence_registry import (
+    EvidenceRegistry, HypothesisRecord, ExperimentRecord,
+    HypothesisStatus, EvidenceGrade
+)
+from .daily_mtm import DailyMTMCalculator, DailyMTMRecord
+
+__all__ = [
+    # Metrics
+    'PerformanceMetrics',
+    
+    # Walk-forward
+    'WalkForwardValidator',
+    'WalkForwardSplit',
+    'WalkForwardResult',
+    
+    # Purging
+    'PurgingEngine',
+    'DependenceEstimator',
+    
+    # Baselines
+    'BaselineStrategy',
+    'BuyAndHoldBaseline',
+    'CashBaseline',
+    'MomentumBaseline',
+    'ZeroComplexityBenchmark',
+    
+    # Manifests
+    'ExperimentManifest',
+    'ManifestBuilder',
+    
+    # Evidence
+    'EvidenceRegistry',
+    'HypothesisRecord',
+    'ExperimentRecord',
+    'HypothesisStatus',
+    'EvidenceGrade',
+    
+    # MTM
+    'DailyMTMCalculator',
+    'DailyMTMRecord'
+]
