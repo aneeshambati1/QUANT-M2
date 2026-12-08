@@ -1,6 +1,7 @@
 """Event store with idempotency and deterministic replay."""
 
 from datetime import datetime
+from decimal import Decimal
 from typing import List, Optional, Dict, Set, Callable
 from uuid import UUID
 import logging
