@@ -3,7 +3,7 @@
 Point-in-time aware, tax-accurate, event-sourced quantitative research
 framework for Indian equity markets (NSE/BSE).
 
-> **Project name:** QUANT-M2
+> **Project name:** QUANT-M2  
 > **Python package:** `quant_next` (intentionally distinct from the project name)
 
 ## Overview
