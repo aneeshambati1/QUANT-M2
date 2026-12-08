@@ -170,3 +170,150 @@ class TestRiskAuthority:
         
         # Should fail buying power check
         assert not auth.authorized or auth.approved_quantity < Decimal('1000')
+
+
+class TestRiskAuthorityEventIdentity:
+    """Regression tests: every risk event gets a distinct random UUID."""
+
+    def setup_method(self):
+        """Set up test fixtures (self-contained; no inherited helpers)."""
+        self.tax_lots = TaxLotLedger()
+        self.cash = CashLedger(initial_balance=Decimal('1000000'))
+        self.nav_calc = NAVCalculator(self.cash, self.tax_lots)
+        self.authority = RiskAuthority(
+            self.tax_lots, self.cash, self.nav_calc
+        )
+        self.security_id = uuid4()
+        self.sell_security_id = uuid4()
+        # Position on a separate security for sell authorizations, so buy
+        # checks are not affected by an existing position in the same name.
+        self.tax_lots.acquire(
+            security_id=self.sell_security_id,
+            acquisition_date=datetime.utcnow().date(),
+            price=Decimal('50'),
+            quantity=Decimal('1000')
+        )
+
+    def _create_order_state(self, side=OrderSide.BUY,
+                           quantity=Decimal('100')) -> OrderState:
+        """Helper to create order state using the real OrderState definition."""
+        security_id = (self.sell_security_id if side == OrderSide.SELL
+                       else self.security_id)
+        return OrderState(
+            order_id=uuid4(),
+            security_id=security_id,
+            side=side,
+            order_type=OrderType.LIMIT,
+            original_quantity=quantity,
+            remaining_quantity=quantity,
+            status=OrderStatus.SUBMITTED,
+            last_event_sequence=1
+        )
+
+    def test_repeated_buy_authorizations_distinct_uuids(self):
+        """Repeated buy authorizations get distinct event UUIDs."""
+        ids = []
+        for _ in range(5):
+            order = self._create_order_state(quantity=Decimal('100'))
+            auth = self.authority.authorize_order(order, current_price=Decimal('50'))
+            assert auth.authorized
+            ids.append(auth.event_id)
+        assert len(set(ids)) == 5
+        # All are proper random (version 4) UUIDs, not hash-derived
+        for event_id in ids:
+            assert event_id.version == 4
+
+    def test_repeated_sell_authorizations_distinct_uuids(self):
+        """Repeated sell approvals of the same order get distinct UUIDs."""
+        order = self._create_order_state(side=OrderSide.SELL, quantity=Decimal('100'))
+        ids = []
+        for _ in range(5):
+            auth = self.authority.authorize_order(order, current_price=Decimal('55'))
+            assert auth.authorized
+            ids.append(auth.event_id)
+        assert len(set(ids)) == 5
+        for event_id in ids:
+            assert event_id.version == 4
+
+    def test_repeated_rejections_distinct_uuids(self):
+        """Repeated rejections of the same order get distinct UUIDs."""
+        tight_limit = RiskLimit(
+            limit_id=uuid4(),
+            limit_type=LimitType.POSITION_SIZE,
+            threshold=Decimal('0.001'),
+            severity=LimitSeverity.HARD,
+            scope='security'
+        )
+        self.authority._limits[tight_limit.limit_id] = tight_limit
+        order = self._create_order_state(quantity=Decimal('10000'))
+        ids = []
+        for _ in range(5):
+            auth = self.authority.authorize_order(order, current_price=Decimal('100'))
+            assert not auth.authorized
+            ids.append(auth.event_id)
+        assert len(set(ids)) == 5
+        for event_id in ids:
+            assert event_id.version == 4
+
+    def test_halt_and_resume_events_distinct_uuids(self):
+        """Emergency halt / resume cycles produce distinct event UUIDs."""
+        from quant_next.risk.events import RiskEventType
+        for i in range(3):
+            self.authority.emergency_halt(f"cycle {i}")
+            assert self.authority.is_halted
+            assert self.authority.resume_after_drawdown("resolved", "admin")
+            assert not self.authority.is_halted
+        halts = self.authority.event_logger.get_events_by_type(RiskEventType.EMERGENCY_HALT)
+        resumes = self.authority.event_logger.get_events_by_type(RiskEventType.DRAWDOWN_RECOVERY)
+        assert len(halts) == 3
+        assert len(resumes) == 3
+        assert len({e.event_id for e in halts}) == 3
+        assert len({e.event_id for e in resumes}) == 3
+
+    def test_event_logger_retains_all_events(self):
+        """Logger list and index retain every event with unique IDs."""
+        orders = [self._create_order_state(quantity=Decimal('100')) for _ in range(4)]
+        returned_ids = []
+        for order in orders:
+            auth = self.authority.authorize_order(order, current_price=Decimal('50'))
+            assert auth.authorized
+            returned_ids.append(auth.event_id)
+
+        logger_ = self.authority.event_logger
+        # Each authorization logs a check-passed event plus an approval event
+        events = []
+        for order in orders:
+            order_events = logger_.get_events_for_order(order.order_id)
+            assert len(order_events) == 2
+            events.extend(order_events)
+        assert len(events) == 8
+        all_ids = [e.event_id for e in events]
+        assert len(set(all_ids)) == len(all_ids)
+        # Index maps each event id to its exact position in the event list
+        for idx, event in enumerate(logger_._events):
+            assert logger_._event_index[event.event_id] == idx
+        # Returned authorization ids are present in the log
+        logged_ids = set(all_ids)
+        for event_id in returned_ids:
+            assert event_id in logged_ids
+        stats = self.authority.get_event_statistics()
+        assert stats['total_events'] == len(logger_._events)
+
+    def test_sell_without_position_still_rejected(self):
+        """Existing risk decision preserved: oversell is rejected."""
+        order = self._create_order_state(side=OrderSide.SELL, quantity=Decimal('5000'))
+        auth = self.authority.authorize_order(order, current_price=Decimal('55'))
+        assert not auth.authorized
+        assert "Insufficient position" in auth.reason
+
+    def test_halt_blocks_buys_and_sells(self):
+        """Existing halt behaviour preserved for both sides."""
+        self.authority.emergency_halt("test halt")
+        buy = self._create_order_state(quantity=Decimal('10'))
+        sell = self._create_order_state(side=OrderSide.SELL, quantity=Decimal('10'))
+        auth_buy = self.authority.authorize_order(buy, current_price=Decimal('50'))
+        auth_sell = self.authority.authorize_order(sell, current_price=Decimal('50'))
+        assert not auth_buy.authorized
+        assert not auth_sell.authorized
+        assert "halted" in auth_buy.reason.lower()
+        assert "halted" in auth_sell.reason.lower()
