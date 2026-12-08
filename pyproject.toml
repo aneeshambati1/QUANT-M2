@@ -16,7 +16,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# .env file loading.  Optional: quant_next.core.config works without it.
 dotenv = ["python-dotenv>=1.0,<2"]
 dev = [
     "pytest>=7.4,<9",
@@ -32,7 +31,6 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
-# No plugin-dependent flags.  ``pytest`` alone must work unmodified.
 addopts = "-ra --strict-markers --strict-config"
 filterwarnings = [
     "error::DeprecationWarning:quant_next.*",
