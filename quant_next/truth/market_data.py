@@ -15,47 +15,19 @@ logger = logging.getLogger(__name__)
 
 @runtime_checkable
 class MarketDataProvider(Protocol):
-    """Protocol for market data providers.
-    
-    Implementations must provide historical OHLCV data with proper
-    point-in-time semantics.
-    """
+    """Protocol for market data providers."""
     
     def get_daily_bars(self, security_id: UUID, 
                       start_date: date, end_date: date) -> List[MarketDataPoint]:
-        """Get daily OHLCV bars for a security.
-        
-        Args:
-            security_id: Security identifier
-            start_date: Start date (inclusive)
-            end_date: End date (inclusive)
-            
-        Returns:
-            List of market data points
-        """
         ...
     
     def get_intraday_bars(self, security_id: UUID,
                          date: date, interval_minutes: int = 5) -> List[MarketDataPoint]:
-        """Get intraday bars for a security.
-        
-        Args:
-            security_id: Security identifier
-            date: Trading date
-            interval_minutes: Bar interval in minutes
-            
-        Returns:
-            List of intraday market data points
-        """
         ...
 
 
 class MarketDataStore:
-    """Market data storage with point-in-time integrity.
-    
-    Stores OHLCV data with full temporal provenance. Supports
-    multiple data providers through adapter pattern.
-    """
+    """Market data storage with point-in-time integrity."""
     
     RECORD_TYPE_DAILY = "market_data_daily"
     RECORD_TYPE_INTRADAY = "market_data_intraday"
@@ -65,27 +37,13 @@ class MarketDataStore:
         self._providers: Dict[str, MarketDataProvider] = {}
     
     def register_provider(self, name: str, provider: MarketDataProvider) -> None:
-        """Register a market data provider.
-        
-        Args:
-            name: Provider name
-            provider: Provider implementation
-        """
+        """Register a market data provider."""
         self._providers[name] = provider
         logger.info(f"Registered market data provider: {name}")
     
     def ingest_daily_bars(self, security_id: UUID, bars: List[MarketDataPoint],
                          source: str) -> int:
-        """Ingest daily OHLCV bars.
-        
-        Args:
-            security_id: Security identifier
-            bars: List of market data points
-            source: Data source identifier
-            
-        Returns:
-            Number of records ingested
-        """
+        """Ingest daily OHLCV bars."""
         count = 0
         for bar in bars:
             if bar.security_id != security_id:
@@ -114,17 +72,7 @@ class MarketDataStore:
     def get_daily_bars(self, security_id: UUID,
                       start_date: date, end_date: date,
                       as_of: Optional[date] = None) -> List[MarketDataPoint]:
-        """Get daily bars for a date range.
-        
-        Args:
-            security_id: Security identifier
-            start_date: Start date (inclusive)
-            end_date: End date (inclusive)
-            as_of: Point-in-time cutoff (default: end_date)
-            
-        Returns:
-            List of market data points
-        """
+        """Get daily bars for a date range."""
         if as_of is None:
             as_of = end_date
         
@@ -136,27 +84,17 @@ class MarketDataStore:
             str(security_id), self.RECORD_TYPE_DAILY, start_dt, end_dt
         )
         
-        # Filter to only records available at query time
         bars = []
         for record in records:
             if record.valid_from <= query_dt:
                 bars.append(record.data)
         
-        # Sort by event time
         bars.sort(key=lambda b: b.timestamp.event_time)
         return bars
     
     def get_latest_bar(self, security_id: UUID, 
                       as_of: date) -> Optional[MarketDataPoint]:
-        """Get the latest available bar at a point in time.
-        
-        Args:
-            security_id: Security identifier
-            as_of: Query date
-            
-        Returns:
-            Latest market data point or None
-        """
+        """Get the latest available bar at a point in time."""
         query_dt = datetime.combine(as_of, datetime.max.time())
         record = self.store.query_at(str(security_id), self.RECORD_TYPE_DAILY, query_dt)
         
@@ -166,17 +104,7 @@ class MarketDataStore:
     
     def validate_data_quality(self, security_id: UUID,
                             start_date: date, end_date: date) -> Dict[str, Any]:
-        """Validate data quality for a security over a date range.
-        
-        Checks for:
-        - Missing trading days
-        - Price anomalies (gaps > threshold)
-        - Volume anomalies
-        - Temporal consistency
-        
-        Returns:
-            Quality report dictionary
-        """
+        """Validate data quality for a security over a date range."""
         bars = self.get_daily_bars(security_id, start_date, end_date)
         
         report: Dict[str, Any] = {
@@ -191,15 +119,13 @@ class MarketDataStore:
             report['issues'].append("Insufficient data points")
             return report
         
-        # Check for gaps
         expected_days = (end_date - start_date).days + 1
-        if len(bars) < expected_days * 0.9:  # Allow 10% missing
+        if len(bars) < expected_days * 0.9:
             report['issues'].append(
                 f"Missing data: {len(bars)} bars vs {expected_days} expected days"
             )
         
-        # Check price continuity
-        max_gap_pct = Decimal('0.20')  # 20% max gap
+        max_gap_pct = Decimal('0.20')
         for i in range(1, len(bars)):
             prev_close = bars[i-1].close
             curr_open = bars[i].open
@@ -212,7 +138,6 @@ class MarketDataStore:
                         f"{gap_pct:.1%}"
                     )
         
-        # Check OHLC consistency
         for bar in bars:
             if bar.high < bar.low:
                 report['issues'].append(
