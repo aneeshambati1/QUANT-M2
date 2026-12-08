@@ -3,56 +3,53 @@ requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "quant-next"
+name = "quant-m2"
 version = "0.1.0"
-description = "Point-in-time aware quantitative trading research framework"
+description = "QUANT-M2: point-in-time aware quantitative research framework for Indian equities"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
 dependencies = [
-    "pandas>=2.0.0",
-    "numpy>=1.24.0",
-    "scipy>=1.10.0",
-    "pydantic>=2.0.0",
-    "python-dotenv>=1.0.0",
+    "numpy>=1.24,<3",
+    "pandas>=2.0,<3",
+    "PyYAML>=6.0,<7",
 ]
 
 [project.optional-dependencies]
+# .env file loading.  Optional: quant_next.core.config works without it.
+dotenv = ["python-dotenv>=1.0,<2"]
 dev = [
-    "pytest>=7.4.0",
-    "pytest-cov>=4.1.0",
-    "pytest-mock>=3.11.0",
-    "mypy>=1.5.0",
-    "black>=23.0.0",
-    "ruff>=0.0.280",
-    "sqlalchemy>=2.0.0",
+    "pytest>=7.4,<9",
+    "python-dotenv>=1.0,<2",
 ]
 
-[tool.black]
-line-length = 100
-target-version = ['py311']
-
-[tool.ruff]
-line-length = 100
-target-version = "py311"
-select = [
-    "E",  # pycodestyle errors
-    "W",  # pycodestyle warnings
-    "F",  # pyflakes
-    "I",  # isort
-    "B",  # flake8-bugbear
-    "C4", # flake8-comprehensions
-]
-
-[tool.mypy]
-python_version = "3.11"
-strict = true
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = true
+[tool.setuptools.packages.find]
+include = ["quant_next*"]
 
 [tool.pytest.ini_options]
+minversion = "7.4"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
-addopts = "-v --cov=quant_next --cov-report=term-missing --cov-report=html"
+# No plugin-dependent flags.  ``pytest`` alone must work unmodified.
+addopts = "-ra --strict-markers --strict-config"
+filterwarnings = [
+    "error::DeprecationWarning:quant_next.*",
+]
+
+[tool.black]
+line-length = 100
+target-version = ["py310"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "C4"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
