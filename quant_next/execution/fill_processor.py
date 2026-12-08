@@ -2,12 +2,12 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Optional, Callable
+from typing import Optional, Callable, Set, Tuple
 from uuid import UUID
 import logging
 
 from quant_next.execution.events import (
-    FillReceivedEvent, OrderSide, OrderState
+    EventType, FillReceivedEvent, OrderSide, OrderState
 )
 from quant_next.execution.event_store import EventStore
 from quant_next.accounting.tax_lots import TaxLotLedger
@@ -45,9 +45,9 @@ class FillProcessor:
         )
         
         # Track processed fills for idempotency
-        self._processed_fills: set = set()
+        self._processed_fills: Set[Tuple[UUID, UUID]] = set()
     
-    def _on_fill_received(self, event) -> None:
+    def _on_fill_received(self, event: object) -> None:
         """Handle fill received event.
         
         This is called automatically by event store when a fill is appended.
