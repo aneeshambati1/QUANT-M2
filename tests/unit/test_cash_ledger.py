@@ -162,3 +162,212 @@ class TestCashLedger:
         
         errors = ledger.validate_invariants()
         assert len(errors) == 0
+
+
+class TestCashLedgerOpeningBalance:
+    """Regression tests for auditable opening capital."""
+
+    def setup_method(self):
+        """Set up test fixtures."""
+        self.initial = Decimal('100000')
+        self.ledger = CashLedger(initial_balance=self.initial)
+
+    def test_opening_capital_recorded_exactly_once(self):
+        """Opening balance appears as exactly one DEPOSIT transaction."""
+        openings = [
+            t for t in self.ledger.get_transactions()
+            if t.description == "Opening balance"
+        ]
+        assert len(openings) == 1
+        assert openings[0].transaction_type == CashTransactionType.DEPOSIT
+        assert openings[0].amount == self.initial
+        assert openings[0].running_balance == self.initial
+
+    def test_opening_transaction_dates_are_date_min(self):
+        """Opening transaction uses date.min for both dates."""
+        opening = self.ledger.get_transactions()[0]
+        assert opening.transaction_date == date.min
+        assert opening.settlement_date == date.min
+
+    def test_opening_balance_survives_position_reconstruction(self):
+        """Position rebuilt purely from history retains opening capital."""
+        position = self.ledger.get_position()
+        assert position.settled_cash == self.initial
+        assert position.available_cash == self.initial
+        # Reconstruct settled cash independently from the audit trail
+        reconstructed = sum(
+            (t.amount for t in self.ledger.get_transactions()
+             if t.settlement_date <= date.today()),
+            Decimal('0')
+        )
+        assert reconstructed == position.settled_cash
+
+    def test_zero_opening_balance_no_transaction(self):
+        """Zero initial balance records no opening transaction."""
+        ledger = CashLedger(initial_balance=Decimal('0'))
+        assert ledger.get_transactions() == []
+        assert ledger.get_position().settled_cash == Decimal('0')
+
+    def test_default_constructor_no_transaction(self):
+        """Default constructor records no opening transaction."""
+        ledger = CashLedger()
+        assert ledger.get_transactions() == []
+
+    def test_reconciliation_includes_opening_exactly_once(self):
+        """Reconciled settled balance counts opening capital once."""
+        self.ledger.deposit(Decimal('50000'), date(2020, 1, 1), date(2020, 1, 1))
+        self.ledger.record_purchase(Decimal('30000'), date(2020, 1, 2), date(2020, 1, 2))
+        # 100000 + 50000 - 30000 = 120000 (opening counted exactly once)
+        assert self.ledger.reconcile(Decimal('120000'), date(2020, 1, 2))
+        # Double-counted opening would give 220000; must fail
+        assert not self.ledger.reconcile(Decimal('220000'), date(2020, 1, 2))
+        # Omitted opening would give 20000; must fail
+        assert not self.ledger.reconcile(Decimal('20000'), date(2020, 1, 2))
+
+    def test_opening_running_balance_chain_valid(self):
+        """Running balances chain correctly from the opening transaction."""
+        txn = self.ledger.deposit(Decimal('5000'), date(2020, 1, 1), date(2020, 1, 1))
+        assert txn.running_balance == self.initial + Decimal('5000')
+        assert self.ledger.validate_invariants() == []
+
+
+class TestCashLedgerAsOf:
+    """Regression tests for deterministic settlement valuation dates."""
+
+    def setup_method(self):
+        """Set up test fixtures."""
+        self.ledger = CashLedger(initial_balance=Decimal('100000'))
+        # Purchase settles in the (historical) future relative to 2020-01-01
+        self.ledger.record_purchase(
+            amount=Decimal('40000'),
+            transaction_date=date(2020, 1, 1),
+            settlement_date=date(2020, 1, 3)
+        )
+        # Sale proceeds settle later still
+        self.ledger.record_sale_proceeds(
+            amount=Decimal('45000'),
+            transaction_date=date(2020, 1, 2),
+            settlement_date=date(2020, 1, 6)
+        )
+
+    def test_historical_settlement_uses_supplied_date(self):
+        """get_position(as_of=...) settles only transactions due by that date."""
+        pos = self.ledger.get_position(as_of=date(2020, 1, 2))
+        # Opening settled; purchase unsettled payable; sale unsettled receivable
+        assert pos.settled_cash == Decimal('100000')
+        assert pos.unsettled_payables == Decimal('40000')
+        assert pos.unsettled_receivables == Decimal('45000')
+
+        pos = self.ledger.get_position(as_of=date(2020, 1, 3))
+        assert pos.settled_cash == Decimal('60000')
+        assert pos.unsettled_payables == Decimal('0')
+        assert pos.unsettled_receivables == Decimal('45000')
+
+        pos = self.ledger.get_position(as_of=date(2020, 1, 6))
+        assert pos.settled_cash == Decimal('105000')
+        assert pos.unsettled_payables == Decimal('0')
+        assert pos.unsettled_receivables == Decimal('0')
+
+    def test_per_call_date_does_not_mutate_persistent_date(self):
+        """A per-call as_of leaves the persistent clock untouched."""
+        self.ledger.set_as_of(date(2020, 1, 2))
+        pos = self.ledger.get_position(as_of=date(2020, 1, 6))
+        assert pos.settled_cash == Decimal('105000')
+        # Persistent date still 2020-01-02
+        pos = self.ledger.get_position()
+        assert pos.settled_cash == Decimal('100000')
+        assert pos.unsettled_payables == Decimal('40000')
+
+    def test_persistent_date_used_when_no_per_call_date(self):
+        """set_as_of drives settlement when no per-call date is given."""
+        self.ledger.set_as_of(date(2020, 1, 3))
+        pos = self.ledger.get_position()
+        assert pos.settled_cash == Decimal('60000')
+        assert pos.unsettled_receivables == Decimal('45000')
+
+    def test_constructor_as_of(self):
+        """Constructor as_of configures the persistent date."""
+        ledger = CashLedger(initial_balance=Decimal('100000'), as_of=date(2020, 1, 2))
+        ledger.record_purchase(Decimal('40000'), date(2020, 1, 1), date(2020, 1, 3))
+        pos = ledger.get_position()
+        assert pos.settled_cash == Decimal('100000')
+        assert pos.unsettled_payables == Decimal('40000')
+
+    def test_today_fallback_when_nothing_configured(self):
+        """date.today() is used only when neither date is supplied."""
+        ledger = CashLedger(initial_balance=Decimal('100000'))
+        past = date(2020, 1, 1)
+        ledger.record_purchase(Decimal('40000'), past, past)
+        pos = ledger.get_position()
+        assert pos.settled_cash == Decimal('60000')
+
+
+class TestCashLedgerReturnedTransactions:
+    """All six public methods return the exact immutable recorded object."""
+
+    def setup_method(self):
+        """Set up test fixtures."""
+        self.ledger = CashLedger(initial_balance=Decimal('100000'))
+        self.d = date(2020, 1, 1)
+        self.s = date(2020, 1, 2)
+
+    def _assert_recorded(self, returned):
+        history = self.ledger.get_transactions()
+        assert history[-1] is returned
+        return returned
+
+    def test_deposit_returns_recorded_object(self):
+        txn = self.ledger.deposit(Decimal('10000'), self.d, self.s)
+        self._assert_recorded(txn)
+        assert txn.running_balance == Decimal('110000')
+
+    def test_withdraw_returns_recorded_object(self):
+        txn = self.ledger.withdraw(Decimal('10000'), self.d, self.s)
+        self._assert_recorded(txn)
+        assert txn.amount == Decimal('-10000')
+        assert txn.running_balance == Decimal('90000')
+
+    def test_record_purchase_returns_recorded_object(self):
+        txn = self.ledger.record_purchase(Decimal('20000'), self.d, self.s)
+        self._assert_recorded(txn)
+        assert txn.amount == Decimal('-20000')
+        assert txn.running_balance == Decimal('80000')
+
+    def test_record_sale_proceeds_returns_recorded_object(self):
+        txn = self.ledger.record_sale_proceeds(Decimal('25000'), self.d, self.s)
+        self._assert_recorded(txn)
+        assert txn.running_balance == Decimal('125000')
+
+    def test_record_fees_returns_recorded_object(self):
+        txn = self.ledger.record_fees(Decimal('500'), self.d)
+        self._assert_recorded(txn)
+        assert txn.amount == Decimal('-500')
+        assert txn.running_balance == Decimal('99500')
+
+    def test_record_tax_payment_returns_recorded_object(self):
+        txn = self.ledger.record_tax_payment(Decimal('1500'), self.d)
+        self._assert_recorded(txn)
+        assert txn.amount == Decimal('-1500')
+        assert txn.running_balance == Decimal('98500')
+
+    def test_sequential_running_balances_across_all_methods(self):
+        """Running balances chain across all six method types."""
+        expected = Decimal('100000')
+        calls = [
+            (self.ledger.deposit, Decimal('10000'), Decimal('10000')),
+            (self.ledger.withdraw, Decimal('5000'), Decimal('-5000')),
+            (self.ledger.record_purchase, Decimal('20000'), Decimal('-20000')),
+            (self.ledger.record_sale_proceeds, Decimal('15000'), Decimal('15000')),
+            (self.ledger.record_fees, Decimal('300'), Decimal('-300')),
+            (self.ledger.record_tax_payment, Decimal('700'), Decimal('-700')),
+        ]
+        for method, amount, signed in calls:
+            if method in (self.ledger.record_fees, self.ledger.record_tax_payment):
+                txn = method(amount, self.d)
+            else:
+                txn = method(amount, self.d, self.s)
+            expected += signed
+            assert txn.amount == signed
+            assert txn.running_balance == expected
+            assert self.ledger.get_transactions()[-1] is txn
+        assert self.ledger.validate_invariants() == []
