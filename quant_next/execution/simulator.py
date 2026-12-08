@@ -1,5 +1,6 @@
 """Execution simulator with realistic market constraints."""
 
+from dataclasses import dataclass
 from datetime import datetime, date
 from decimal import Decimal
 from typing import Optional, Dict, List, Tuple
@@ -7,7 +8,7 @@ from uuid import UUID
 import logging
 import random
 
-from quant_next.execution.events import OrderSide, OrderType, OrderStatus
+from quant_next.execution.events import OrderSide, OrderState, OrderStatus, OrderType
 from quant_next.execution.order_manager import OrderManager
 from quant_next.execution.event_store import EventStore
 from quant_next.core.exceptions import ExecutionError
@@ -59,7 +60,7 @@ class ExecutionSimulator:
     
     def simulate_order(self, order_id: UUID, 
                       current_price: Decimal,
-                      available_volume: Optional[int] = None) -> Dict[str, any]:
+                      available_volume: Optional[int] = None) -> Dict[str, object]:
         """Simulate execution of an order.
         
         Args:
@@ -94,7 +95,7 @@ class ExecutionSimulator:
     
     def _simulate_market_order(self, order: OrderState,
                               current_price: Decimal,
-                              available_volume: Optional[int]) -> Dict[str, any]:
+                              available_volume: Optional[int]) -> Dict[str, object]:
         """Simulate market order execution."""
         # Calculate execution price with slippage and impact
         base_slippage = current_price * self.config.slippage_bps / Decimal('10000')
@@ -145,7 +146,7 @@ class ExecutionSimulator:
     
     def _simulate_limit_order(self, order: OrderState,
                              current_price: Decimal,
-                             available_volume: Optional[int]) -> Dict[str, any]:
+                             available_volume: Optional[int]) -> Dict[str, object]:
         """Simulate limit order execution."""
         # Check if limit price is marketable
         is_marketable = False
