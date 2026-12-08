@@ -103,10 +103,33 @@ class CashLedger:
     - Negative settled cash is not allowed (except during settlement)
     """
     
-    def __init__(self, initial_balance: Decimal = Decimal('0')):
+    def __init__(self, initial_balance: Decimal = Decimal('0'),
+                 as_of: Optional[date] = None):
         self._transactions: List[CashTransaction] = []
-        self._position = CashPosition(settled_cash=initial_balance)
+        self._position = CashPosition()
         self._pending_settlements: Dict[date, Tuple[Decimal, Decimal]] = {}  # date -> (receivable, payable)
+        self._as_of: Optional[date] = as_of
+        
+        # Record opening capital as an auditable transaction so it survives
+        # position reconstruction and is included in reconciliation exactly once.
+        if initial_balance != 0:
+            opening = CashTransaction(
+                transaction_id=uuid4(),
+                transaction_type=CashTransactionType.DEPOSIT,
+                amount=initial_balance,
+                transaction_date=date.min,
+                settlement_date=date.min,
+                description="Opening balance"
+            )
+            self._record_transaction(opening)
+    
+    def set_as_of(self, as_of: date) -> None:
+        """Set the persistent valuation date used for settlement calculations.
+        
+        Args:
+            as_of: Date to treat as 'today' when no per-call date is supplied
+        """
+        self._as_of = as_of
     
     def deposit(self, amount: Decimal, transaction_date: date,
                settlement_date: date, description: str = "Deposit",
@@ -136,8 +159,7 @@ class CashLedger:
             reference_id=reference_id
         )
         
-        self._record_transaction(transaction)
-        return transaction
+        return self._record_transaction(transaction)
     
     def withdraw(self, amount: Decimal, transaction_date: date,
                 settlement_date: date, description: str = "Withdrawal",
@@ -176,8 +198,7 @@ class CashLedger:
             reference_id=reference_id
         )
         
-        self._record_transaction(transaction)
-        return transaction
+        return self._record_transaction(transaction)
     
     def record_purchase(self, amount: Decimal, transaction_date: date,
                        settlement_date: date, description: str = "Purchase",
@@ -207,8 +228,7 @@ class CashLedger:
             reference_id=reference_id
         )
         
-        self._record_transaction(transaction)
-        return transaction
+        return self._record_transaction(transaction)
     
     def record_sale_proceeds(self, amount: Decimal, transaction_date: date,
                             settlement_date: date, description: str = "Sale Proceeds",
@@ -238,8 +258,7 @@ class CashLedger:
             reference_id=reference_id
         )
         
-        self._record_transaction(transaction)
-        return transaction
+        return self._record_transaction(transaction)
     
     def record_fees(self, amount: Decimal, transaction_date: date,
                    description: str = "Fees",
@@ -268,8 +287,7 @@ class CashLedger:
             reference_id=reference_id
         )
         
-        self._record_transaction(transaction)
-        return transaction
+        return self._record_transaction(transaction)
     
     def record_tax_payment(self, amount: Decimal, payment_date: date,
                           description: str = "Tax Payment",
@@ -298,11 +316,11 @@ class CashLedger:
             reference_id=reference_id
         )
         
-        self._record_transaction(transaction)
-        return transaction
+        return self._record_transaction(transaction)
     
-    def _record_transaction(self, transaction: CashTransaction) -> None:
-        """Internal method to record a transaction and update position."""
+    def _record_transaction(self, transaction: CashTransaction) -> CashTransaction:
+        """Record a transaction, update position, and return the immutable
+        transaction actually appended to history (with running balance)."""
         # Calculate running balance
         if self._transactions:
             prev_balance = self._transactions[-1].running_balance
@@ -342,14 +360,27 @@ class CashLedger:
             f"Recorded {transaction.transaction_type.value}: {transaction.amount} "
             f"(balance: {transaction_with_balance.running_balance})"
         )
+        
+        return transaction_with_balance
     
-    def _update_position(self) -> None:
-        """Update current cash position based on transactions."""
+    def _update_position(self, as_of: Optional[date] = None) -> None:
+        """Update current cash position based on transactions.
+        
+        Date precedence: per-call ``as_of``, then the persistent configured
+        date (``set_as_of`` / constructor), then ``date.today()`` only when
+        neither is supplied. A per-call date does not change the persistent
+        clock.
+        """
         settled = Decimal('0')
         receivables = Decimal('0')
         payables = Decimal('0')
         
-        today = date.today()
+        if as_of is not None:
+            today = as_of
+        elif self._as_of is not None:
+            today = self._as_of
+        else:
+            today = date.today()
         
         for txn in self._transactions:
             if txn.settlement_date <= today:
@@ -367,13 +398,17 @@ class CashLedger:
             last_updated=datetime.utcnow()
         )
     
-    def get_position(self) -> CashPosition:
+    def get_position(self, as_of: Optional[date] = None) -> CashPosition:
         """Get current cash position.
+        
+        Args:
+            as_of: Optional valuation date for this call only; does not
+                change the persistent configured date.
         
         Returns:
             Current cash position snapshot
         """
-        self._update_position()
+        self._update_position(as_of=as_of)
         return self._position
     
     def get_buying_power(self, reserve_pct: Decimal = Decimal('0.01')) -> Decimal:
