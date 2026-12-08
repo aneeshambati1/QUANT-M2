@@ -20,11 +20,6 @@ logger = logging.getLogger(__name__)
 class FillProcessor:
     """Process fills and update accounting ledgers.
     
-    Ensures atomic updates across:
-    - Tax lot ledger (acquisitions/disposals)
-    - Cash ledger (proceeds/costs/fees)
-    - Position tracking
-    
     Key invariants:
     - Duplicate fills never duplicate accounting entries
     - Partial fills update all ledgers consistently
@@ -39,23 +34,17 @@ class FillProcessor:
         self.tax_lots = tax_lot_ledger
         self.cash = cash_ledger
         
-        # Register fill handler
         self.event_store.register_handler(
             EventType.FILL_RECEIVED, self._on_fill_received
         )
         
-        # Track processed fills for idempotency
         self._processed_fills: Set[Tuple[UUID, UUID]] = set()
     
     def _on_fill_received(self, event: object) -> None:
-        """Handle fill received event.
-        
-        This is called automatically by event store when a fill is appended.
-        """
+        """Handle fill received event."""
         if not isinstance(event, FillReceivedEvent):
             return
         
-        # Idempotency check
         fill_key = (event.order_id, event.fill_id)
         if fill_key in self._processed_fills:
             logger.warning(f"Duplicate fill ignored: {event.fill_id}")
@@ -69,10 +58,7 @@ class FillProcessor:
             raise
     
     def _process_fill(self, event: FillReceivedEvent) -> None:
-        """Process a single fill event.
-        
-        Updates tax lots and cash ledger atomically.
-        """
+        """Process a single fill event."""
         order_state = self.event_store.get_order_state(event.order_id)
         if order_state is None:
             raise ExecutionError(f"Order {event.order_id} not found for fill")
@@ -94,11 +80,7 @@ class FillProcessor:
                          order_state: OrderState,
                          settlement_date: date,
                          notional: Decimal) -> None:
-        """Process a buy fill.
-        
-        Creates tax lot and records cash outflow.
-        """
-        # Record purchase in cash ledger
+        """Process a buy fill."""
         self.cash.record_purchase(
             amount=notional,
             transaction_date=event.timestamp.date(),
@@ -107,7 +89,6 @@ class FillProcessor:
             reference_id=str(event.fill_id)
         )
         
-        # Record fees separately
         if event.fees > 0:
             self.cash.record_fees(
                 amount=event.fees,
@@ -116,26 +97,20 @@ class FillProcessor:
                 reference_id=str(event.fill_id)
             )
         
-        # Create tax lot
-        # Note: acquisition_costs include fees
         self.tax_lots.acquire(
             security_id=event.security_id,
             acquisition_date=settlement_date,
             price=event.fill_price,
             quantity=event.fill_quantity,
             acquisition_costs=event.fees,
-            stt_paid=True  # Assume STT paid for exchange-traded
+            stt_paid=True
         )
     
     def _process_sell_fill(self, event: FillReceivedEvent,
                           order_state: OrderState,
                           settlement_date: date,
                           notional: Decimal) -> None:
-        """Process a sell fill.
-        
-        Disposes from tax lots (FIFO) and records cash inflow.
-        """
-        # Record sale proceeds in cash ledger
+        """Process a sell fill."""
         self.cash.record_sale_proceeds(
             amount=notional,
             transaction_date=event.timestamp.date(),
@@ -144,7 +119,6 @@ class FillProcessor:
             reference_id=str(event.fill_id)
         )
         
-        # Record fees
         if event.fees > 0:
             self.cash.record_fees(
                 amount=event.fees,
@@ -153,8 +127,6 @@ class FillProcessor:
                 reference_id=str(event.fill_id)
             )
         
-        # Dispose from tax lots (FIFO)
-        # Net proceeds after fees for disposal calculation
         net_proceeds_per_unit = (notional - event.fees) / event.fill_quantity
         
         self.tax_lots.dispose(
@@ -162,23 +134,19 @@ class FillProcessor:
             disposal_date=settlement_date,
             quantity=event.fill_quantity,
             proceeds_per_unit=net_proceeds_per_unit,
-            disposal_costs=Decimal('0')  # Fees already recorded separately
+            disposal_costs=Decimal('0')
         )
     
     def _calculate_settlement_date(self, trade_timestamp: datetime) -> date:
         """Calculate settlement date from trade timestamp.
         
         Default T+1 settlement for Indian equities.
-        Override for T+0 eligible securities.
         """
         trade_date = trade_timestamp.date()
-        # Simple T+1: next business day
-        # In production, use proper business day calendar
         from datetime import timedelta
         settlement = trade_date + timedelta(days=1)
         
-        # Skip weekends (simplified)
-        while settlement.weekday() >= 5:  # Saturday=5, Sunday=6
+        while settlement.weekday() >= 5:
             settlement += timedelta(days=1)
         
         return settlement
