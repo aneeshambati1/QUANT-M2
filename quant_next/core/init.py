@@ -1,11 +1,23 @@
-"""Core module for QUANT-NEXT."""
+"""Core module for QUANT-M2 (package namespace: quant_next).
+
+This module re-exports the primary public types, enumerations, exceptions,
+configuration classes, and constants so that downstream code can write::
+
+    from quant_next.core import Security, PITTimestamp, QuantNextConfig
+
+All re-exports are explicit. Nothing is imported eagerly beyond what this
+module declares. Importing ``quant_next.core`` performs no I/O, reads no
+environment files, and opens no network connections.
+"""
+
+from __future__ import annotations
 
 from .types import (
     Security,
     PITTimestamp,
     MarketDataPoint,
     Position,
-    Fill
+    Fill,
 )
 from .enums import (
     SecurityType,
@@ -20,7 +32,7 @@ from .enums import (
     RiskLevel,
     DataQualityStatus,
     ResearchStatus,
-    MechanismEligibility
+    MechanismEligibility,
 )
 from .exceptions import (
     QuantNextError,
@@ -49,7 +61,7 @@ from .exceptions import (
     ValidationError,
     IntegrationError,
     PaperTradingError,
-    LiveTradingDisabledError
+    LiveTradingDisabledError,
 )
 from .config import (
     QuantNextConfig,
@@ -58,90 +70,109 @@ from .config import (
     ExecutionConfig,
     TaxConfig,
     EvaluationConfig,
-    get_config
+    get_config,
+    dotenv_status,
 )
-from .constants import *
+from .constants import (
+    TRADING_DAYS_PER_YEAR,
+    MINUTES_PER_TRADING_DAY,
+    SECONDS_PER_TRADING_DAY,
+    DEFAULT_TICK_SIZE,
+    DEFAULT_LOT_SIZE,
+    STCG_HOLDING_PERIOD_MONTHS,
+    LTCG_EXEMPTION_THRESHOLD,
+    MIN_CASH_RESERVE,
+    MAX_LEVERAGE,
+    MAX_DATA_STALENESS_HOURS,
+    MIN_DATA_POINTS_FOR_VALIDITY,
+    MIN_TRAINING_SAMPLES,
+    MIN_TEST_SAMPLES,
+    MAX_CORRELATION_THRESHOLD,
+    MAX_SLIPPAGE_PERCENT,
+    MIN_ORDER_SIZE,
+    MAX_PARTICIPATION_RATE,
+    VERSION,
+    SYSTEM_NAME,
+    DEFAULT_TIMEZONE,
+)
 
 __all__ = [
     # Types
-    'Security',
-    'PITTimestamp',
-    'MarketDataPoint',
-    'Position',
-    'Fill',
-    
+    "Security",
+    "PITTimestamp",
+    "MarketDataPoint",
+    "Position",
+    "Fill",
     # Enums
-    'SecurityType',
-    'Exchange',
-    'OrderSide',
-    'OrderType',
-    'OrderStatus',
-    'FillStatus',
-    'CorporateActionType',
-    'TaxLotMethod',
-    'HoldingPeriod',
-    'RiskLevel',
-    'DataQualityStatus',
-    'ResearchStatus',
-    'MechanismEligibility',
-    
+    "SecurityType",
+    "Exchange",
+    "OrderSide",
+    "OrderType",
+    "OrderStatus",
+    "FillStatus",
+    "CorporateActionType",
+    "TaxLotMethod",
+    "HoldingPeriod",
+    "RiskLevel",
+    "DataQualityStatus",
+    "ResearchStatus",
+    "MechanismEligibility",
     # Exceptions
-    'QuantNextError',
-    'DataError',
-    'PointInTimeError',
-    'LookAheadError',
-    'DataQualityError',
-    'SecurityNotFoundError',
-    'CorporateActionError',
-    'AccountingError',
-    'TaxLotError',
-    'LossPoolError',
-    'InsufficientFundsError',
-    'SettlementError',
-    'ExecutionError',
-    'OrderError',
-    'FillError',
-    'DuplicateEventError',
-    'RiskError',
-    'RiskLimitExceededError',
-    'RiskAuthorityError',
-    'EvaluationError',
-    'WalkForwardError',
-    'SelectionBiasError',
-    'ConfigurationError',
-    'ValidationError',
-    'IntegrationError',
-    'PaperTradingError',
-    'LiveTradingDisabledError',
-    
+    "QuantNextError",
+    "DataError",
+    "PointInTimeError",
+    "LookAheadError",
+    "DataQualityError",
+    "SecurityNotFoundError",
+    "CorporateActionError",
+    "AccountingError",
+    "TaxLotError",
+    "LossPoolError",
+    "InsufficientFundsError",
+    "SettlementError",
+    "ExecutionError",
+    "OrderError",
+    "FillError",
+    "DuplicateEventError",
+    "RiskError",
+    "RiskLimitExceededError",
+    "RiskAuthorityError",
+    "EvaluationError",
+    "WalkForwardError",
+    "SelectionBiasError",
+    "ConfigurationError",
+    "ValidationError",
+    "IntegrationError",
+    "PaperTradingError",
+    "LiveTradingDisabledError",
     # Config
-    'QuantNextConfig',
-    'DatabaseConfig',
-    'RiskConfig',
-    'ExecutionConfig',
-    'TaxConfig',
-    'EvaluationConfig',
-    'get_config',
-    
+    "QuantNextConfig",
+    "DatabaseConfig",
+    "RiskConfig",
+    "ExecutionConfig",
+    "TaxConfig",
+    "EvaluationConfig",
+    "get_config",
+    "dotenv_status",
     # Constants
-    'TRADING_DAYS_PER_YEAR',
-    'MINUTES_PER_TRADING_DAY',
-    'SECONDS_PER_TRADING_DAY',
-    'DEFAULT_TICK_SIZE',
-    'DEFAULT_LOT_SIZE',
-    'STCG_HOLDING_PERIOD_MONTHS',
-    'LTCG_EXEMPTION_THRESHOLD',
-    'MIN_CASH_RESERVE',
-    'MAX_LEVERAGE',
-    'MAX_DATA_STALENESS_HOURS',
-    'MIN_DATA_POINTS_FOR_VALIDITY',
-    'MIN_TRAINING_SAMPLES',
-    'MIN_TEST_SAMPLES',
-    'MAX_CORRELATION_THRESHOLD',
-    'MAX_SLIPPAGE_PERCENT',
-    'MIN_ORDER_SIZE',
-    'MAX_PARTICIPATION_RATE',
-    'VERSION',
-    'SYSTEM_NAME',
-    'DEFAULT_TIMEZONE'
+    "TRADING_DAYS_PER_YEAR",
+    "MINUTES_PER_TRADING_DAY",
+    "SECONDS_PER_TRADING_DAY",
+    "DEFAULT_TICK_SIZE",
+    "DEFAULT_LOT_SIZE",
+    "STCG_HOLDING_PERIOD_MONTHS",
+    "LTCG_EXEMPTION_THRESHOLD",
+    "MIN_CASH_RESERVE",
+    "MAX_LEVERAGE",
+    "MAX_DATA_STALENESS_HOURS",
+    "MIN_DATA_POINTS_FOR_VALIDITY",
+    "MIN_TRAINING_SAMPLES",
+    "MIN_TEST_SAMPLES",
+    "MAX_CORRELATION_THRESHOLD",
+    "MAX_SLIPPAGE_PERCENT",
+    "MIN_ORDER_SIZE",
+    "MAX_PARTICIPATION_RATE",
+    "VERSION",
+    "SYSTEM_NAME",
+    "DEFAULT_TIMEZONE",
 ]
