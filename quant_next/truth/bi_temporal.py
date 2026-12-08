@@ -48,10 +48,15 @@ class BiTemporalRecord(Generic[T]):
         return True
     
     def overlaps_range(self, start: datetime, end: datetime) -> bool:
-        """Check if this record's validity overlaps with a time range."""
+        """Check if this record's validity overlaps a closed range [start, end].
+
+        ``valid_to`` is EXCLUSIVE (the instant of supersession), consistent with
+        :meth:`is_current_at`.  A record ending exactly at ``start`` therefore
+        does not overlap a range beginning at ``start``.
+        """
         if self.valid_from > end:
             return False
-        if self.valid_to is not None and self.valid_to < start:
+        if self.valid_to is not None and self.valid_to <= start:
             return False
         return True
 
