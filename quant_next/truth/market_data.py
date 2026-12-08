@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
-from uuid import UUID
+from uuid import UUID, uuid5, NAMESPACE_URL
 import logging
 
 from quant_next.core.types import MarketDataPoint, PITTimestamp
@@ -43,7 +43,12 @@ class MarketDataStore:
     
     def ingest_daily_bars(self, security_id: UUID, bars: List[MarketDataPoint],
                          source: str) -> int:
-        """Ingest daily OHLCV bars."""
+        """Ingest daily OHLCV bars.
+
+        Record identity is a deterministic UUID5 of (security_id, event_time).
+        Re-ingesting the same bar therefore yields the same record_id, preserving
+        idempotency without relying on Python's salted, unbounded ``hash()``.
+        """
         count = 0
         for bar in bars:
             if bar.security_id != security_id:
@@ -52,7 +57,9 @@ class MarketDataStore:
                 )
             
             record = BiTemporalRecord(
-                record_id=UUID(int=hash((str(security_id), bar.timestamp.event_time))),
+                record_id=uuid5(
+                    NAMESPACE_URL, f"{security_id}|{bar.timestamp.event_time.isoformat()}"
+                ),
                 entity_id=str(security_id),
                 record_type=self.RECORD_TYPE_DAILY,
                 valid_from=bar.timestamp.event_time,
@@ -104,7 +111,13 @@ class MarketDataStore:
     
     def validate_data_quality(self, security_id: UUID,
                             start_date: date, end_date: date) -> Dict[str, Any]:
-        """Validate data quality for a security over a date range."""
+        """Validate data quality for a security over a date range.
+
+        Continuity checks (missing days, gaps) require at least two bars.
+        Internal-consistency checks (OHLC ordering) apply to EVERY bar,
+        including a single-bar series, and are never short-circuited.
+        ``is_valid`` is always present in the returned report.
+        """
         bars = self.get_daily_bars(security_id, start_date, end_date)
         
         report: Dict[str, Any] = {
@@ -115,15 +128,22 @@ class MarketDataStore:
             'issues': []
         }
         
-        if len(bars) < 2:
-            report['issues'].append("Insufficient data points")
+        if len(bars) == 0:
+            report['issues'].append("No data")
+            report['is_valid'] = False
             return report
         
-        expected_days = (end_date - start_date).days + 1
-        if len(bars) < expected_days * 0.9:
-            report['issues'].append(
-                f"Missing data: {len(bars)} bars vs {expected_days} expected days"
-            )
+        if len(bars) < 2:
+            # A single bar cannot be checked for continuity, but it can still be
+            # internally inconsistent.  Do NOT short-circuit OHLC validation.
+            report['issues'].append("Insufficient data points")
+        
+        if len(bars) >= 2:
+            expected_days = (end_date - start_date).days + 1
+            if len(bars) < expected_days * 0.9:
+                report['issues'].append(
+                    f"Missing data: {len(bars)} bars vs {expected_days} expected days"
+                )
         
         max_gap_pct = Decimal('0.20')
         for i in range(1, len(bars)):
