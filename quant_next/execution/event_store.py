@@ -78,7 +78,6 @@ class EventStore:
         # Assign sequence number if not set
         if event.sequence_number == 0:
             self._sequence_counter += 1
-            # Create new event with sequence number (frozen, so recreate)
             event = self._assign_sequence(event, self._sequence_counter)
         
         # Append to store
@@ -97,14 +96,12 @@ class EventStore:
     
     def _validate_event(self, event: ExecutionEvent) -> None:
         """Validate event before appending."""
-        # Order must exist for non-creation events
         if event.event_type != EventType.ORDER_CREATED:
             if event.order_id not in self._order_states:
                 raise ExecutionError(
                     f"Order {event.order_id} not found for event {event.event_type.value}"
                 )
             
-            # Validate state transition
             order_state = self._order_states[event.order_id]
             
             if event.event_type == EventType.FILL_RECEIVED:
@@ -122,11 +119,6 @@ class EventStore:
     
     def _assign_sequence(self, event: ExecutionEvent, seq: int) -> ExecutionEvent:
         """Create a copy of event with assigned sequence number."""
-        # Since events are frozen, we need to recreate with new sequence
-        event_dict = event.to_dict()
-        event_dict['sequence_number'] = seq
-        
-        # Reconstruct based on event type
         if isinstance(event, OrderCreatedEvent):
             return OrderCreatedEvent(
                 event_id=event.event_id,
@@ -159,9 +151,7 @@ class EventStore:
                 broker_fill_id=event.broker_fill_id,
                 is_partial=event.is_partial
             )
-        # ... handle other event types similarly
         else:
-            # Generic reconstruction
             return ExecutionEvent(
                 event_id=event.event_id,
                 event_type=event.event_type,
@@ -268,15 +258,7 @@ class EventStore:
     
     def replay(self, from_sequence: int = 0, 
                to_sequence: Optional[int] = None) -> List[ExecutionEvent]:
-        """Replay events from store.
-        
-        Args:
-            from_sequence: Start sequence (inclusive)
-            to_sequence: End sequence (inclusive), None for all
-            
-        Returns:
-            List of events in sequence order
-        """
+        """Replay events from store."""
         events = [
             e for e in self._events
             if e.sequence_number >= from_sequence
