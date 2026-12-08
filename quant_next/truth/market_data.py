@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import List, Optional, Dict, Protocol, runtime_checkable
+from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
 from uuid import UUID
 import logging
 
@@ -179,7 +179,7 @@ class MarketDataStore:
         """
         bars = self.get_daily_bars(security_id, start_date, end_date)
         
-        report = {
+        report: Dict[str, Any] = {
             'security_id': str(security_id),
             'start_date': start_date.isoformat(),
             'end_date': end_date.isoformat(),
