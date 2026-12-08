@@ -3,7 +3,7 @@
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional, List, Dict, Tuple
-from uuid import UUID
+from uuid import UUID, uuid4
 import logging
 
 from quant_next.risk.limits import RiskLimit, LimitType, LimitSeverity, DefaultLimits
@@ -245,17 +245,7 @@ class RiskAuthority:
         
         # Approve sell
         event = RiskEvent(
-            event_id=UUID(int=0),  # Will be assigned
-            event_type=RiskEventType.ORDER_APPROVED,
-            timestamp=datetime.utcnow(),
-            action=RiskAction.APPROVE,
-            order_id=order_state.order_id,
-            security_id=order_state.security_id,
-            reason="Sell order approved (risk-reducing)"
-        )
-        # Fix: create proper event with uuid
-        event = RiskEvent(
-            event_id=UUID(int=hash((str(order_state.order_id), 'sell_approve'))),
+            event_id=uuid4(),
             event_type=RiskEventType.ORDER_APPROVED,
             timestamp=datetime.utcnow(),
             action=RiskAction.APPROVE,
@@ -309,7 +299,7 @@ class RiskAuthority:
                 )
                 # Log event but don't halt for hard (only critical halts)
                 event = RiskEvent(
-                    event_id=UUID(int=hash(('drawdown', str(datetime.utcnow())))),
+                    event_id=uuid4(),
                     event_type=RiskEventType.DRAWDOWN_TRIGGERED,
                     timestamp=datetime.utcnow(),
                     action=RiskAction.WARN,
@@ -339,7 +329,7 @@ class RiskAuthority:
         self._halt_reason = ""
         
         event = RiskEvent(
-            event_id=UUID(int=hash(('resume', str(datetime.utcnow())))),
+            event_id=uuid4(),
             event_type=RiskEventType.DRAWDOWN_RECOVERY,
             timestamp=datetime.utcnow(),
             action=RiskAction.APPROVE,
@@ -360,7 +350,7 @@ class RiskAuthority:
         self._trigger_halt(reason)
         
         event = RiskEvent(
-            event_id=UUID(int=hash(('emergency', str(datetime.utcnow())))),
+            event_id=uuid4(),
             event_type=RiskEventType.EMERGENCY_HALT,
             timestamp=datetime.utcnow(),
             action=RiskAction.HALT,
@@ -418,7 +408,7 @@ class RiskAuthority:
                         checks: List[CheckResult]) -> RiskAuthorization:
         """Create approval authorization."""
         event = RiskEvent(
-            event_id=UUID(int=hash((str(order_state.order_id), 'approve', str(datetime.utcnow())))),
+            event_id=uuid4(),
             event_type=RiskEventType.ORDER_APPROVED,
             timestamp=datetime.utcnow(),
             action=RiskAction.APPROVE if approved_qty == order_state.remaining_quantity else RiskAction.MODIFY,
@@ -442,7 +432,7 @@ class RiskAuthority:
                          approved_qty: Decimal, reason: str) -> RiskAuthorization:
         """Create rejection authorization."""
         event = RiskEvent(
-            event_id=UUID(int=hash((str(order_state.order_id), 'reject', str(datetime.utcnow())))),
+            event_id=uuid4(),
             event_type=RiskEventType.ORDER_REJECTED,
             timestamp=datetime.utcnow(),
             action=RiskAction.REJECT,
@@ -473,7 +463,7 @@ class RiskAuthority:
         
         for result in failures:
             event = RiskEvent(
-                event_id=UUID(int=hash((str(order_state.order_id), result.limit.limit_id, str(datetime.utcnow())))),
+                event_id=uuid4(),
                 event_type=event_type,
                 timestamp=datetime.utcnow(),
                 action=RiskAction.MODIFY if modified else RiskAction.REJECT,
@@ -493,7 +483,7 @@ class RiskAuthority:
         """Log warning events."""
         for result in warnings:
             event = RiskEvent(
-                event_id=UUID(int=hash((str(order_state.order_id), 'warn', str(datetime.utcnow())))),
+                event_id=uuid4(),
                 event_type=RiskEventType.LIMIT_BREACH_WARNING,
                 timestamp=datetime.utcnow(),
                 action=RiskAction.WARN,
@@ -511,7 +501,7 @@ class RiskAuthority:
                      checks: List[CheckResult]) -> None:
         """Log successful approval."""
         event = RiskEvent(
-            event_id=UUID(int=hash((str(order_state.order_id), 'pass', str(datetime.utcnow())))),
+            event_id=uuid4(),
             event_type=RiskEventType.LIMIT_CHECK_PASSED,
             timestamp=datetime.utcnow(),
             action=RiskAction.APPROVE,
