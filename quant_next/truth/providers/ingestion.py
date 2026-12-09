@@ -1,12 +1,12 @@
 """Ingestion pipeline: dedup, provenance stamping, store integration."""
 
 from datetime import datetime
-from typing import List, Dict, Set, Tuple
+from typing import List, Set, Tuple
 from uuid import UUID, uuid5, NAMESPACE_URL
 import logging
 
 from quant_next.truth.providers.base import (
-    RawObservation, CorporateActionEvent, ListingEvent, DataProvenance,
+    RawObservation, CorporateActionEvent, DataProvenance,
 )
 from quant_next.truth.bi_temporal import BiTemporalStore, BiTemporalRecord
 from quant_next.core.types import MarketDataPoint, PITTimestamp
@@ -47,11 +47,19 @@ class IngestionPipeline:
             if h in self._seen_hashes:
                 skipped += 1
                 continue
+            
+            # Construct PIT timestamp from observation metadata
+            event_time = datetime.combine(obs.trade_date, datetime.min.time().replace(hour=15, minute=30))
+            pub_time = obs.provenance.available_at if obs.provenance else None
+            ing_time = obs.provenance.ingested_at if obs.provenance else datetime.utcnow()
+            
             ts = PITTimestamp(
-                event_time=datetime.combine(obs.trade_date, datetime.min.time().replace(hour=15, minute=30)),
-                publication_time=obs.provenance.available_at if obs.provenance else None,
-                ingestion_time=obs.provenance.ingested_at if obs.provenance else datetime.utcnow(),
+                event_time=event_time,
+                publication_time=pub_time,
+                ingestion_time=ing_time,
             )
+            
+            # FIX: Pass 'source' explicitly to MarketDataPoint
             mdp = MarketDataPoint(
                 security_id=rid,  # placeholder; resolved by SecurityMaster downstream
                 timestamp=ts,
@@ -61,7 +69,9 @@ class IngestionPipeline:
                 close=float(obs.close),
                 volume=obs.volume,
                 turnover=float(obs.turnover),
+                source=source,  # <-- REQUIRED ARGUMENT ADDED HERE
             )
+            
             rec = BiTemporalRecord(
                 record_id=rid,
                 entity_id=f"{obs.exchange.value}:{obs.symbol}",
@@ -76,6 +86,7 @@ class IngestionPipeline:
             self._store.add_record(rec)
             self._seen_hashes.add(h)
             ingested += 1
+            
         logger.info("Ingested %d observations (%d dupes skipped) from %s",
                      ingested, skipped, source)
         return ingested, skipped
@@ -90,6 +101,7 @@ class IngestionPipeline:
             if h in self._seen_hashes:
                 skipped += 1
                 continue
+                
             rec = BiTemporalRecord(
                 record_id=rid,
                 entity_id=f"{ca.exchange.value}:{ca.symbol}",
