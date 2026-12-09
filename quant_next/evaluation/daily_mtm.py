@@ -140,9 +140,10 @@ class DailyMTMCalculator:
         
         self._mtm_history.append(record)
         
+        return_str = f"{daily_return:.4%}" if daily_return is not None else "N/A"
         logger.debug(
             f"MTM {trade_date}: NAV={nav_snapshot.nav:.2f}, "
-            f"return={daily_return:.4% if daily_return else 'N/A'}"
+            f"return={return_str}"
         )
         
         return record
