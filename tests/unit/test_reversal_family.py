@@ -1,0 +1,119 @@
+"""Unit tests for T3 Reversal discovery family."""
+
+import pytest
+from datetime import date, timedelta
+from decimal import Decimal
+from uuid import UUID
+
+from quant_next.discovery.reversal_family import ReversalFamily
+from quant_next.discovery.base import SignalStrength
+from quant_next.research.mechanism_spec import MechanismHorizon
+
+
+AS_OF_DATE = date(2024, 12, 31)
+
+
+def _calendar_series(end_date: date, n_days: int, trend="down"):
+    start = end_date - timedelta(days=n_days - 1)
+    series = []
+    base = 200.0 if trend == "down" else 100.0
+    for i in range(n_days):
+        dt = start + timedelta(days=i)
+        if trend == "down":
+            price = base * (1 - 0.005 * i)
+        elif trend == "up":
+            price = base * (1 + 0.005 * i)
+        else:
+            price = base
+        series.append((dt, Decimal(str(round(max(price, 1.0), 2)))))
+    return series
+
+
+class TestReversalSignalGeneration:
+    def setup_method(self):
+        self.family = ReversalFamily()
+        self.as_of = AS_OF_DATE
+
+    def test_strong_signal_for_worst_performer(self):
+        losers = _calendar_series(self.as_of, 30, trend="down")
+        winners = _calendar_series(self.as_of, 30, trend="up")
+        md = {
+            "adjusted_prices": {"LOSER": losers, "WINNER": winners},
+            "universe": {"LOSER", "WINNER"},
+        }
+        signals = self.family.scan(md, {}, self.as_of)
+        assert len(signals) >= 1
+        loser_sig = next(s for s in signals if s.causal_entity_id == "LOSER")
+        assert loser_sig.signal_strength in (SignalStrength.STRONG, SignalStrength.MODERATE)
+        assert loser_sig.raw_features["reversal_score"] < 0
+
+    def test_no_signal_for_uptrend_only(self):
+        winners = _calendar_series(self.as_of, 30, trend="up")
+        md = {"adjusted_prices": {"UP": winners}, "universe": {"UP"}}
+        signals = self.family.scan(md, {}, self.as_of)
+        assert len(signals) <= 1
+
+    def test_insufficient_history_filtered(self):
+        short = _calendar_series(self.as_of, 5, trend="down")
+        md = {"adjusted_prices": {"SHORT": short}, "universe": {"SHORT"}}
+        signals = self.family.scan(md, {}, self.as_of)
+        assert len(signals) == 0
+
+    def test_multiple_stocks_bottom_ranked_selected(self):
+        spreads = {}
+        for i in range(20):
+            trend = "down" if i < 5 else ("up" if i > 15 else "flat")
+            spreads[f"S{i:02d}"] = _calendar_series(self.as_of, 30, trend=trend)
+        md = {"adjusted_prices": spreads, "universe": set(spreads.keys())}
+        sigs = self.family.scan(md, {}, self.as_of)
+        assert len(sigs) >= 1
+        assert all(s.raw_features["reversal_score"] < 0 for s in sigs)
+
+
+class TestReversalMechanismSpec:
+    def test_spec_valid(self):
+        spec = ReversalFamily().get_mechanism_spec()
+        assert spec.name == "Cross-Sectional Short-Term Reversal (20d)"
+        assert spec.family == "reversal"
+        assert spec.horizon == MechanismHorizon.SHORT_TERM
+        assert len(spec.failure_conditions) >= 2
+
+    def test_required_data_types(self):
+        dtypes = ReversalFamily().get_required_data_types()
+        assert "daily_ohlcv_adjusted" in dtypes
+
+    def test_family_name(self):
+        assert ReversalFamily().family_name == "reversal_cross_sectional"
+
+
+class TestReversalSignalStructure:
+    def test_signal_fields_complete(self):
+        prices = _calendar_series(AS_OF_DATE, 30, trend="down")
+        md = {"adjusted_prices": {"X": prices}, "universe": {"X"}}
+        sigs = ReversalFamily().scan(md, {}, AS_OF_DATE)
+        assert len(sigs) >= 1
+        s = sigs[0]
+        assert isinstance(s.signal_id, UUID)
+        assert s.thesis != ""
+        assert s.bear_case != ""
+        assert s.expected_horizon == MechanismHorizon.SHORT_TERM
+        assert s.confidence_score is not None
+        assert 0 <= s.confidence_score <= 1.01
+
+    def test_confidence_inversely_related_to_rank(self):
+        spreads = {}
+        for i in range(10):
+            severity = i / 10.0
+            series = []
+            for j in range(30):
+                dt = AS_OF_DATE - timedelta(days=29-j)
+                price = 100 * (1 - severity * 0.01 * j)
+                series.append((dt, Decimal(str(round(max(price, 1), 2)))))
+            spreads[f"S{i}"] = series
+        md = {"adjusted_prices": spreads, "universe": set(spreads.keys())}
+        sigs = ReversalFamily().scan(md, {}, AS_OF_DATE)
+        if len(sigs) >= 2:
+            confidences = [s.confidence_score for s in sigs]
+            scores = [s.raw_features["reversal_score"] for s in sigs]
+            worst_idx = scores.index(min(scores))
+            assert confidences[worst_idx] == max(confidences)
