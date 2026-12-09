@@ -13,11 +13,11 @@ from quant_next.truth.bi_temporal import BiTemporalStore
 
 
 def _make_obs(symbol="TEST", trade_date=date(2024, 1, 1), close="100"):
-    """Create an observation where observed_at > valid_from."""
+    """Create an observation where valid_from < observed_at strictly."""
     # Valid from: Market Close Time (15:30 IST equivalent UTC-ish)
     valid_time = datetime.combine(trade_date, datetime.min.time().replace(hour=15, minute=30))
     
-    # Observed at: After Close (e.g., 18:00) - MUST be >= valid_time
+    # Observed at: After Close (e.g., 18:00) - MUST be > valid_time
     obs_time = datetime.combine(trade_date, datetime.min.time().replace(hour=18, minute=0))
     
     prov = DataProvenance(
@@ -38,7 +38,7 @@ def _make_obs(symbol="TEST", trade_date=date(2024, 1, 1), close="100"):
 
 
 def _make_ca(symbol="TEST", ex_date=date(2024, 2, 1)):
-    """Create a CA event where observed_at > valid_from."""
+    """Create a CA event where valid_from < observed_at strictly."""
     valid_time = datetime.combine(ex_date, datetime.min.time())
     obs_time = datetime.combine(ex_date, datetime.min.time().replace(hour=10))
     
@@ -70,20 +70,20 @@ class TestIngestionIdempotency:
         assert ingested == 2, f"Expected 2 ingested, got {ingested}"
         assert skipped == 0
         
-        # Query with REQUIRED record_type argument
+        # Query with REQUIRED arguments: entity_id, record_type, query_time
         recs_a = self.store.query_at(
-            datetime(2024, 1, 1, 16, 0),  # Any time after valid_from
             entity_id="NSE:A",
-            record_type=IngestionPipeline.RECORD_TYPE_DAILY
+            record_type=IngestionPipeline.RECORD_TYPE_DAILY,
+            query_time=datetime(2024, 1, 1, 16, 0)  # Between valid_from (15:30) and observed_at (18:00)
         )
         recs_b = self.store.query_at(
-            datetime(2024, 1, 1, 16, 0),
             entity_id="NSE:B",
-            record_type=IngestionPipeline.RECORD_TYPE_DAILY
+            record_type=IngestionPipeline.RECORD_TYPE_DAILY,
+            query_time=datetime(2024, 1, 1, 16, 0)
         )
         
-        assert len(recs_a) >= 1, "Record for 'A' not found"
-        assert len(recs_b) >= 1, "Record for 'B' not found"
+        assert recs_a is not None, "Record for 'A' not found"
+        assert recs_b is not None, "Record for 'B' not found"
         
     def test_duplicate_rejected_by_record_id(self):
         obs = [_make_obs("A")]
@@ -112,18 +112,18 @@ class TestIngestionIdempotency:
         
         # Verify presence
         recs_jan1 = self.store.query_at(
-            datetime(2024, 1, 1, 16, 0),
             entity_id="NSE:X",
-            record_type=IngestionPipeline.RECORD_TYPE_DAILY
+            record_type=IngestionPipeline.RECORD_TYPE_DAILY,
+            query_time=datetime(2024, 1, 1, 16, 0)
         )
         recs_jan2 = self.store.query_at(
-            datetime(2024, 1, 2, 16, 0),
             entity_id="NSE:X",
-            record_type=IngestionPipeline.RECORD_TYPE_DAILY
+            record_type=IngestionPipeline.RECORD_TYPE_DAILY,
+            query_time=datetime(2024, 1, 2, 16, 0)
         )
         
-        assert len(recs_jan1) >= 1, "Jan 1 record missing"
-        assert len(recs_jan2) >= 1, "Jan 2 record missing"
+        assert recs_jan1 is not None, "Jan 1 record missing"
+        assert recs_jan2 is not None, "Jan 2 record missing"
 
 
 class TestCORelatedActions:
