@@ -70,10 +70,8 @@ class PaperBroker:
     def __init__(self, config: Optional[PaperBrokerConfig] = None):
         self.config = config or PaperBrokerConfig()
         
-        # Set random seed for reproducibility
-        if self.config.random_seed is not None:
-            random.seed(self.config.random_seed)
-        
+        # Per-instance RNG for reproducibility (avoids shared global state)
+        self._rng = random.Random(self.config.random_seed)
         # Track simulated fills
         self._fill_history: List[Dict] = []
         self._circuit_locked: Dict[UUID, bool] = {}
