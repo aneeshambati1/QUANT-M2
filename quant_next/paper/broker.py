@@ -126,11 +126,9 @@ class PaperBroker:
             # Adjust for limit price vs market
             if limit_price:
                 if side == OrderSide.BUY and limit_price < reference_price:
-                    # Below market - less likely to fill
                     price_diff = (reference_price - limit_price) / reference_price
                     fill_prob *= max(0.1, 1 - float(price_diff) * 10)
                 elif side == OrderSide.SELL and limit_price > reference_price:
-                    # Above market - less likely to fill
                     price_diff = (limit_price - reference_price) / reference_price
                     fill_prob *= max(0.1, 1 - float(price_diff) * 10)
         
@@ -178,31 +176,31 @@ class PaperBroker:
                              reference_price: Decimal,
                              quantity: Decimal, daily_volume: int,
                              volatility: Decimal) -> Decimal:
-        """Calculate realistic fill price."""
+        """Calculate realistic fill price using pure Decimal arithmetic."""
         # Base price
         if order_type == OrderType.LIMIT and limit_price:
             base_price = limit_price
         else:
             base_price = reference_price
         
-        # Spread component
-        spread_bps = self.config.base_spread_bps * (
-            1 + float(volatility) * float(self.config.spread_vol_multiplier)
-        )
+        # Spread component — pure Decimal
+        vol_factor = Decimal('1') + volatility * self.config.spread_vol_multiplier
+        spread_bps = self.config.base_spread_bps * vol_factor
         spread = base_price * spread_bps / Decimal('10000')
         
         # Impact component
         if daily_volume > 0:
-            participation = float(quantity) / daily_volume
-            impact = (
-                base_price * 
-                float(self.config.impact_coefficient) * 
-                (participation ** float(self.config.impact_exponent))
-            )
+            participation = quantity / Decimal(str(daily_volume))
+            # Decimal doesn't support fractional exponents directly.
+            # Use float ONLY for the exponentiation, convert back immediately.
+            part_float = float(participation)
+            exp_float = float(self.config.impact_exponent)
+            impact_factor = Decimal(str(part_float ** exp_float))
+            impact = base_price * self.config.impact_coefficient * impact_factor
         else:
-            impact = base_price * Decimal('0.001')  # Default 10bps
+            impact = base_price * Decimal('0.001')
         
-        # Slippage (random)
+        # Slippage (random) — gauss returns float, convert to Decimal immediately
         slippage_bps = random.gauss(
             float(self.config.base_slippage_bps),
             float(self.config.slippage_uncertainty_bps)
@@ -211,13 +209,10 @@ class PaperBroker:
         
         # Apply based on side
         if side == OrderSide.BUY:
-            # Buying: pay spread + impact + slippage
             fill_price = base_price + spread / 2 + impact + slippage
         else:
-            # Selling: receive mid minus spread/2, minus impact, minus slippage
             fill_price = base_price - spread / 2 - impact - slippage
         
-        # Ensure positive
         return max(fill_price, Decimal('0.01')).quantize(Decimal('0.05'))
     
     def _calculate_fees(self, quantity: Decimal, price: Decimal) -> Decimal:
