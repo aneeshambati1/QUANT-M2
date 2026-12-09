@@ -34,13 +34,12 @@ class TestTaxCalculator:
         )
         
         # Gain = (150 - 100) * 100 = 5000
-        # Tax = 5000 * 20% = 1000
-        # Cess = 1000 * 4% = 40
-        # Total = 1040
+        # Transfer 2020-06-01 (pre 23-Jul-2024): s.111A rate 15%
+        # Tax = 5000 * 15% = 750; Cess = 750 * 4% = 30; Total = 780
         assert result.stcg_taxable == Decimal('5000')
-        assert result.stcg_tax == Decimal('1000')
-        assert result.cess == Decimal('40')
-        assert result.total_tax == Decimal('1040')
+        assert result.stcg_tax == Decimal('750')
+        assert result.cess == Decimal('30')
+        assert result.total_tax == Decimal('780')
     
     def test_ltcg_with_threshold(self):
         """Test long-term capital gains with threshold exemption."""
@@ -61,7 +60,7 @@ class TestTaxCalculator:
         )
         
         # Gain = (200 - 100) * 1000 = 100000
-        # Below threshold of 125000, so no tax
+        # FY 2020-21 threshold Rs 1,00,000: fully exempt, no tax
         assert result.ltcg_before_setoff == Decimal('100000')
         assert result.ltcg_taxable == Decimal('0')
         assert result.ltcg_tax == Decimal('0')
@@ -85,11 +84,11 @@ class TestTaxCalculator:
         )
         
         # Gain = (200 - 100) * 2000 = 200000
-        # Taxable = 200000 - 125000 = 75000
-        # Tax = 75000 * 12.5% = 9375
+        # FY 2020-21: threshold Rs 1,00,000; taxable = 100000
+        # Pre 23-Jul-2024 s.112A rate 10%: tax = 10000
         assert result.ltcg_before_setoff == Decimal('200000')
-        assert result.ltcg_after_threshold == Decimal('75000')
-        assert result.ltcg_tax == Decimal('9375')
+        assert result.ltcg_after_threshold == Decimal('100000')
+        assert result.ltcg_tax == Decimal('10000')
     
     def test_loss_setoff(self):
         """Test loss setoff against gains."""
@@ -113,13 +112,12 @@ class TestTaxCalculator:
             assessment_year=2021
         )
         
-        # STCG = 5000, STCL = 2000
-        # Net STCG = 3000
-        # Tax = 3000 * 20% = 600
+        # STCG = 5000, STCL = 2000; Net STCG = 3000
+        # Pre 23-Jul-2024 s.111A rate 15%: tax = 450
         assert result.stcg_before_setoff == Decimal('5000')
         assert result.stcl_utilized == Decimal('2000')
         assert result.stcg_taxable == Decimal('3000')
-        assert result.stcg_tax == Decimal('600')
+        assert result.stcg_tax == Decimal('450')
     
     def test_scenario_tax_calculation(self):
         """Test scenario-based tax calculation."""
@@ -148,8 +146,9 @@ class TestTaxCalculator:
             assessment_year=2021
         )
         
+        # Scenario disposal 2020-06-01: pre 23-Jul-2024 rate 15%
         assert result.stcg_taxable == Decimal('5000')
-        assert result.stcg_tax == Decimal('1000')
+        assert result.stcg_tax == Decimal('750')
     
     def test_estimate_tax_impact(self):
         """Test tax impact estimation for potential disposal."""
