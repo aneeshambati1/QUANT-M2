@@ -8,9 +8,11 @@ Batch 2A corrections:
   T+0 are NOT modelled (Batch 2B).
 - D5: every accounting leg carries a stable namespaced reference
   '<fill_id>:<leg_type>' enforced at the ledger boundary (cash via
-  CashAccountingGuard; tax lots natively). Processor markers only
-  optimize retries. Sell fills pre-validate position BEFORE any cash
-  write. Registered as a CRITICAL handler.
+  CashAccountingGuard with a shared per-ledger lock; tax lots natively).
+  Processor markers only optimize retries. Sell fills pre-validate
+  position BEFORE any cash write. Registered as a CRITICAL handler.
+- Reconciliation validates recorded AMOUNTS and payloads against the
+  fill event, not merely the existence of references.
 """
 
 from datetime import date, datetime, timedelta
@@ -158,7 +160,7 @@ class FillProcessor:
         ref = self._cash_guard.leg_reference
         disp_ref = ref(event.fill_id, "dispose")
         
-        already_disposed = disp_ref in self.tax_lots._disp_refs
+        already_disposed = self.tax_lots.has_disposal_reference(disp_ref)
         if not already_disposed:
             available = self.tax_lots.get_total_position(event.security_id)
             if available < event.fill_quantity:
@@ -211,39 +213,81 @@ class FillProcessor:
         return settlement
     
     def reconcile(self) -> List[str]:
-        """Reconcile FILL_RECEIVED events against accounting references.
+        """Reconcile FILL_RECEIVED events against accounting records.
         
-        Returns discrepancies (empty when fully reconciled). Every fill
-        event must have its expected cash and tax-lot legs recorded
-        exactly once under its namespaced references.
+        Validates that every fill's expected legs exist EXACTLY ONCE and
+        that recorded amounts, prices, quantities and dates match the
+        fill event payload — not merely that references exist.
+        Returns discrepancies (empty when fully reconciled).
         """
         problems: List[str] = []
         txns = self.cash.get_transactions()
-        ref_counts: Dict[str, int] = {}
+        by_ref: Dict[str, list] = {}
         for t in txns:
             if t.reference_id:
-                ref_counts[t.reference_id] = ref_counts.get(t.reference_id, 0) + 1
-        for ref, count in ref_counts.items():
-            if count > 1:
-                problems.append(f"Cash reference {ref!r} recorded {count} times")
+                by_ref.setdefault(t.reference_id, []).append(t)
+        for ref, group in by_ref.items():
+            if len(group) > 1:
+                problems.append(f"Cash reference {ref!r} recorded {len(group)} times")
         
         for ev in self.event_store.get_all_events():
             if ev.event_type != EventType.FILL_RECEIVED:
                 continue
             state = self.event_store.get_order_state(ev.order_id)
             fid = ev.fill_id
+            trade_date = ev.timestamp.date()
+            settle = self._calculate_settlement_date(ev.timestamp)
+            notional = ev.notional
+            
+            def check_cash(ref: str, signed_amount: Decimal,
+                           t_date: date, s_date: date, label: str) -> None:
+                group = by_ref.get(ref, [])
+                if len(group) != 1:
+                    problems.append(
+                        f"Fill {fid}: {label} leg missing/duplicated")
+                    return
+                t = group[0]
+                if t.amount != signed_amount:
+                    problems.append(
+                        f"Fill {fid}: {label} amount {t.amount} != {signed_amount}")
+                if t.transaction_date != t_date or t.settlement_date != s_date:
+                    problems.append(
+                        f"Fill {fid}: {label} dates do not match fill")
+            
             if state is not None and state.side == OrderSide.BUY:
-                if ref_counts.get(f"{fid}:purchase", 0) != 1:
-                    problems.append(f"Fill {fid}: purchase leg missing/duplicated")
-                if f"{fid}:acquire" not in self.tax_lots._acq_refs:
+                check_cash(f"{fid}:purchase", -notional, trade_date, settle, "purchase")
+                lot = self.tax_lots.get_lot_by_reference(f"{fid}:acquire")
+                if lot is None:
                     problems.append(f"Fill {fid}: acquire leg missing")
+                else:
+                    if (lot.quantity != ev.fill_quantity
+                            or lot.acquisition_price != ev.fill_price
+                            or lot.acquisition_costs != ev.fees
+                            or lot.acquisition_date != trade_date
+                            or lot.security_id != ev.security_id):
+                        problems.append(
+                            f"Fill {fid}: acquire payload does not match fill")
             else:
-                if ref_counts.get(f"{fid}:sale", 0) != 1:
-                    problems.append(f"Fill {fid}: sale leg missing/duplicated")
-                if f"{fid}:dispose" not in self.tax_lots._disp_refs:
+                check_cash(f"{fid}:sale", notional, trade_date, settle, "sale")
+                disposals = self.tax_lots.get_disposals_by_reference(f"{fid}:dispose")
+                if not disposals:
                     problems.append(f"Fill {fid}: dispose leg missing")
-            if ev.fees > 0 and ref_counts.get(f"{fid}:fees", 0) != 1:
-                problems.append(f"Fill {fid}: fees leg missing/duplicated")
+                else:
+                    total_qty = sum(d.quantity for d in disposals)
+                    total_costs = sum(d.disposal_costs for d in disposals)
+                    if total_qty != ev.fill_quantity:
+                        problems.append(
+                            f"Fill {fid}: disposed qty {total_qty} != {ev.fill_quantity}")
+                    if total_costs != ev.fees:
+                        problems.append(
+                            f"Fill {fid}: disposal costs {total_costs} != {ev.fees}")
+                    for d in disposals:
+                        if (d.proceeds_per_unit != ev.fill_price
+                                or d.disposal_date != trade_date):
+                            problems.append(
+                                f"Fill {fid}: disposal payload does not match fill")
+            if ev.fees > 0:
+                check_cash(f"{fid}:fees", -ev.fees, trade_date, trade_date, "fees")
         return problems
     
     def get_processed_fill_count(self) -> int:
