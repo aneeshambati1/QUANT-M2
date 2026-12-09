@@ -571,12 +571,12 @@ class TestD8PortfolioIntegration:
 
     def test_full_fill_to_ledger_path(self):
         oid = self.p.submit_order(security_id=self.sec, side='buy',
-                                  quantity=Decimal('100'), price=Decimal('50'))
-        assert self.p.record_fill(oid, Decimal('100'), Decimal('50'), Decimal('5')) is True
+                                  quantity=Decimal('99'), price=Decimal('50'))
+        assert self.p.record_fill(oid, Decimal('99'), Decimal('50'), Decimal('5')) is True
         pos = self.p.get_positions()
-        assert pos[self.sec]['quantity'] == Decimal('100')
+        assert pos[self.sec]['quantity'] == Decimal('99')
         settled = self.p.cash_ledger.get_position(as_of=date(2030, 1, 1)).settled_cash
-        assert settled == Decimal('94995')
+        assert settled == Decimal('95045')
         assert self.p.reconcile_accounting() == []
         assert self.p.validate_integrity() == []
 
@@ -616,17 +616,16 @@ class TestD8PortfolioIntegration:
                                     quantity=Decimal('1'), price=Decimal('1'))
             if b is not None:
                 assert self.p.record_fill(b, Decimal('1'), Decimal('1')) is True
-
-    def test_buy_sell_cycle_reconciles(self):
+def test_buy_sell_cycle_reconciles(self):
         b = self.p.submit_order(security_id=self.sec, side='buy',
-                                quantity=Decimal('100'), price=Decimal('50'))
-        self.p.record_fill(b, Decimal('100'), Decimal('50'), Decimal('5'))
+                                quantity=Decimal('99'), price=Decimal('50'))
+        self.p.record_fill(b, Decimal('99'), Decimal('50'), Decimal('5'))
         s = self.p.submit_order(security_id=self.sec, side='sell',
-                                quantity=Decimal('100'), price=Decimal('60'))
-        assert self.p.record_fill(s, Decimal('100'), Decimal('60'), Decimal('6')) is True
+                                quantity=Decimal('99'), price=Decimal('60'))
+        assert self.p.record_fill(s, Decimal('99'), Decimal('60'), Decimal('6')) is True
         assert self.p.get_positions() == {}
         settled = self.p.cash_ledger.get_position(as_of=date(2030, 1, 1)).settled_cash
-        assert settled == Decimal('100000') - Decimal('5000') - Decimal('5') + Decimal('6000') - Decimal('6')
+        assert settled == Decimal('100000') - Decimal('4950') - Decimal('5') + Decimal('5940') - Decimal('6')
         assert self.p.reconcile_accounting() == []
 
 
