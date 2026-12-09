@@ -1,0 +1,153 @@
+"""Unit tests for JointPortfolioOptimizer."""
+
+import pytest
+from datetime import date
+from decimal import Decimal
+from uuid import uuid4, UUID
+
+from quant_next.portfolio.joint_optimizer import (
+    JointPortfolioOptimizer, OptimizedAllocation, PortfolioOptimizationResult,
+)
+from quant_next.portfolio.adaptive_exit import ExitSignal, ExitReason
+from quant_next.discovery.base import DiscoverySignal, SignalStrength
+from quant_next.market_state.aggregate import AggregateMarketState, MarketRegime
+from quant_next.research.mechanism_spec import MechanismHorizon
+
+
+def _make_signal(sym="TEST", strength=SignalStrength.MODERATE, edge="0.05",
+                 horizon=MechanismHorizon.SHORT_TERM):
+    return DiscoverySignal(
+        signal_id=uuid4(), security_id=UUID(int=hash(sym) % (2**128)),
+        family_name="momentum_cross_sectional", signal_date=date(2024, 12, 31),
+        signal_strength=strength, thesis=f"Test {sym}",
+        supporting_evidence=["test"], contradicting_evidence=[], bear_case="risk",
+        estimated_edge=Decimal(edge), confidence_score=0.8,
+        expected_horizon=horizon, causal_entity_id=sym,
+    )
+
+
+def _make_market_state(regime=MarketRegime.TRENDING_UP):
+    return AggregateMarketState(
+        as_of=date(2024, 12, 31), regime=regime,
+        advance_decline_ratio=0.6, pct_above_50dma=0.6, pct_above_200dma=0.5,
+        median_realized_vol_20d=0.2, vol_regime_percentile=0.5,
+        cross_sectional_return_std_20d=0.05, universe_median_return_60d=0.05,
+        n_securities=30, data_quality_flag="ok",
+    )
+
+
+class TestOptimizationBasics:
+    def test_empty_signals_returns_empty(self):
+        opt = JointPortfolioOptimizer(nav=Decimal("1000000"), available_cash=Decimal("1000000"),
+                                      existing_positions={})
+        result = opt.optimize([], [])
+        assert result.allocations == []
+        assert result.cash_weight >= Decimal("0.95")
+
+    def test_single_signal_allocated(self):
+        sig = _make_signal("A", SignalStrength.STRONG, edge="0.10")
+        opt = JointPortfolioOptimizer(nav=Decimal("1000000"), available_cash=Decimal("1000000"),
+                                      existing_positions={})
+        result = opt.optimize([sig], [], prices={"A": Decimal("100")})
+        buys = [a for a in result.allocations if a.action == "BUY"]
+        assert len(buys) == 1
+        assert buys[0].target_weight > 0
+        assert buys[0].marginal_score != 0
+
+    def test_higher_edge_gets_higher_score(self):
+        sig_high = _make_signal("HIGH", edge="0.15")
+        sig_low = _make_signal("LOW", edge="0.02")
+        opt = JointPortfolioOptimizer(nav=Decimal("1000000"), available_cash=Decimal("1000000"),
+                                      existing_positions={})
+        result = opt.optimize([sig_low, sig_high], [],
+                              prices={"HIGH": Decimal("100"), "LOW": Decimal("100")})
+        scores = {a.symbol: a.marginal_score for a in result.allocations}
+        assert scores["HIGH"] > scores["LOW"]
+
+    def test_no_price_skips(self):
+        sig = _make_signal("X")
+        opt = JointPortfolioOptimizer(nav=Decimal("1000000"), available_cash=Decimal("1000000"),
+                                      existing_positions={})
+        result = opt.optimize([sig], [], prices={})
+        assert all(a.action == "SKIP" for a in result.allocations)
+
+
+class TestCashReserveAndCapital:
+    def test_high_vol_increases_cash_reserve(self):
+        sigs = [_make_signal(f"S{i}", SignalStrength.STRONG, edge="0.10") for i in range(25)]
+        ms = _make_market_state(MarketRegime.HIGH_VOLATILITY)
+        opt = JointPortfolioOptimizer(nav=Decimal("1000000"), available_cash=Decimal("1000000"),
+                                      existing_positions={})
+        result = opt.optimize(sigs, [], market_state=ms,
+                              prices={f"S{i}": Decimal("100") for i in range(25)})
+        assert result.total_deployed_weight <= Decimal("0.75")
+
+    def test_min_cash_always_maintained(self):
+        sigs = [_make_signal(f"S{i}", SignalStrength.STRONG, edge="0.20") for i in range(30)]
+        opt = JointPortfolioOptimizer(nav=Decimal("1000000"), available_cash=Decimal("1000000"),
+                                      existing_positions={})
+        result = opt.optimize(sigs, [], prices={f"S{i}": Decimal("100") for i in range(30)})
+        assert result.cash_weight >= Decimal("0.05")
+
+
+class TestExitIntegration:
+    def test_exit_frees_capital_for_new_signals(self):
+        sec_id = UUID(int=hash("OLD") % (2**128))
+        positions = {sec_id: {"symbol": "OLD", "quantity": Decimal("1000")}}
+        exit_sig = ExitSignal(
+            security_id=sec_id, symbol="OLD", reason=ExitReason.HOLDING_PERIOD_EXPIRED,
+            urgency="next_open", fraction_to_exit=Decimal("1.0"),
+            explanation="expired", as_of=date(2024, 12, 31),
+        )
+        new_sig = _make_signal("NEW", SignalStrength.STRONG, edge="0.15")
+        opt = JointPortfolioOptimizer(nav=Decimal("1000000"), available_cash=Decimal("50000"),
+                                      existing_positions=positions)
+        result = opt.optimize([new_sig], [exit_sig],
+                              prices={"OLD": Decimal("100"), "NEW": Decimal("100")})
+        assert len(result.exits) == 1
+        assert result.optimization_diagnostics["freed_capital_pct"] > 0
+
+
+class TestSectorCorrelation:
+    def test_sector_concentration_capped(self):
+        sigs = [_make_signal(f"S{i}", edge="0.10") for i in range(10)]
+        sectors = {f"S{i}": "TECH" for i in range(10)}
+        opt = JointPortfolioOptimizer(nav=Decimal("1000000"), available_cash=Decimal("1000000"),
+                                      existing_positions={}, sector_map=sectors)
+        result = opt.optimize(sigs, [], prices={f"S{i}": Decimal("100") for i in range(10)})
+        tech_weight = sum(a.target_weight for a in result.allocations
+                          if a.action == "BUY" and sectors.get(a.symbol) == "TECH")
+        assert tech_weight <= Decimal("0.30")
+
+
+class TestResultStructure:
+    def test_result_has_required_fields(self):
+        sig = _make_signal("X", SignalStrength.STRONG, edge="0.10")
+        opt = JointPortfolioOptimizer(nav=Decimal("1000000"), available_cash=Decimal("1000000"),
+                                      existing_positions={})
+        result = opt.optimize([sig], [], prices={"X": Decimal("100")})
+        assert isinstance(result.as_of, date)
+        assert isinstance(result.allocations, list)
+        assert isinstance(result.exits, list)
+        assert isinstance(result.cash_weight, Decimal)
+        assert isinstance(result.optimization_diagnostics, dict)
+        assert "n_candidates" in result.optimization_diagnostics
+        assert "top_marginal_score" in result.optimization_diagnostics
+
+    def test_allocation_frozen(self):
+        sig = _make_signal("X")
+        opt = JointPortfolioOptimizer(nav=Decimal("1000000"), available_cash=Decimal("1000000"),
+                                      existing_positions={})
+        result = opt.optimize([sig], [], prices={"X": Decimal("100")})
+        with pytest.raises(AttributeError):
+            result.allocations[0].action = "SELL"
+
+    def test_holding_days_from_horizon(self):
+        sig_short = _make_signal("S", horizon=MechanismHorizon.SHORT_TERM)
+        sig_med = _make_signal("M", horizon=MechanismHorizon.MEDIUM_TERM)
+        opt = JointPortfolioOptimizer(nav=Decimal("1000000"), available_cash=Decimal("1000000"),
+                                      existing_positions={})
+        result = opt.optimize([sig_short, sig_med], [],
+                              prices={"S": Decimal("100"), "M": Decimal("100")})
+        days = {a.symbol: a.expected_holding_days for a in result.allocations}
+        assert days["S"] < days["M"]
