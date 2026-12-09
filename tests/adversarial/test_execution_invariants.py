@@ -105,11 +105,15 @@ class TestExecutionInvariants:
         position = self.tax_lots.get_total_position(self.security_id)
         assert position == Decimal('60')
         
-        # Check cash (should have decreased by 60*50 + 3 = 3003)
+        # T+1: notional unsettled at trade; fees settle immediately.
         cash_position = self.cash.get_position()
+        assert cash_position.settled_cash == Decimal('1000000') - Decimal('3')
+        assert cash_position.unsettled_payables == Decimal('3000')
+        from datetime import date as _date
+        settled = self.cash.get_position(as_of=_date(2030, 1, 1))
         expected_cash = Decimal('1000000') - Decimal('3000') - Decimal('3')
-        assert cash_position.settled_cash == expected_cash
-    
+        assert settled.settled_cash == expected_cash
+        assert settled.unsettled_payables == Decimal('0')
     def test_fill_exceeding_remaining_rejected(self):
         """Test that fills exceeding remaining quantity are rejected."""
         order_id = self.manager.create_order(
@@ -171,11 +175,15 @@ class TestExecutionInvariants:
         self.manager.submit_order(sell_order)
         self.manager.record_fill(sell_order, Decimal('100'), Decimal('60'), Decimal('6'))
         
-        # Final cash should be initial + profit - fees
-        final_cash = self.cash.get_position().settled_cash
+        # After settlement, cash = initial + profit - fees, exactly once.
+        from datetime import date as _date
+        settled = self.cash.get_position(as_of=_date(2030, 1, 1))
         expected = initial_cash + (Decimal('1000') - Decimal('11'))  # Profit minus fees
-        assert final_cash == expected
-    
+        assert settled.settled_cash == expected
+        assert settled.unsettled_payables == Decimal('0')
+        assert settled.unsettled_receivables == Decimal('0')
+        at_trade = self.cash.get_position()
+        assert at_trade.settled_cash == initial_cash - Decimal('11')
     def test_no_negative_cash_without_explicit_allowance(self):
         """Test that cash doesn't go negative unexpectedly."""
         # Drain most cash
