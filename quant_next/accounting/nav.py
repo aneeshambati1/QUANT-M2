@@ -13,6 +13,21 @@ from quant_next.accounting.tax_lots import TaxLotLedger
 logger = logging.getLogger(__name__)
 
 
+class IncompleteValuationError(Exception):
+    """Raised when a required security price is missing for NAV valuation.
+
+    A missing price must never silently omit a position and return an
+    apparently valid NAV (Batch 2A / D2).
+    """
+
+    def __init__(self, missing_securities: List[UUID]):
+        self.missing_securities = list(missing_securities)
+        super().__init__(
+            f"Missing prices for {len(self.missing_securities)} securities: "
+            + ", ".join(str(s) for s in self.missing_securities)
+        )
+
+
 @dataclass
 class NAVSnapshot:
     """Portfolio NAV snapshot at a point in time.
@@ -41,6 +56,12 @@ class NAVSnapshot:
     tax_accruals: Decimal
     nav: Decimal
     position_count: int
+    valuation_complete: bool = True
+    missing_price_securities: Optional[List[UUID]] = None
+    
+    def __post_init__(self):
+        if self.missing_price_securities is None:
+            self.missing_price_securities = []
     
     @property
     def total_cash(self) -> Decimal:
@@ -74,19 +95,71 @@ class NAVCalculator:
         self._accrued_fees: Decimal = Decimal('0')
         self._tax_accruals: Decimal = Decimal('0')
     
+    @staticmethod
+    def _cash_components_as_of(cash_ledger, as_of: date):
+        """True point-in-time cash components from the audit trail.
+        
+        D1: only transactions with transaction_date <= as_of are visible
+        at all (a future sale must not appear even as a receivable);
+        among visible transactions, settlement_date <= as_of determines
+        settled vs unsettled. Read-only: never mutates the ledger clock.
+        
+        Returns (settled, receivables, payables, restricted).
+        """
+        settled = Decimal('0')
+        receivables = Decimal('0')
+        payables = Decimal('0')
+        for txn in cash_ledger.get_transactions():
+            if txn.transaction_date > as_of:
+                continue  # future transaction: invisible at this date
+            if txn.settlement_date <= as_of:
+                settled += txn.amount
+            elif txn.amount > 0:
+                receivables += txn.amount
+            else:
+                payables += abs(txn.amount)
+        restricted = cash_ledger.get_position().restricted_cash
+        return settled, receivables, payables, restricted
+    
     def calculate_nav(self, as_of: date,
-                     security_prices: Dict[UUID, Decimal]) -> NAVSnapshot:
+                     security_prices: Dict[UUID, Decimal],
+                     allow_incomplete: bool = False) -> NAVSnapshot:
         """Calculate NAV at a specific date.
         
         Args:
-            as_of: Valuation date
-            security_prices: Current prices by security ID
+            as_of: Valuation date. Cash components are reconstructed
+                point-in-time from the transaction audit trail: future
+                transactions are entirely invisible; settlement splits
+                use this date. Never mutates the ledger clock.
+            security_prices: Prices by security ID
+            allow_incomplete: If True, missing prices produce a snapshot
+                explicitly flagged ``valuation_complete=False`` with the
+                missing securities listed. Default False raises
+                IncompleteValuationError.
             
         Returns:
             NAV snapshot
+            
+        Raises:
+            IncompleteValuationError: If a price is missing and
+                allow_incomplete is False.
+        
+        Note (Batch 2A limitation): historical securities QUANTITIES are
+        not yet reconstructed point-in-time; only the cash side is fully
+        historical. Historical NAV is not validated performance evidence
+        until the Batch 2B position-as-of repair.
         """
-        # Get cash position
-        cash_position = self.cash_ledger.get_position()
+        # D1: true point-in-time cash reconstruction (no future leakage).
+        settled, receivables, payables, restricted = (
+            self._cash_components_as_of(self.cash_ledger, as_of)
+        )
+        from quant_next.accounting.cash_ledger import CashPosition
+        cash_position = CashPosition(
+            settled_cash=settled,
+            unsettled_receivables=receivables,
+            unsettled_payables=payables,
+            restricted_cash=restricted
+        )
         
         # Calculate securities value
         securities_value = Decimal('0')
@@ -99,17 +172,21 @@ class NAVCalculator:
             if lot.remaining_quantity > 0
         )
         
-        for security_id in securities_with_positions:
+        missing: List[UUID] = []
+        for security_id in sorted(securities_with_positions, key=str):
             quantity = self.tax_lot_ledger.get_total_position(security_id)
             if quantity > 0:
                 price = security_prices.get(security_id)
                 if price is None:
-                    logger.warning(f"No price available for security {security_id}")
+                    missing.append(security_id)
                     continue
                 
                 market_value = quantity * price
                 securities_value += market_value
                 position_count += 1
+        
+        if missing and not allow_incomplete:
+            raise IncompleteValuationError(missing)
         
         # Calculate gross assets
         gross_assets = (
@@ -118,11 +195,13 @@ class NAVCalculator:
             securities_value
         )
         
-        # Calculate NAV
+        # D2 accounting identity: restricted own-cash remains an ASSET
+        # inside settled_cash (counted once); it reduces availability,
+        # not net worth. Any real collateral liability must be booked
+        # explicitly in liabilities, never by erasing the asset.
         nav = (
             gross_assets -
             cash_position.unsettled_payables -
-            cash_position.restricted_cash -
             self._accrued_fees -
             self._tax_accruals
         )
@@ -138,9 +217,16 @@ class NAVCalculator:
             accrued_fees=self._accrued_fees,
             tax_accruals=self._tax_accruals,
             nav=nav,
-            position_count=position_count
+            position_count=position_count,
+            valuation_complete=not missing,
+            missing_price_securities=missing
         )
         
+        if missing:
+            logger.warning(
+                f"INCOMPLETE valuation: {len(missing)} securities unpriced; "
+                f"NAV {nav} excludes them"
+            )
         logger.debug(f"NAV calculated: {nav} ({position_count} positions)")
         return snapshot
     
@@ -162,14 +248,19 @@ class NAVCalculator:
         """
         errors = []
         
-        # Verify NAV equation
+        # Verify NAV equation (D2 identity: restricted cash is an asset)
         expected_nav = (
             nav_snapshot.gross_assets -
             nav_snapshot.unsettled_payables -
-            nav_snapshot.restricted_cash -
             nav_snapshot.accrued_fees -
             nav_snapshot.tax_accruals
         )
+        
+        if not nav_snapshot.valuation_complete:
+            errors.append(
+                "Valuation incomplete: missing prices for "
+                + ", ".join(str(s) for s in nav_snapshot.missing_price_securities)
+            )
         
         if abs(nav_snapshot.nav - expected_nav) > Decimal('0.01'):
             errors.append(
