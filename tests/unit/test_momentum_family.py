@@ -10,6 +10,10 @@ from quant_next.discovery.base import SignalStrength
 from quant_next.research.mechanism_spec import MechanismHorizon
 
 
+# Shared constant used across multiple test classes
+AS_OF_DATE = date(2024, 12, 31)
+
+
 def _weekday_series(start: date, n_weekdays: int):
     out = []
     d = start
@@ -20,24 +24,21 @@ def _weekday_series(start: date, n_weekdays: int):
     return out
 
 
-def _synth_prices_aligned(end_date: date, n_weekdays=300, trend_up=True, seed_offset=0):
-    """Generate adjusted price series covering FULL lookback window ending at end_date.
+def _synth_prices_deep_history(end_date: date, trend_up=True, seed_offset=0):
+    """Generate price series with DEEP history to ensure lookback coverage.
     
-    Key fix: Generate EXTRA weekdays beyond what's needed so that even after
-    filtering to [end_date - LOOKBACK_DAYS, end_date], we have >= MIN_VALID_OBS
-    data points inside the scan window.
+    MomentumFamily needs LOOKBACK_DAYS (252) + SKIP_DAYS (21) = 273 trading days.
+    We generate ~400 trading days ending exactly at end_date to be safe.
     """
-    # Lookback window needs: LOOKBACK_DAYS + SKIP_DAYS = 252 + 21 = 273 trading days
-    # Plus buffer for safety: generate 400 weekdays total
-    total_needed = max(n_weekdays, 400)
+    total_needed = 400  # Safety margin over 273
     
-    # Start far enough back to guarantee coverage
+    # Start far enough back: 400 weekdays ≈ 560 calendar days
     approx_start = end_date - timedelta(days=int(total_needed * 1.5))
-    all_dates = _weekday_series(approx_start, total_needed + 100)
+    all_dates = _weekday_series(approx_start, total_needed + 50)
     
-    # Take ONLY dates <= end_date, then keep LAST n_weekdays
+    # Filter to <= end_date and take LAST total_needed
     valid_dates = [d for d in all_dates if d <= end_date]
-    final_dates = valid_dates[-n_weekdays:]
+    final_dates = valid_dates[-total_needed:]
     
     base = 100 + seed_offset
     series = []
@@ -49,18 +50,14 @@ def _synth_prices_aligned(end_date: date, n_weekdays=300, trend_up=True, seed_of
     return series
 
 
-# Shared constant used across multiple test classes
-AS_OF_DATE = date(2024, 12, 31)
-
-
 class TestMomentumSignalGeneration:
     def setup_method(self):
         self.family = MomentumFamily()
         self.as_of = AS_OF_DATE
 
     def test_strong_signal_high_rank_uptrend(self):
-        winners = _synth_prices_aligned(self.as_of, 300, trend_up=True, seed_offset=0)
-        losers = _synth_prices_aligned(self.as_of, 300, trend_up=False, seed_offset=50)
+        winners = _synth_prices_deep_history(self.as_of, trend_up=True, seed_offset=0)
+        losers = _synth_prices_deep_history(self.as_of, trend_up=False, seed_offset=50)
         
         market_data = {
             "adjusted_prices": {"WINNER": winners, "LOSER": losers},
@@ -77,7 +74,7 @@ class TestMomentumSignalGeneration:
         assert winner_sig.family_name == "momentum_cross_sectional"
 
     def test_weak_or_absent_for_flat_market(self):
-        flat_raw = _synth_prices_aligned(self.as_of, 300, trend_up=True, seed_offset=999)
+        flat_raw = _synth_prices_deep_history(self.as_of, trend_up=True, seed_offset=999)
         flat_const = [(d, Decimal("100")) for d, _ in flat_raw]
         
         market_data = {"adjusted_prices": {"FLAT": flat_const}, "universe": {"FLAT"}}
@@ -87,13 +84,14 @@ class TestMomentumSignalGeneration:
             assert abs(sig.raw_features["momentum_score"]) < 0.01
 
     def test_insufficient_history_filtered(self):
-        short = _synth_prices_aligned(self.as_of, 50, trend_up=True)
+        # Only 50 days -> should fail MIN_VALID_OBS check
+        short = _synth_prices_deep_history(self.as_of, trend_up=True)[:50]
         market_data = {"adjusted_prices": {"SHORT": short}, "universe": {"SHORT"}}
         signals = self.family.scan(market_data, {}, self.as_of)
         assert len(signals) == 0
 
     def test_skip_period_respected(self):
-        rising = _synth_prices_aligned(self.as_of - timedelta(days=21), 280, trend_up=True)
+        rising = _synth_prices_deep_history(self.as_of - timedelta(days=21), trend_up=True)
         crash_dates = _weekday_series(rising[-1][0] + timedelta(days=1), 21)
         crash_dates = [d for d in crash_dates if d <= self.as_of][:21]
         
@@ -128,12 +126,11 @@ class TestMechanismSpecIntegration:
 
 
 class TestSignalStructure:
-    # FIX: Define as_of locally since setup_method isn't inherited here
     AS_OF = AS_OF_DATE
     
     def test_signal_has_required_fields(self):
         family = MomentumFamily()
-        prices = _synth_prices_aligned(self.AS_OF, 300, trend_up=True)
+        prices = _synth_prices_deep_history(self.AS_OF, trend_up=True)
         md = {"adjusted_prices": {"X": prices}, "universe": {"X"}}
         sigs = family.scan(md, {}, self.AS_OF)
         
@@ -153,7 +150,7 @@ class TestSignalStructure:
         for i in range(n):
             ret_pct = i / n
             base = 100
-            raw = _synth_prices_aligned(self.AS_OF, 300, trend_up=True, seed_offset=i)
+            raw = _synth_prices_deep_history(self.AS_OF, trend_up=True, seed_offset=i)
             scaled_series = []
             for idx, (dt, _) in enumerate(raw):
                 val = base * (1 + ret_pct * idx / 300)
