@@ -159,7 +159,6 @@ class MechanismSpec:
         Hash covers only the intellectual content of the specification.
         """
         content = {
-            'spec_id': str(self.spec_id),
             'version': self.version,
             'name': self.name,
             'family': self.family,
