@@ -72,6 +72,7 @@ class PaperBroker:
         
         # Per-instance RNG for reproducibility (avoids shared global state)
         self._rng = random.Random(self.config.random_seed)
+        
         # Track simulated fills
         self._fill_history: List[Dict] = []
         self._circuit_locked: Dict[UUID, bool] = {}
@@ -131,14 +132,14 @@ class PaperBroker:
                     fill_prob *= max(0.1, 1 - float(price_diff) * 10)
         
         # Roll for fill
-        if random.random() > fill_prob:
+        if self._rng.random() > fill_prob:
             return self._no_fill("No fill (probability)")
         
         # Calculate fill quantity (possibly partial)
         fill_quantity = quantity
-        if random.random() < float(self.config.partial_fill_probability):
+        if self._rng.random() < float(self.config.partial_fill_probability):
             min_ratio = float(self.config.min_partial_fill_ratio)
-            ratio = random.uniform(min_ratio, 1.0)
+            ratio = self._rng.uniform(min_ratio, 1.0)
             fill_quantity = (quantity * Decimal(str(ratio))).quantize(Decimal('1'))
         
         # Calculate fill price
@@ -175,7 +176,6 @@ class PaperBroker:
                              quantity: Decimal, daily_volume: int,
                              volatility: Decimal) -> Decimal:
         """Calculate realistic fill price using pure Decimal arithmetic."""
-        # Base price
         if order_type == OrderType.LIMIT and limit_price:
             base_price = limit_price
         else:
@@ -189,8 +189,6 @@ class PaperBroker:
         # Impact component
         if daily_volume > 0:
             participation = quantity / Decimal(str(daily_volume))
-            # Decimal doesn't support fractional exponents directly.
-            # Use float ONLY for the exponentiation, convert back immediately.
             part_float = float(participation)
             exp_float = float(self.config.impact_exponent)
             impact_factor = Decimal(str(part_float ** exp_float))
@@ -198,14 +196,13 @@ class PaperBroker:
         else:
             impact = base_price * Decimal('0.001')
         
-        # Slippage (random) — gauss returns float, convert to Decimal immediately
-        slippage_bps = random.gauss(
+        # Slippage (random)
+        slippage_bps = self._rng.gauss(
             float(self.config.base_slippage_bps),
             float(self.config.slippage_uncertainty_bps)
         )
         slippage = base_price * Decimal(str(abs(slippage_bps))) / Decimal('10000')
         
-        # Apply based on side
         if side == OrderSide.BUY:
             fill_price = base_price + spread / 2 + impact + slippage
         else:
