@@ -15,8 +15,8 @@ from quant_next.truth.bi_temporal import BiTemporalStore
 def _make_obs(symbol="TEST", trade_date=date(2024, 1, 1), close="100"):
     prov = DataProvenance(
         provider_name="test_provider", source_file="mem.csv", licence_tag="T",
-        ingested_at=datetime(2024, 1, 1, 18, 0),
-        available_at=datetime(2024, 1, 1, 18, 0),
+        ingested_at=datetime.combine(trade_date, datetime.min.time().replace(hour=19)),
+        available_at=datetime.combine(trade_date, datetime.min.time().replace(hour=18)),
     )
     return RawObservation(
         exchange=ExchangeCode.NSE, symbol=symbol, isin=None,
@@ -30,8 +30,8 @@ def _make_obs(symbol="TEST", trade_date=date(2024, 1, 1), close="100"):
 def _make_ca(symbol="TEST", ex_date=date(2024, 2, 1)):
     prov = DataProvenance(
         provider_name="test_provider", source_file="ca_feed.json", licence_tag="T",
-        ingested_at=datetime(2024, 2, 1, 10, 0),
-        available_at=datetime(2024, 2, 1, 10, 0),
+        ingested_at=datetime.combine(ex_date, datetime.min.time().replace(hour=11)),
+        available_at=datetime.combine(ex_date, datetime.min.time().replace(hour=10)),
     )
     return CorporateActionEvent(
         exchange=ExchangeCode.NSE, symbol=symbol, isin=None,
@@ -53,9 +53,13 @@ class TestIngestionIdempotency:
         assert ingested == 2, f"Expected 2 ingested, got {ingested}"
         assert skipped == 0, f"Expected 0 skipped, got {skipped}"
         
-        # Verify records exist in store by querying specific entity IDs
-        entities_a = self.store.query_at(datetime(2024, 1, 1, 15, 30), entity_id="NSE:A")
-        entities_b = self.store.query_at(datetime(2024, 1, 1, 15, 30), entity_id="NSE:B")
+        # FIX: Pass required record_type argument
+        entities_a = self.store.query_at(datetime(2024, 1, 1, 15, 30), 
+                                          entity_id="NSE:A",
+                                          record_type=IngestionPipeline.RECORD_TYPE_DAILY)
+        entities_b = self.store.query_at(datetime(2024, 1, 1, 15, 30), 
+                                          entity_id="NSE:B",
+                                          record_type=IngestionPipeline.RECORD_TYPE_DAILY)
         
         assert len(entities_a) >= 1, "Record for 'A' not found in store"
         assert len(entities_b) >= 1, "Record for 'B' not found in store"
@@ -80,14 +84,19 @@ class TestIngestionIdempotency:
     def test_same_symbol_different_dates_both_ingested(self):
         d1 = _make_obs("X", trade_date=date(2024, 1, 1))
         d2 = _make_obs("X", trade_date=date(2024, 1, 2))
+        # FIX: Each observation carries its OWN trade_date in provenance timestamps,
+        # so observed_at >= valid_from holds for BOTH records independently.
         ingested, skipped = self.pipeline.ingest_observations([d1, d2], "t")
         
         assert ingested == 2, f"Expected 2 ingested, got {ingested}"
         assert skipped == 0, f"Expected 0 skipped, got {skipped}"
         
-        # Verify both dates are present
-        recs_jan1 = self.store.query_at(datetime(2024, 1, 1, 15, 30), entity_id="NSE:X")
-        recs_jan2 = self.store.query_at(datetime(2024, 1, 2, 15, 30), entity_id="NSE:X")
+        recs_jan1 = self.store.query_at(datetime(2024, 1, 1, 15, 30), 
+                                        entity_id="NSE:X",
+                                        record_type=IngestionPipeline.RECORD_TYPE_DAILY)
+        recs_jan2 = self.store.query_at(datetime(2024, 1, 2, 15, 30), 
+                                        entity_id="NSE:X",
+                                        record_type=IngestionPipeline.RECORD_TYPE_DAILY)
         
         assert len(recs_jan1) >= 1, "Jan 1 record missing"
         assert len(recs_jan2) >= 1, "Jan 2 record missing"
