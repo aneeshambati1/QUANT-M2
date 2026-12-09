@@ -1,0 +1,202 @@
+"""Trading orchestrator: wires discovery → market state → optimizer → execution.
+
+This is the central coordination layer. It does NOT make trading decisions
+itself — it delegates to discovery families for signals, the joint optimizer
+for allocation, and the Risk Kernel for authorization. Every order passes
+through the kernel before reaching the broker.
+
+Feedback loop: outcomes are recorded in OpportunityRegistry for future
+learning. The orchestrator never modifies production logic autonomously.
+"""
+
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Dict, List, Optional, Any, Callable
+from uuid import UUID
+from dataclasses import dataclass, field
+import logging
+
+from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal
+from quant_next.market_state.aggregate import compute_aggregate_state, AggregateMarketState
+from quant_next.market_state.instrument import compute_instrument_state, InstrumentState
+from quant_next.portfolio.joint_optimizer import JointPortfolioOptimizer, PortfolioOptimizationResult
+from quant_next.portfolio.adaptive_exit import AdaptiveExitEngine, ExitSignal
+from quant_next.paper.trading_engine import PaperTradingEngine
+from quant_next.research.opportunity_registry import OpportunityRegistry, OpportunityRecord, OpportunityOutcome
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class OrchestratorConfig:
+    """Configuration for the trading orchestrator."""
+    initial_cash: Decimal = Decimal("1000000")
+    max_positions: int = 20
+    min_cash_reserve: Decimal = Decimal("0.05")
+    enable_adaptive_exits: bool = True
+    enable_market_state: bool = True
+    record_outcomes: bool = True
+
+
+class TradingOrchestrator:
+    """Coordinates the full trading pipeline with Risk Kernel authority.
+
+    Usage:
+        orch = TradingOrchestrator(config, families=[MomentumFamily(), ReversalFamily()])
+        orch.initialize(engine)
+        result = orch.run_day(as_of, adjusted_prices, universe, prices)
+    """
+
+    def __init__(self, config: OrchestratorConfig,
+                 families: List[DiscoveryFamily],
+                 sector_map: Optional[Dict[str, str]] = None):
+        self.config = config
+        self.families = families
+        self.sector_map = sector_map or {}
+        self._engine: Optional[PaperTradingEngine] = None
+        self._registry = OpportunityRegistry()
+        self._entry_dates: Dict[UUID, date] = {}
+        self._entry_theses: Dict[UUID, str] = {}
+        self._entry_families: Dict[UUID, str] = {}
+        self._last_optimization: Optional[PortfolioOptimizationResult] = None
+
+    def initialize(self, engine: PaperTradingEngine) -> None:
+        """Bind to a PaperTradingEngine instance."""
+        self._engine = engine
+        logger.info("Orchestrator initialized with %d discovery families", len(self.families))
+
+    def run_day(self, as_of: date,
+                adjusted_prices: Dict[str, list],
+                universe: set,
+                current_prices: Dict[str, Decimal],
+                ) -> Dict[str, Any]:
+        """Execute one complete trading day through the full pipeline.
+
+        Steps:
+        1. Compute market state (aggregate + instrument)
+        2. Run all discovery families → collect signals
+        3. Evaluate adaptive exits for existing positions
+        4. Run joint optimizer over signals + exits
+        5. Submit approved orders through engine (Risk Kernel gates each)
+        6. Record outcomes in registry
+
+        Returns:
+            Summary dict with signals, allocations, exits, orders submitted.
+        """
+        if self._engine is None:
+            raise RuntimeError("Must call initialize() before run_day()")
+
+        # Step 1: Market state
+        market_state = None
+        instrument_states: Dict[str, InstrumentState] = {}
+        if self.config.enable_market_state:
+            market_state = compute_aggregate_state(adjusted_prices, as_of)
+            for sym in universe:
+                series = adjusted_prices.get(sym, [])
+                if series:
+                    instrument_states[sym] = compute_instrument_state(sym, series, as_of)
+
+        # Step 2: Discovery
+        all_signals: List[DiscoverySignal] = []
+        md = {"adjusted_prices": adjusted_prices, "universe": universe}
+        for family in self.families:
+            try:
+                sigs = family.scan(md, {}, as_of)
+                all_signals.extend(sigs)
+            except Exception as e:
+                logger.error("Family %s scan failed: %s", family.family_name, e)
+
+        # Step 3: Adaptive exits
+        exit_signals: List[ExitSignal] = []
+        if self.config.enable_adaptive_exits:
+            positions = self._engine.get_portfolio_state().get("positions", {})
+            current_sigs_by_sym = {s.causal_entity_id: s for s in all_signals}
+            strong_count = sum(1 for s in all_signals if s.signal_strength.value == "strong")
+            exit_engine = AdaptiveExitEngine(
+                entry_dates=self._entry_dates,
+                entry_theses=self._entry_theses,
+                entry_families=self._entry_families,
+            )
+            exit_signals = exit_engine.evaluate_exits(
+                positions, current_sigs_by_sym, instrument_states, as_of,
+                competing_signal_count=strong_count,
+            )
+
+        # Step 4: Joint optimization
+        nav = self._engine.portfolio.current_nav
+        cash = self._engine.portfolio.available_cash
+        existing = self._engine.get_portfolio_state().get("positions", {})
+        vols = {sym: st.realized_vol_20d for sym, st in instrument_states.items()}
+
+        optimizer = JointPortfolioOptimizer(
+            nav=nav, available_cash=cash, existing_positions=existing,
+            sector_map=self.sector_map, instrument_vols=vols,
+        )
+        opt_result = optimizer.optimize(all_signals, exit_signals, market_state, current_prices)
+        self._last_optimization = opt_result
+
+        # Step 5: Execute through engine (Risk Kernel gates every order)
+        orders_submitted = 0
+        for alloc in opt_result.allocations:
+            if alloc.action != "BUY" or alloc.target_quantity <= 0:
+                continue
+            price = current_prices.get(alloc.symbol, Decimal("0"))
+            if price <= 0:
+                continue
+            oid = self._engine.submit_order(
+                security_id=alloc.security_id, side="buy",
+                quantity=Decimal(str(alloc.target_quantity)),
+                price=price, order_type="limit",
+            )
+            if oid is not None:
+                orders_submitted += 1
+                self._entry_dates[alloc.security_id] = as_of
+                self._entry_theses[alloc.security_id] = alloc.reason
+                self._entry_families[alloc.security_id] = alloc.family_name
+
+        # Process exits
+        for es in exit_signals:
+            pos = existing.get(es.security_id)
+            if not pos:
+                continue
+            qty = pos.get("quantity", Decimal("0")) * es.fraction_to_exit
+            price = current_prices.get(es.symbol, Decimal("0"))
+            if qty > 0 and price > 0:
+                self._engine.submit_order(
+                    security_id=es.security_id, side="sell",
+                    quantity=qty, price=price, order_type="limit",
+                )
+
+        # Step 6: Record outcomes
+        if self.config.record_outcomes:
+            for sig in all_signals:
+                try:
+                    rec = sig.to_opportunity_record(
+                        mechanism_spec_id=sig.signal_id,
+                        estimated_capacity=Decimal("100000"),
+                    )
+                    self._registry.register(rec)
+                except Exception as e:
+                    logger.debug("Outcome recording skipped: %s", e)
+
+        summary = {
+            "as_of": as_of.isoformat(),
+            "n_signals": len(all_signals),
+            "n_exits": len(exit_signals),
+            "n_orders_submitted": orders_submitted,
+            "cash_weight": float(opt_result.cash_weight),
+            "deployed_weight": float(opt_result.total_deployed_weight),
+            "market_regime": market_state.regime.value if market_state else "disabled",
+            "diagnostics": opt_result.optimization_diagnostics,
+        }
+        logger.info("Orchestrator day %s: %d signals, %d exits, %d orders",
+                     as_of, len(all_signals), len(exit_signals), orders_submitted)
+        return summary
+
+    @property
+    def registry(self) -> OpportunityRegistry:
+        return self._registry
+
+    @property
+    def last_optimization(self) -> Optional[PortfolioOptimizationResult]:
+        return self._last_optimization
