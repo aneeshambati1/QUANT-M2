@@ -4,8 +4,9 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional, Dict, Tuple
 from uuid import UUID, uuid4
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import logging
+import threading
 
 from quant_next.core.enums import TaxLotMethod, HoldingPeriod
 from quant_next.core.exceptions import TaxLotError, InsufficientFundsError
@@ -40,10 +41,21 @@ class TaxLot:
     acquisition_costs: Decimal
     stt_paid_on_acquisition: bool
     fifo_rank: int
+    reference_id: Optional[str] = None
+    disposed_cost_basis: Decimal = Decimal('0')
+    
+    @property
+    def total_acquisition_cost(self) -> Decimal:
+        """Exact (unrounded) total acquisition cost of the original lot."""
+        return (self.acquisition_price * self.quantity) + self.acquisition_costs
     
     @property
     def cost_basis_per_unit(self) -> Decimal:
-        """Cost basis per unit including acquisition costs."""
+        """Display-only rounded cost basis per unit including acquisition costs.
+        
+        Not used for disposal accounting (D7): disposals use exact
+        proportional cost from ``total_acquisition_cost``.
+        """
         if self.quantity == 0:
             return Decimal('0')
         total_cost = (self.acquisition_price * self.quantity) + self.acquisition_costs
@@ -51,8 +63,12 @@ class TaxLot:
     
     @property
     def total_cost_basis(self) -> Decimal:
-        """Total cost basis for remaining quantity."""
-        return self.cost_basis_per_unit * self.remaining_quantity
+        """Exact cost basis of remaining quantity.
+        
+        Invariant (D7): total_acquisition_cost == disposed_cost_basis
+        + total_cost_basis, exactly (no per-unit rounding drift).
+        """
+        return self.total_acquisition_cost - self.disposed_cost_basis
     
     def holding_period_days(self, as_of: date) -> int:
         """Calculate holding period in days."""
@@ -92,6 +108,7 @@ class Disposal:
     disposal_costs: Decimal
     realized_gain_loss: Decimal
     holding_period: HoldingPeriod
+    reference_id: Optional[str] = None
     
     @property
     def total_proceeds(self) -> Decimal:
@@ -122,6 +139,9 @@ class TaxLotLedger:
             raise TaxLotError("Only FIFO method is currently supported for Indian demat securities")
         
         self.lot_method = lot_method
+        self._lock = threading.RLock()
+        self._acq_refs: Dict[str, Tuple[Tuple, UUID]] = {}
+        self._disp_refs: Dict[str, Tuple[Tuple, List[UUID]]] = {}
         self._lots: Dict[UUID, TaxLot] = {}  # lot_id -> TaxLot
         self._disposals: List[Disposal] = []
         self._fifo_counters: Dict[UUID, int] = {}  # security_id -> next rank
@@ -130,7 +150,8 @@ class TaxLotLedger:
     def acquire(self, security_id: UUID, acquisition_date: date,
                 price: Decimal, quantity: Decimal,
                 acquisition_costs: Decimal = Decimal('0'),
-                stt_paid: bool = True) -> TaxLot:
+                stt_paid: bool = True,
+                reference_id: Optional[str] = None) -> TaxLot:
         """Record acquisition of securities.
         
         Args:
@@ -154,26 +175,39 @@ class TaxLotLedger:
         if acquisition_costs < 0:
             raise TaxLotError(f"Acquisition costs cannot be negative, got {acquisition_costs}")
         
-        # Get or initialize FIFO counter for this security
-        if security_id not in self._fifo_counters:
-            self._fifo_counters[security_id] = 0
-        
-        self._fifo_counters[security_id] += 1
-        
-        lot = TaxLot(
-            lot_id=uuid4(),
-            security_id=security_id,
-            acquisition_date=acquisition_date,
-            acquisition_price=price,
-            quantity=quantity,
-            remaining_quantity=quantity,
-            acquisition_costs=acquisition_costs,
-            stt_paid_on_acquisition=stt_paid,
-            fifo_rank=self._fifo_counters[security_id]
-        )
-        
-        self._lots[lot.lot_id] = lot
-        self._acquisition_history.append(lot)
+        payload = (security_id, acquisition_date, price, quantity,
+                   acquisition_costs, stt_paid)
+        with self._lock:
+            if reference_id is not None and reference_id in self._acq_refs:
+                prev_payload, lot_id = self._acq_refs[reference_id]
+                if prev_payload != payload:
+                    raise TaxLotError(
+                        f"Reference {reference_id!r} already recorded with a "
+                        f"different payload (accounting integrity violation)"
+                    )
+                return self._lots[lot_id]
+            
+            if security_id not in self._fifo_counters:
+                self._fifo_counters[security_id] = 0
+            self._fifo_counters[security_id] += 1
+            
+            lot = TaxLot(
+                lot_id=uuid4(),
+                security_id=security_id,
+                acquisition_date=acquisition_date,
+                acquisition_price=price,
+                quantity=quantity,
+                remaining_quantity=quantity,
+                acquisition_costs=acquisition_costs,
+                stt_paid_on_acquisition=stt_paid,
+                fifo_rank=self._fifo_counters[security_id],
+                reference_id=reference_id
+            )
+            
+            self._lots[lot.lot_id] = lot
+            self._acquisition_history.append(lot)
+            if reference_id is not None:
+                self._acq_refs[reference_id] = (payload, lot.lot_id)
         
         logger.info(
             f"Acquired {quantity} units of {security_id} at {price} "
@@ -184,7 +218,8 @@ class TaxLotLedger:
     
     def dispose(self, security_id: UUID, disposal_date: date,
                 quantity: Decimal, proceeds_per_unit: Decimal,
-                disposal_costs: Decimal = Decimal('0')) -> List[Disposal]:
+                disposal_costs: Decimal = Decimal('0'),
+                reference_id: Optional[str] = None) -> List[Disposal]:
         """Dispose of securities following FIFO ordering.
         
         Args:
@@ -206,91 +241,135 @@ class TaxLotLedger:
         if proceeds_per_unit < 0:
             raise TaxLotError(f"Proceeds cannot be negative, got {proceeds_per_unit}")
         
-        # Get all lots for this security with remaining quantity
-        available_lots = [
-            lot for lot in self._lots.values()
-            if lot.security_id == security_id and lot.remaining_quantity > 0
-        ]
-        
-        if not available_lots:
-            raise InsufficientFundsError(
-                f"No available lots for security {security_id}"
+        payload = (security_id, disposal_date, quantity,
+                   proceeds_per_unit, disposal_costs)
+        with self._lock:
+            if reference_id is not None and reference_id in self._disp_refs:
+                prev_payload, disp_ids = self._disp_refs[reference_id]
+                if prev_payload != payload:
+                    raise TaxLotError(
+                        f"Reference {reference_id!r} already recorded with a "
+                        f"different payload (accounting integrity violation)"
+                    )
+                by_id = {d.disposal_id: d for d in self._disposals}
+                return [by_id[i] for i in disp_ids]
+            
+            available_lots = [
+                lot for lot in self._lots.values()
+                if lot.security_id == security_id and lot.remaining_quantity > 0
+            ]
+            if not available_lots:
+                raise InsufficientFundsError(
+                    f"No available lots for security {security_id}"
+                )
+            available_lots.sort(key=lambda l: l.fifo_rank)
+            total_available = sum(lot.remaining_quantity for lot in available_lots)
+            if total_available < quantity:
+                raise InsufficientFundsError(
+                    f"Insufficient quantity for {security_id}: "
+                    f"requested {quantity}, available {total_available}"
+                )
+            
+            plans = []
+            remaining_to_dispose = quantity
+            used_lots = []
+            for lot in available_lots:
+                if remaining_to_dispose <= 0:
+                    break
+                used_lots.append(lot)
+                remaining_to_dispose -= min(remaining_to_dispose, lot.remaining_quantity)
+            
+            allocated_costs = Decimal('0')
+            planned_qty = Decimal('0')
+            for idx, lot in enumerate(used_lots):
+                dispose_from_lot = min(quantity - planned_qty, lot.remaining_quantity)
+                planned_qty += dispose_from_lot
+                last = (idx == len(used_lots) - 1)
+                
+                if last:
+                    lot_disposal_costs = disposal_costs - allocated_costs
+                else:
+                    lot_disposal_costs = (
+                        disposal_costs * dispose_from_lot / quantity
+                    ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                    allocated_costs += lot_disposal_costs
+                
+                exact_unit_cost = lot.total_acquisition_cost / lot.quantity
+                if dispose_from_lot == lot.remaining_quantity:
+                    cost_basis = lot.total_cost_basis
+                else:
+                    cost_basis = (exact_unit_cost * dispose_from_lot).quantize(
+                        Decimal('0.01'), rounding=ROUND_HALF_UP)
+                
+                proceeds = proceeds_per_unit * dispose_from_lot
+                realized = proceeds - cost_basis - lot_disposal_costs
+                plans.append((lot, dispose_from_lot, lot_disposal_costs,
+                              cost_basis, realized))
+            
+            disposals = []
+            for lot, dispose_from_lot, lot_disposal_costs, cost_basis, realized in plans:
+                holding_period = lot.holding_period_classification(disposal_date)
+                disposal = Disposal(
+                    disposal_id=uuid4(),
+                    lot_id=lot.lot_id,
+                    disposal_date=disposal_date,
+                    quantity=dispose_from_lot,
+                    proceeds_per_unit=proceeds_per_unit,
+                    disposal_costs=lot_disposal_costs,
+                    realized_gain_loss=realized,
+                    holding_period=holding_period,
+                    reference_id=reference_id
+                )
+                disposals.append(disposal)
+                self._disposals.append(disposal)
+                
+                updated_lot = replace(
+                    lot,
+                    remaining_quantity=lot.remaining_quantity - dispose_from_lot,
+                    disposed_cost_basis=lot.disposed_cost_basis + cost_basis
+                )
+                self._lots[lot.lot_id] = updated_lot
+                
+                logger.debug(
+                    f"Disposed {dispose_from_lot} from lot {lot.lot_id} "
+                    f"(remaining: {updated_lot.remaining_quantity})"
+                )
+            
+            if reference_id is not None:
+                self._disp_refs[reference_id] = (
+                    payload, [d.disposal_id for d in disposals]
+                )
+            
+            logger.info(
+                f"Disposed {quantity} units of {security_id} across {len(disposals)} lots"
             )
-        
-        # Sort by FIFO rank (ascending = oldest first)
-        available_lots.sort(key=lambda l: l.fifo_rank)
-        
-        # Calculate total available
-        total_available = sum(lot.remaining_quantity for lot in available_lots)
-        if total_available < quantity:
-            raise InsufficientFundsError(
-                f"Insufficient quantity for {security_id}: "
-                f"requested {quantity}, available {total_available}"
-            )
-        
-        disposals = []
-        remaining_to_dispose = quantity
-        
-        for lot in available_lots:
-            if remaining_to_dispose <= 0:
-                break
             
-            # Determine quantity to dispose from this lot
-            dispose_from_lot = min(remaining_to_dispose, lot.remaining_quantity)
-            
-            # Calculate proportional costs
-            proportion = dispose_from_lot / quantity
-            lot_disposal_costs = disposal_costs * proportion
-            
-            # Calculate realized gain/loss
-            cost_basis = lot.cost_basis_per_unit * dispose_from_lot
-            proceeds = proceeds_per_unit * dispose_from_lot
-            realized = proceeds - cost_basis - lot_disposal_costs
-            
-            # Determine holding period
-            holding_period = lot.holding_period_classification(disposal_date)
-            
-            disposal = Disposal(
-                disposal_id=uuid4(),
-                lot_id=lot.lot_id,
-                disposal_date=disposal_date,
-                quantity=dispose_from_lot,
-                proceeds_per_unit=proceeds_per_unit,
-                disposal_costs=lot_disposal_costs,
-                realized_gain_loss=realized,
-                holding_period=holding_period
-            )
-            
-            disposals.append(disposal)
-            self._disposals.append(disposal)
-            
-            # Update lot remaining quantity (create new immutable lot)
-            new_remaining = lot.remaining_quantity - dispose_from_lot
-            updated_lot = TaxLot(
-                lot_id=lot.lot_id,
-                security_id=lot.security_id,
-                acquisition_date=lot.acquisition_date,
-                acquisition_price=lot.acquisition_price,
-                quantity=lot.quantity,
-                remaining_quantity=new_remaining,
-                acquisition_costs=lot.acquisition_costs,
-                stt_paid_on_acquisition=lot.stt_paid_on_acquisition,
-                fifo_rank=lot.fifo_rank
-            )
-            self._lots[lot.lot_id] = updated_lot
-            
-            remaining_to_dispose -= dispose_from_lot
-            
-            logger.debug(
-                f"Disposed {dispose_from_lot} from lot {lot.lot_id} "
-                f"(remaining: {new_remaining})"
-            )
-        
-        logger.info(
-            f"Disposed {quantity} units of {security_id} across {len(disposals)} lots"
-        )
-        
-        return disposals
+            return disposals
+    
+    def has_acquisition_reference(self, reference_id: str) -> bool:
+        """Whether an acquisition was recorded under this reference."""
+        with self._lock:
+            return reference_id in self._acq_refs
+    
+    def has_disposal_reference(self, reference_id: str) -> bool:
+        """Whether a disposal was recorded under this reference."""
+        with self._lock:
+            return reference_id in self._disp_refs
+    
+    def get_disposals_by_reference(self, reference_id: str) -> List[Disposal]:
+        """Disposals recorded under a reference (empty if none)."""
+        with self._lock:
+            entry = self._disp_refs.get(reference_id)
+            if entry is None:
+                return []
+            ids = set(entry[1])
+            return [d for d in self._disposals if d.disposal_id in ids]
+    
+    def get_lot_by_reference(self, reference_id: str) -> Optional[TaxLot]:
+        """Lot recorded under an acquisition reference (None if none)."""
+        with self._lock:
+            entry = self._acq_refs.get(reference_id)
+            return self._lots.get(entry[1]) if entry else None
     
     def get_lots_for_security(self, security_id: UUID,
                              include_disposed: bool = False) -> List[TaxLot]:
