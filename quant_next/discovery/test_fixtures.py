@@ -25,18 +25,12 @@ def create_synthetic_universe(num_securities: int = 20,
                               start_date: date = date(2020, 1, 1),
                               seed: int = 42
                               ) -> Tuple[List[UUID], Dict[UUID, pd.Series]]:
-    """Create synthetic price universe for testing.
-    
-    Returns:
-        (security_ids, price_data) where price_data maps
-        security_id -> pd.Series of daily close prices
-    """
+    """Create synthetic price universe for testing."""
     rng = np.random.default_rng(seed)
     
     security_ids = [uuid4() for _ in range(num_securities)]
     price_data = {}
     
-    # Generate trading dates (skip weekends)
     dates = []
     current = start_date
     while len(dates) < num_days:
@@ -45,7 +39,6 @@ def create_synthetic_universe(num_securities: int = 20,
         current += timedelta(days=1)
     
     for sec_id in security_ids:
-        # Random walk with drift
         daily_returns = rng.normal(0.0003, 0.02, num_days)
         prices = 100 * np.cumprod(1 + daily_returns)
         price_data[sec_id] = pd.Series(prices, index=pd.DatetimeIndex(dates))
@@ -67,7 +60,7 @@ def create_synthetic_earnings(security_ids: List[UUID],
         is_positive = rng.random() < positive_ratio
         
         surprise_pct = rng.uniform(5, 40) if is_positive else rng.uniform(-30, -5)
-        margin_change = rng.randint(50, 400) if is_positive else rng.randint(-200, 0)
+        margin_change = rng.integers(50, 400) if is_positive else rng.integers(-200, 0)
         ocf_ratio = rng.uniform(0.4, 1.0) if is_positive else rng.uniform(0.1, 0.6)
         
         event_date = datetime(2020, 3, 1) + timedelta(days=i * 15)
@@ -109,7 +102,7 @@ def create_synthetic_orders(security_ids: List[UUID],
         sec_id = security_ids[i % len(security_ids)]
         is_binding = rng.random() < binding_ratio
         
-        order_value = Decimal(str(rng.uniform(50, 500) * 10000000))  # ₹50-500 Cr
+        order_value = Decimal(str(rng.uniform(50, 500) * 10000000))
         ttm_revenue = Decimal(str(rng.uniform(200, 2000) * 10000000))
         
         event_date = datetime(2020, 2, 1) + timedelta(days=i * 20)
