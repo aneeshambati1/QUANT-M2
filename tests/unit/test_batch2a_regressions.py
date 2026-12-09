@@ -6,7 +6,7 @@ Batch 2A red-team audit at baseline df6f4879.
 
 import pytest
 import threading
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -43,8 +43,6 @@ class TestD1HistoricalNAV:
 
     def test_future_sale_not_leaked_into_historical_cash(self):
         snap = self.nav.calculate_nav(date(2020, 1, 2), {}, allow_incomplete=True)
-        # The sale happens on 2020-01-10. At 2020-01-02 it must be ENTIRELY
-        # invisible: not settled, not a receivable, nowhere.
         assert snap.settled_cash == Decimal('100000')
         assert snap.unsettled_payables == Decimal('5000')
         assert snap.unsettled_receivables == Decimal('0')
@@ -414,15 +412,13 @@ class TestD5Idempotency:
                     if t.reference_id == ref]) == 1
 
     def test_concurrent_guards_same_ledger_no_duplicate(self):
-        """Two guard instances over ONE ledger, concurrent same-reference
-        writes: shared per-ledger lock must serialize check-and-write."""
         fid = uuid4()
         ref = CashAccountingGuard.leg_reference(fid, "purchase")
         results = []
         errors = []
         barrier = threading.Barrier(8)
         def worker():
-            g = CashAccountingGuard(self.cash)  # fresh instance per thread
+            g = CashAccountingGuard(self.cash)
             try:
                 barrier.wait(timeout=5)
                 t = g.record_purchase(Decimal('100'), date(2020, 1, 1),
@@ -434,9 +430,9 @@ class TestD5Idempotency:
         for t in threads: t.start()
         for t in threads: t.join(timeout=10)
         assert not errors, errors
-        assert len(set(results)) == 1  # all got the SAME original transaction
+        assert len(set(results)) == 1
         matches = [t for t in self.cash.get_transactions() if t.reference_id == ref]
-        assert len(matches) == 1       # recorded exactly once
+        assert len(matches) == 1
 
     def test_sell_without_position_no_accounting_applied(self):
         oid = self.mgr.create_order(security_id=self.sec, side=OrderSide.SELL,
@@ -497,13 +493,10 @@ class TestD5Idempotency:
         assert status[0] == DeliveryState.DELIVERED
 
     def test_reconcile_detects_amount_mismatch(self):
-        """Reconciliation must validate AMOUNTS, not just reference existence."""
         oid = self._buy()
         ev = [e for e in self.store.get_events_for_order(oid)
               if e.event_type == EventType.FILL_RECEIVED][0]
         assert self.proc.reconcile() == []
-        # Tamper: append a conflicting cash entry under the same fill's
-        # purchase reference with a WRONG amount (simulating corruption).
         self.cash.record_purchase(
             amount=Decimal('9999'),
             transaction_date=ev.timestamp.date(),
@@ -545,7 +538,7 @@ class TestD4FillAccounting:
         self.mgr.submit_order(oid)
         self.mgr.record_fill(oid, Decimal('10'), Decimal('50'))
         lot = self.tax.get_lots_for_security(self.sec)[0]
-        assert lot.acquisition_date == datetime.utcnow().date()
+        assert lot.acquisition_date == datetime.now(timezone.utc).date()
 
     def test_settlement_era_approximation(self):
         assert self.proc._calculate_settlement_date(datetime(2020, 1, 6, 10)) == date(2020, 1, 8)
@@ -601,13 +594,12 @@ class TestD8PortfolioIntegration:
                     self.p.record_fill(oid2, Decimal('1'), Decimal('1'))
 
     def test_portfolio_retry_after_correction(self):
-        """End-to-end: critical failure -> raise -> correct -> retry -> clean."""
         oid = self.p.submit_order(security_id=self.sec, side='sell',
                                   quantity=Decimal('10'), price=Decimal('50'))
         if oid is not None:
             with pytest.raises(ExecutionError):
                 self.p.record_fill(oid, Decimal('10'), Decimal('50'))
-            self.p.tax_lots.acquire(self.sec, datetime.utcnow().date(),
+            self.p.tax_lots.acquire(self.sec, datetime.now(timezone.utc).date(),
                                     Decimal('40'), Decimal('10'))
             res = self.p.retry_failed_accounting()
             assert res['succeeded'] == 1
@@ -616,7 +608,8 @@ class TestD8PortfolioIntegration:
                                     quantity=Decimal('1'), price=Decimal('1'))
             if b is not None:
                 assert self.p.record_fill(b, Decimal('1'), Decimal('1')) is True
-def test_buy_sell_cycle_reconciles(self):
+
+    def test_buy_sell_cycle_reconciles(self):
         b = self.p.submit_order(security_id=self.sec, side='buy',
                                 quantity=Decimal('99'), price=Decimal('50'))
         self.p.record_fill(b, Decimal('99'), Decimal('50'), Decimal('5'))
