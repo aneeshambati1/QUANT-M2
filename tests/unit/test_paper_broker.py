@@ -57,7 +57,6 @@ class TestPaperBroker:
         )
         
         assert result['filled'] is True
-        # Buy should pay above reference (spread + impact + slippage)
         assert result['fill_price'] != Decimal('100')
     
     def test_fees_calculated(self):
@@ -81,16 +80,15 @@ class TestPaperBroker:
         )
         
         assert result['fees'] > 0
-        # Fees should be brokerage + STT + other charges
         notional = result['fill_quantity'] * result['fill_price']
-        expected_min = notional * Decimal('0.001')  # At least STT
+        expected_min = notional * Decimal('0.001')
         assert result['fees'] >= expected_min
     
     def test_partial_fills_possible(self):
         """Test that partial fills can occur."""
         config = PaperBrokerConfig(
             market_fill_probability=Decimal('1.0'),
-            partial_fill_probability=Decimal('1.0'),  # Always partial
+            partial_fill_probability=Decimal('1.0'),
             min_partial_fill_ratio=Decimal('0.5'),
             random_seed=42
         )
@@ -121,7 +119,6 @@ class TestPaperBroker:
         )
         broker = PaperBroker(config=config)
         
-        # Run several fills
         for _ in range(5):
             broker.simulate_fill(
                 security_id=self.security_id,
