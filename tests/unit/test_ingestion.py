@@ -1,0 +1,106 @@
+"""Unit tests for ingestion pipeline: dedup, provenance, idempotency."""
+
+import pytest
+from datetime import date, datetime
+from decimal import Decimal
+from uuid import UUID
+
+from quant_next.truth.providers.base import (
+    RawObservation, CorporateActionEvent, DataProvenance, ExchangeCode,
+)
+from quant_next.truth.providers.ingestion import IngestionPipeline
+from quant_next.truth.bi_temporal import BiTemporalStore
+
+
+def _make_obs(symbol="TEST", trade_date=date(2024, 1, 1), close="100"):
+    prov = DataProvenance(
+        provider_name="test", source_file="mem", licence_tag="T",
+        ingested_at=datetime(2024, 1, 1, 18, 0),
+        available_at=datetime(2024, 1, 1, 18, 0),
+    )
+    return RawObservation(
+        exchange=ExchangeCode.NSE, symbol=symbol, isin=None,
+        trade_date=trade_date, open=Decimal(close), high=Decimal(close),
+        low=Decimal(close), close=Decimal(close), last=None, prev_close=None,
+        volume=1000, turnover=Decimal("100000"), trades=None, series="EQ",
+        provenance=prov,
+    )
+
+
+def _make_ca(symbol="TEST", ex_date=date(2024, 2, 1)):
+    prov = DataProvenance(
+        provider_name="test", source_file="mem", licence_tag="T",
+        ingested_at=datetime(2024, 2, 1, 10, 0),
+        available_at=datetime(2024, 2, 1, 10, 0),
+    )
+    return CorporateActionEvent(
+        exchange=ExchangeCode.NSE, symbol=symbol, isin=None,
+        action_type="SPLIT", ex_date=ex_date, record_date=None,
+        announcement_date=None, ratio_numerator=1, ratio_denominator=2,
+        provenance=prov,
+    )
+
+
+class TestIngestionIdempotency:
+    def setup_method(self):
+        self.store = BiTemporalStore()
+        self.pipeline = IngestionPipeline(self.store)
+
+    def test_first_ingest_succeeds(self):
+        obs = [_make_obs("A"), _make_obs("B")]
+        ingested, skipped = self.pipeline.ingest_observations(obs, "unit_test")
+        assert ingested == 2
+        assert skipped == 0
+        assert len(self.store.get_all_entities()) == 2
+
+    def test_duplicate_rejected_by_record_id(self):
+        obs = [_make_obs("A")]
+        self.pipeline.ingest_observations(obs, "run1")
+        ing2, skip2 = self.pipeline.ingest_observations(obs, "run2")
+        assert ing2 == 0
+        assert skip2 == 1
+        assert len(self.store.query_range(
+            datetime(2024, 1, 1), datetime(2024, 12, 31),
+            record_type=IngestionPipeline.RECORD_TYPE_DAILY
+        )) == 1
+
+    def test_different_symbols_both_ingested(self):
+        a = _make_obs("AAPL")
+        b = _make_obs("GOOG")
+        i1, s1 = self.pipeline.ingest_observations([a], "t")
+        i2, s2 = self.pipeline.ingest_observations([b], "t")
+        assert i1 == 1 and i2 == 1
+        assert s1 == 0 and s2 == 0
+
+    def test_same_symbol_different_dates_both_ingested(self):
+        d1 = _make_obs("X", trade_date=date(2024, 1, 1))
+        d2 = _make_obs("X", trade_date=date(2024, 1, 2))
+        ingested, _ = self.pipeline.ingest_observations([d1, d2], "t")
+        assert ingested == 2
+
+
+class TestCORelatedActions:
+    def setup_method(self):
+        self.store = BiTemporalStore()
+        self.pipeline = IngestionPipeline(self.store)
+
+    def test_ca_dedup(self):
+        ca = _make_ca("SPLITOR")
+        i1, s1 = self.pipeline.ingest_corporate_actions([ca], "r1")
+        i2, s2 = self.pipeline.ingest_corporate_actions([ca], "r2")
+        assert i1 == 1 and s1 == 0
+        assert i2 == 0 and s2 == 1
+
+    def test_record_id_is_deterministic_uuid5(self):
+        ca1 = _make_ca("SAME", ex_date=date(2024, 3, 1))
+        ca2 = _make_ca("SAME", ex_date=date(2024, 3, 1))
+        rid1 = IngestionPipeline.ca_record_id(ca1)
+        rid2 = IngestionPipeline.ca_record_id(ca2)
+        assert rid1 == rid2
+        assert isinstance(rid1, UUID)
+
+    def test_observation_record_id_stable(self):
+        o1 = _make_obs("SYM", trade_date=date(2024, 5, 10))
+        o2 = _make_obs("SYM", trade_date=date(2024, 5, 10))
+        assert IngestionPipeline.observation_record_id(o1) == \
+               IngestionPipeline.observation_record_id(o2)
