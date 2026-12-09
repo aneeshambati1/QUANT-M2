@@ -14,7 +14,7 @@ from quant_next.truth.bi_temporal import BiTemporalStore
 
 def _make_obs(symbol="TEST", trade_date=date(2024, 1, 1), close="100"):
     prov = DataProvenance(
-        provider_name="test", source_file="mem", licence_tag="T",
+        provider_name="test_provider", source_file="mem.csv", licence_tag="T",
         ingested_at=datetime(2024, 1, 1, 18, 0),
         available_at=datetime(2024, 1, 1, 18, 0),
     )
@@ -29,7 +29,7 @@ def _make_obs(symbol="TEST", trade_date=date(2024, 1, 1), close="100"):
 
 def _make_ca(symbol="TEST", ex_date=date(2024, 2, 1)):
     prov = DataProvenance(
-        provider_name="test", source_file="mem", licence_tag="T",
+        provider_name="test_provider", source_file="ca_feed.json", licence_tag="T",
         ingested_at=datetime(2024, 2, 1, 10, 0),
         available_at=datetime(2024, 2, 1, 10, 0),
     )
@@ -48,19 +48,24 @@ class TestIngestionIdempotency:
 
     def test_first_ingest_succeeds(self):
         obs = [_make_obs("A"), _make_obs("B")]
-        ingested, skipped = self.pipeline.ingest_observations(obs, "unit_test")
+        ingested, skipped = self.pipeline.ingest_observations(obs, "unit_test_source")
         assert ingested == 2
         assert skipped == 0
+        # Verify records exist in store
         entities = self.store.get_all_entities()
         assert len(entities) >= 2
-
+        
     def test_duplicate_rejected_by_record_id(self):
         obs = [_make_obs("A")]
-        self.pipeline.ingest_observations(obs, "run1")
-        ing2, skip2 = self.pipeline.ingest_observations(obs, "run2")
-        assert ing2 == 0
-        assert skip2 == 1
-
+        # First run
+        i1, s1 = self.pipeline.ingest_observations(obs, "run1")
+        assert i1 == 1 and s1 == 0
+        
+        # Second run (same object, same hash)
+        i2, s2 = self.pipeline.ingest_observations(obs, "run2")
+        assert i2 == 0
+        assert s2 == 1
+        
     def test_different_symbols_both_ingested(self):
         a = _make_obs("AAPL")
         b = _make_obs("GOOG")
