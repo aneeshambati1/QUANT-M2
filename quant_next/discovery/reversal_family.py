@@ -1,0 +1,133 @@
+"""T3 Cross-Sectional Reversal discovery family.
+
+Hypothesis: Stocks with extreme short-term underperformance relative to
+peers exhibit mean-reversion over 5-20 days due to liquidity provision,
+overreaction correction, and forced-selling exhaustion.
+
+Counterparty: Panic sellers, stop-loss cascades, index rebalancing flows.
+
+This is a CANDIDATE baseline. Signal strength is a rank bucket, NOT
+an estimated probability of profit. Complements T2 Momentum by targeting
+the opposite end of the return distribution at shorter horizons.
+"""
+
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import List, Dict, Optional, Any, Tuple
+from uuid import UUID, uuid4
+import logging
+
+from quant_next.discovery.base import (
+    DiscoveryFamily, DiscoverySignal, SignalStrength,
+)
+from quant_next.research.mechanism_spec import (
+    MechanismSpec, MechanismStatus, MechanismHorizon,
+    DataRequirement, FailureCondition,
+)
+from quant_next.research.causal_dedup import CausalSourceType
+
+logger = logging.getLogger(__name__)
+
+
+class ReversalFamily(DiscoveryFamily):
+    """T3: Short-term cross-sectional reversal."""
+
+    LOOKBACK_DAYS = 20
+    MIN_VALID_OBS = 15
+    LIQUIDITY_FLOOR = Decimal("5000000")
+    IPO_SEASONING_DAYS = 60
+    REVERSAL_THRESHOLD_PCTILE = 0.20
+    STRONG_THRESHOLD_PCTILE = 0.10
+
+    @property
+    def family_name(self) -> str:
+        return "reversal_cross_sectional"
+
+    def get_required_data_types(self) -> List[str]:
+        return ["daily_ohlcv_adjusted", "security_master", "universe_pit"]
+
+    def get_mechanism_spec(self) -> MechanismSpec:
+        return MechanismSpec(
+            name="Cross-Sectional Short-Term Reversal (20d)",
+            family="reversal",
+            hypothesis=(
+                "Stocks with extreme 20-day underperformance revert toward "
+                "cross-sectional mean as panic selling exhausts and liquidity "
+                "providers step in."
+            ),
+            counterparty="Panic sellers, stop-loss cascades, forced liquidations",
+            horizon=MechanismHorizon.SHORT_TERM,
+            data_requirements=[
+                DataRequirement("daily_ohlcv_adjusted", "daily", 60, True, "eod"),
+                DataRequirement("universe_pit", "daily", 60, True, "eod"),
+            ],
+            failure_conditions=[
+                FailureCondition("fc_rev_001", "Structural decline mistaken for overreaction",
+                                 "Monitor fundamental deterioration flags", "fatal", False),
+                FailureCondition("fc_rev_002", "Liquidity crisis prevents reversion",
+                                 "Track bid-ask spreads and volume dry-up", "degradation", True),
+            ],
+            entry_logic_description="Buy bottom-ranked reversal candidates at next-day open",
+            exit_logic_description="Fixed 5-10 day holding or rank normalization",
+            sizing_approach="Equal-weight within signal-strength tier; tighter than momentum",
+            execution_requirements="Next-day open; limit orders essential due to illiquidity",
+            validation_plan="Walk-forward vs ZCB; compare against T2 momentum complementarity",
+        )
+
+    def scan(self, market_data: Dict[str, Any],
+             fundamental_data: Dict[str, Any],
+             as_of: date) -> List[DiscoverySignal]:
+        adj_prices: Dict[str, List[Tuple[date, Decimal]]] = market_data.get("adjusted_prices", {})
+        universe: set = market_data.get("universe", set())
+
+        scores: Dict[str, float] = {}
+        for sym in universe:
+            series = adj_prices.get(sym, [])
+            if len(series) < self.MIN_VALID_OBS:
+                continue
+
+            cutoff_start = as_of - timedelta(days=self.LOOKBACK_DAYS + 5)
+            cutoff_end = as_of
+            window = [(d, p) for d, p in series if cutoff_start <= d <= cutoff_end]
+            if len(window) < self.MIN_VALID_OBS:
+                continue
+
+            ret = float((window[-1][1] - window[0][1]) / window[0][1]) if window[0][1] > 0 else 0.0
+            scores[sym] = ret
+
+        if not scores:
+            return []
+
+        ranked = sorted(scores.items(), key=lambda x: x[1])
+        n = len(ranked)
+        signals: List[DiscoverySignal] = []
+
+        for rank_idx, (sym, score) in enumerate(ranked):
+            pctile = rank_idx / max(n, 1)
+            if pctile >= self.REVERSAL_THRESHOLD_PCTILE:
+                continue
+
+            if pctile < self.STRONG_THRESHOLD_PCTILE:
+                strength = SignalStrength.STRONG
+            else:
+                strength = SignalStrength.MODERATE
+
+            signals.append(DiscoverySignal(
+                signal_id=uuid4(),
+                security_id=UUID(int=hash(sym) % (2**128)),
+                family_name=self.family_name,
+                signal_date=as_of,
+                signal_strength=strength,
+                thesis=f"20d reversal rank {pctile:.0%} (return={score:.4f})",
+                supporting_evidence=[f"20d_return={score:.4f}", f"rank_pctile={pctile:.2f}"],
+                contradicting_evidence=[],
+                bear_case="Structural decline may continue; not all drops are overreactions",
+                estimated_edge=Decimal(str(round(abs(score), 6))),
+                confidence_score=1.0 - pctile,
+                expected_horizon=MechanismHorizon.SHORT_TERM,
+                causal_source_type=CausalSourceType.PRICE_PATTERN,
+                causal_entity_id=sym,
+                raw_features={"reversal_score": score, "percentile": pctile},
+            ))
+
+        return signals
