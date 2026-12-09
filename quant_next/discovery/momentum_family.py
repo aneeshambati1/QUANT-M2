@@ -1,0 +1,146 @@
+"""T2 Cross-Sectional Momentum discovery family.
+
+Hypothesis: Stocks with strong 12-1 month relative performance persist
+due to slow information diffusion and institutional rebalancing frictions.
+
+Counterparty: Retail anchoring + constrained institutional mandates.
+
+This is a CANDIDATE baseline, not a proven strategy. Signal strength
+is a rank bucket, NOT an estimated probability of profit.
+"""
+
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import List, Dict, Optional, Any, Tuple
+from uuid import UUID, uuid4
+import logging
+
+from quant_next.discovery.base import (
+    DiscoveryFamily, DiscoverySignal, SignalStrength,
+)
+from quant_next.research.mechanism_spec import (
+    MechanismSpec, MechanismStatus, MechanismHorizon,
+    DataRequirement, FailureCondition,
+)
+from quant_next.research.causal_dedup import CausalSourceType
+from quant_next.truth.providers.base import RawObservation, ExchangeCode
+from quant_next.truth.providers.universe_builder import UniverseBuilder
+from quant_next.truth.providers.price_adjuster import PriceAdjuster
+
+logger = logging.getLogger(__name__)
+
+
+class MomentumFamily(DiscoveryFamily):
+    LOOKBACK_DAYS = 252
+    SKIP_DAYS = 21
+    MIN_VALID_OBS = 200
+    LIQUIDITY_FLOOR = Decimal("5000000")
+    IPO_SEASONING_DAYS = 120
+    CONSISTENCY_THRESHOLD = 0.5
+
+    @property
+    def family_name(self) -> str:
+        return "momentum_cross_sectional"
+
+    def get_required_data_types(self) -> List[str]:
+        return ["daily_ohlcv_adjusted", "security_master", "universe_pit"]
+
+    def get_mechanism_spec(self) -> MechanismSpec:
+        return MechanismSpec(
+            name="Cross-Sectional Momentum (12-1)",
+            family="momentum",
+            hypothesis=(
+                "Stocks with strong 12-1 month relative performance persist "
+                "due to slow information diffusion and institutional rebalancing."
+            ),
+            counterparty="Retail anchoring + constrained institutional mandates",
+            horizon=MechanismHorizon.SHORT_TERM,
+            data_requirements=[
+                DataRequirement("daily_ohlcv_adjusted", "daily", 300, True, "eod"),
+                DataRequirement("universe_pit", "daily", 300, True, "eod"),
+            ],
+            failure_conditions=[
+                FailureCondition("fc_mom_001", "Momentum crash in regime change",
+                                 "Monitor rolling OOS Sharpe decay", "fatal", True),
+                FailureCondition("fc_mom_002", "Crowding eliminates edge",
+                                 "Track turnover-adjusted returns vs gross", "degradation", True),
+            ],
+            entry_logic_description="Buy top-ranked momentum stocks at next-day open",
+            exit_logic_description="Fixed holding period or rank deterioration",
+            sizing_approach="Equal-weight within signal-strength tier",
+            execution_requirements="Next-day open entry; limit orders preferred",
+            validation_plan="Walk-forward vs ZCB across multiple regimes",
+        )
+
+    def scan(self, market_data: Dict[str, Any],
+             fundamental_data: Dict[str, Any],
+             as_of: date) -> List[DiscoverySignal]:
+        """Generate momentum signals for all eligible securities on as_of.
+
+        Args:
+            market_data: Must contain 'adjusted_prices' mapping
+                         symbol -> [(date, Decimal)] and 'universe' -> set of symbols.
+            fundamental_data: Unused by T2 (price-only family).
+            as_of: Valuation date.
+        """
+        adj_prices: Dict[str, List[Tuple[date, Decimal]]] = market_data.get("adjusted_prices", {})
+        universe: set = market_data.get("universe", set())
+
+        scores: Dict[str, float] = {}
+        for sym in universe:
+            series = adj_prices.get(sym, [])
+            if len(series) < self.MIN_VALID_OBS:
+                continue
+            # Filter to [as_of - lookback - skip, as_of - skip]
+            cutoff_end = as_of - timedelta(days=self.SKIP_DAYS)
+            cutoff_start = as_of - timedelta(days=self.LOOKBACK_DAYS + self.SKIP_DAYS)
+            window = [(d, p) for d, p in series if cutoff_start <= d <= cutoff_end]
+            if len(window) < self.MIN_VALID_OBS:
+                continue
+            ret = float((window[-1][1] - window[0][1]) / window[0][1]) if window[0][1] > 0 else 0.0
+            # Trend consistency: fraction of positive-return months
+            monthly_returns = []
+            for i in range(12):
+                idx = len(window) - 1 - i * 21
+                if idx >= 21:
+                    mr = float((window[idx][1] - window[idx - 21][1]) / window[idx - 21][1])
+                    monthly_returns.append(mr)
+            consistency = sum(1 for r in monthly_returns if r > 0) / max(len(monthly_returns), 1)
+            scores[sym] = ret if consistency >= self.CONSISTENCY_THRESHOLD else ret * 0.5
+
+        if not scores:
+            return []
+
+        # Cross-sectional ranking
+        ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+        n = len(ranked)
+        signals: List[DiscoverySignal] = []
+        for rank_idx, (sym, score) in enumerate(ranked):
+            pctile = 1.0 - rank_idx / max(n, 1)
+            if pctile < 0.60:
+                continue
+            if pctile >= 0.80:
+                strength = SignalStrength.STRONG
+                horizon = MechanismHorizon.SHORT_TERM
+            else:
+                strength = SignalStrength.MODERATE
+                horizon = MechanismHorizon.MEDIUM_TERM
+
+            signals.append(DiscoverySignal(
+                signal_id=uuid4(),
+                security_id=UUID(int=hash(sym) % (2**128)),  # placeholder; resolved by SecurityMaster
+                family_name=self.family_name,
+                signal_date=as_of,
+                signal_strength=strength,
+                thesis=f"12-1 momentum rank {pctile:.0%}",
+                supporting_evidence=[f"return={score:.4f}", f"consistency={pctile:.0%}"],
+                contradicting_evidence=[],
+                bear_case="Momentum reversal risk in regime change",
+                estimated_edge=Decimal(str(round(score, 6))),
+                confidence_score=pctile,
+                expected_horizon=horizon,
+                causal_source_type=CausalSourceType.PRICE_PATTERN,
+                causal_entity_id=sym,
+                raw_features={"momentum_score": score, "percentile": pctile},
+            ))
+        return signals
