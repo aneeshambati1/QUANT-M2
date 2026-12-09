@@ -11,6 +11,7 @@ from quant_next.research.mechanism_spec import MechanismHorizon
 
 
 def _weekday_series(start: date, n_weekdays: int):
+    """Generate exactly n_weekdays consecutive Mon-Fri dates starting from start."""
     out = []
     d = start
     while len(out) < n_weekdays:
@@ -20,14 +21,24 @@ def _weekday_series(start: date, n_weekdays: int):
     return out
 
 
-def _synth_prices(end_date: date, n_weekdays=300, trend_up=True, seed_offset=0):
-    """Generate adjusted price series ending exactly at end_date."""
-    dates = _weekday_series(end_date - timedelta(days=int(n_weekdays*1.5)), n_weekdays)
-    # Ensure last date <= end_date
-    dates = [d for d in dates if d <= end_date][-n_weekdays:]
+def _synth_prices_aligned(end_date: date, n_weekdays=300, trend_up=True, seed_offset=0):
+    """Generate adjusted price series ENDING EXACTLY at end_date.
+    
+    This ensures the lookback window [end_date - LOOKBACK, end_date - SKIP]
+    is fully populated with valid data.
+    """
+    # We need enough weekdays to cover the full history up to end_date
+    # Approximate calendar days needed: n_weekdays * 1.5 + buffer
+    approx_start = end_date - timedelta(days=int(n_weekdays * 1.6))
+    all_dates = _weekday_series(approx_start, n_weekdays + 50)
+    
+    # Filter to ensure we don't exceed end_date, then take the LAST n_weekdays
+    valid_dates = [d for d in all_dates if d <= end_date]
+    final_dates = valid_dates[-n_weekdays:]
+    
     base = 100 + seed_offset
     series = []
-    for i, dt in enumerate(dates):
+    for i, dt in enumerate(final_dates):
         drift = 0.5 if trend_up else -0.3
         noise = ((i * 7 + seed_offset * 13) % 20) / 100.0
         price = base + drift * i + noise * base
@@ -41,39 +52,53 @@ class TestMomentumSignalGeneration:
         self.as_of = date(2024, 12, 31)
 
     def test_strong_signal_high_rank_uptrend(self):
-        winners = _synth_prices(self.as_of, 300, trend_up=True, seed_offset=0)
-        losers = _synth_prices(self.as_of, 300, trend_up=False, seed_offset=50)
+        # Generate series that definitely covers the lookback window ending Dec 31
+        winners = _synth_prices_aligned(self.as_of, 300, trend_up=True, seed_offset=0)
+        losers = _synth_prices_aligned(self.as_of, 300, trend_up=False, seed_offset=50)
+        
         market_data = {
             "adjusted_prices": {"WINNER": winners, "LOSER": losers},
             "universe": {"WINNER", "LOSER"},
         }
         signals = self.family.scan(market_data, {}, self.as_of)
-        assert len(signals) >= 1
+        
+        assert len(signals) >= 1, f"Expected signals, got {len(signals)}. Check date alignment."
         winner_sig = next(s for s in signals if s.causal_entity_id == "WINNER")
         assert winner_sig.signal_strength in (SignalStrength.STRONG, SignalStrength.MODERATE)
         assert winner_sig.family_name == "momentum_cross_sectional"
 
     def test_weak_or_absent_for_flat_market(self):
-        flat = [(d, Decimal("100")) for d in _weekday_series(date(2024, 1, 1), 300)]
-        market_data = {"adjusted_prices": {"FLAT": flat}, "universe": {"FLAT"}}
-        signals = self.family.scan(market_data, {}, date(2024, 12, 31))
+        flat = _synth_prices_aligned(self.as_of, 300, trend_up=True, seed_offset=999)
+        # Override prices to be constant
+        flat_const = [(d, Decimal("100")) for d, _ in flat]
+        
+        market_data = {"adjusted_prices": {"FLAT": flat_const}, "universe": {"FLAT"}}
+        signals = self.family.scan(market_data, {}, self.as_of)
+        
         for sig in signals:
             assert abs(sig.raw_features["momentum_score"]) < 0.01
 
     def test_insufficient_history_filtered(self):
-        short = _synth_prices(self.as_of, 50, trend_up=True)
+        short = _synth_prices_aligned(self.as_of, 50, trend_up=True)
         market_data = {"adjusted_prices": {"SHORT": short}, "universe": {"SHORT"}}
         signals = self.family.scan(market_data, {}, self.as_of)
         assert len(signals) == 0
 
     def test_skip_period_respected(self):
-        rising_then_crash = _synth_prices(self.as_of, 280, trend_up=True)
-        crash_dates = _weekday_series(rising_then_crash[-1][0] + timedelta(days=1), 21)
-        for dt in crash_dates:
-            rising_then_crash.append((dt, Decimal("50")))
-        market_data = {"adjusted_prices": {"CRASHER": rising_then_crash}, "universe": {"CRASHER"}}
+        # Rising trend for 280 days, then crash for last 21 days
+        rising = _synth_prices_aligned(self.as_of - timedelta(days=21), 280, trend_up=True)
+        crash_dates = _weekday_series(rising[-1][0] + timedelta(days=1), 21)
+        # Ensure crash dates don't exceed as_of
+        crash_dates = [d for d in crash_dates if d <= self.as_of][:21]
+        
+        full_series = rising + [(d, Decimal("50")) for d in crash_dates]
+        # Pad if necessary to reach expected length, though scan handles variable lengths via MIN_VALID_OBS
+        
+        market_data = {"adjusted_prices": {"CRASHER": full_series}, "universe": {"CRASHER"}}
         signals = self.family.scan(market_data, {}, self.as_of)
+        
         if signals:
+            # Should detect prior uptrend because skip excludes recent crash
             assert signals[0].raw_features["momentum_score"] > 0
 
 
@@ -101,9 +126,10 @@ class TestMechanismSpecIntegration:
 class TestSignalStructure:
     def test_signal_has_required_fields(self):
         family = MomentumFamily()
-        prices = _synth_prices(date(2024, 12, 31), 300, trend_up=True)
+        prices = _synth_prices_aligned(self.as_of, 300, trend_up=True)
         md = {"adjusted_prices": {"X": prices}, "universe": {"X"}}
-        sigs = family.scan(md, {}, date(2024, 12, 31))
+        sigs = family.scan(md, {}, self.as_of)
+        
         if sigs:
             s = sigs[0]
             assert isinstance(s.signal_id, UUID)
@@ -117,16 +143,22 @@ class TestSignalStructure:
         n = 100
         spreads = {}
         end_date = date(2024, 12, 31)
+        
         for i in range(n):
             ret_pct = i / n
             base = 100
-            dates = _weekday_series(end_date - timedelta(days=int(300*1.5)), 300)
-            dates = [d for d in dates if d <= end_date][-300:]
-            series = [(dt, Decimal(str(base * (1 + ret_pct * idx / 300))))
-                      for idx, dt in enumerate(dates)]
-            spreads[f"S{i:03d}"] = series
+            # Generate aligned series for each stock
+            dates = _synth_prices_aligned(end_date, 300, trend_up=True, seed_offset=i)
+            # Extract just the dates and apply linear scaling based on rank
+            scaled_series = []
+            for idx, (dt, _) in enumerate(dates):
+                val = base * (1 + ret_pct * idx / 300)
+                scaled_series.append((dt, Decimal(str(round(val, 2)))))
+            spreads[f"S{i:03d}"] = scaled_series
+            
         md = {"adjusted_prices": spreads, "universe": set(spreads.keys())}
         sigs = MomentumFamily().scan(md, {}, end_date)
+        
         strengths = [s.signal_strength for s in sigs]
         assert SignalStrength.STRONG in strengths or SignalStrength.MODERATE in strengths
         assert all(s.confidence_score >= 0.6 for s in sigs)
