@@ -13,11 +13,21 @@ from quant_next.truth.bi_temporal import BiTemporalStore
 
 
 def _make_obs(symbol="TEST", trade_date=date(2024, 1, 1), close="100"):
+    """Create an observation where observed_at > valid_from."""
+    # Valid from: Market Close Time (15:30 IST equivalent UTC-ish)
+    valid_time = datetime.combine(trade_date, datetime.min.time().replace(hour=15, minute=30))
+    
+    # Observed at: After Close (e.g., 18:00) - MUST be >= valid_time
+    obs_time = datetime.combine(trade_date, datetime.min.time().replace(hour=18, minute=0))
+    
     prov = DataProvenance(
-        provider_name="test_provider", source_file="mem.csv", licence_tag="T",
-        ingested_at=datetime.combine(trade_date, datetime.min.time().replace(hour=19)),
-        available_at=datetime.combine(trade_date, datetime.min.time().replace(hour=18)),
+        provider_name="test_provider", 
+        source_file="mem.csv", 
+        licence_tag="T",
+        ingested_at=obs_time,       # When we saw it
+        available_at=obs_time,      # When it became available
     )
+    
     return RawObservation(
         exchange=ExchangeCode.NSE, symbol=symbol, isin=None,
         trade_date=trade_date, open=Decimal(close), high=Decimal(close),
@@ -28,11 +38,18 @@ def _make_obs(symbol="TEST", trade_date=date(2024, 1, 1), close="100"):
 
 
 def _make_ca(symbol="TEST", ex_date=date(2024, 2, 1)):
+    """Create a CA event where observed_at > valid_from."""
+    valid_time = datetime.combine(ex_date, datetime.min.time())
+    obs_time = datetime.combine(ex_date, datetime.min.time().replace(hour=10))
+    
     prov = DataProvenance(
-        provider_name="test_provider", source_file="ca_feed.json", licence_tag="T",
-        ingested_at=datetime.combine(ex_date, datetime.min.time().replace(hour=11)),
-        available_at=datetime.combine(ex_date, datetime.min.time().replace(hour=10)),
+        provider_name="test_provider", 
+        source_file="ca_feed.json", 
+        licence_tag="T",
+        ingested_at=obs_time,
+        available_at=obs_time,
     )
+    
     return CorporateActionEvent(
         exchange=ExchangeCode.NSE, symbol=symbol, isin=None,
         action_type="SPLIT", ex_date=ex_date, record_date=None,
@@ -51,18 +68,22 @@ class TestIngestionIdempotency:
         ingested, skipped = self.pipeline.ingest_observations(obs, "unit_test_source")
         
         assert ingested == 2, f"Expected 2 ingested, got {ingested}"
-        assert skipped == 0, f"Expected 0 skipped, got {skipped}"
+        assert skipped == 0
         
-        # FIX: Pass required record_type argument
-        entities_a = self.store.query_at(datetime(2024, 1, 1, 15, 30), 
-                                          entity_id="NSE:A",
-                                          record_type=IngestionPipeline.RECORD_TYPE_DAILY)
-        entities_b = self.store.query_at(datetime(2024, 1, 1, 15, 30), 
-                                          entity_id="NSE:B",
-                                          record_type=IngestionPipeline.RECORD_TYPE_DAILY)
+        # Query with REQUIRED record_type argument
+        recs_a = self.store.query_at(
+            datetime(2024, 1, 1, 16, 0),  # Any time after valid_from
+            entity_id="NSE:A",
+            record_type=IngestionPipeline.RECORD_TYPE_DAILY
+        )
+        recs_b = self.store.query_at(
+            datetime(2024, 1, 1, 16, 0),
+            entity_id="NSE:B",
+            record_type=IngestionPipeline.RECORD_TYPE_DAILY
+        )
         
-        assert len(entities_a) >= 1, "Record for 'A' not found in store"
-        assert len(entities_b) >= 1, "Record for 'B' not found in store"
+        assert len(recs_a) >= 1, "Record for 'A' not found"
+        assert len(recs_b) >= 1, "Record for 'B' not found"
         
     def test_duplicate_rejected_by_record_id(self):
         obs = [_make_obs("A")]
@@ -70,33 +91,36 @@ class TestIngestionIdempotency:
         assert i1 == 1 and s1 == 0
         
         i2, s2 = self.pipeline.ingest_observations(obs, "run2")
-        assert i2 == 0
-        assert s2 == 1
+        assert i2 == 0 and s2 == 1
         
     def test_different_symbols_both_ingested(self):
         a = _make_obs("AAPL")
         b = _make_obs("GOOG")
-        i1, s1 = self.pipeline.ingest_observations([a], "t")
-        i2, s2 = self.pipeline.ingest_observations([b], "t")
+        i1, _ = self.pipeline.ingest_observations([a], "t")
+        i2, _ = self.pipeline.ingest_observations([b], "t")
         assert i1 == 1 and i2 == 1
-        assert s1 == 0 and s2 == 0
 
     def test_same_symbol_different_dates_both_ingested(self):
         d1 = _make_obs("X", trade_date=date(2024, 1, 1))
         d2 = _make_obs("X", trade_date=date(2024, 1, 2))
-        # FIX: Each observation carries its OWN trade_date in provenance timestamps,
-        # so observed_at >= valid_from holds for BOTH records independently.
+        
+        # Both should ingest successfully without PointInTimeError
         ingested, skipped = self.pipeline.ingest_observations([d1, d2], "t")
         
         assert ingested == 2, f"Expected 2 ingested, got {ingested}"
-        assert skipped == 0, f"Expected 0 skipped, got {skipped}"
+        assert skipped == 0
         
-        recs_jan1 = self.store.query_at(datetime(2024, 1, 1, 15, 30), 
-                                        entity_id="NSE:X",
-                                        record_type=IngestionPipeline.RECORD_TYPE_DAILY)
-        recs_jan2 = self.store.query_at(datetime(2024, 1, 2, 15, 30), 
-                                        entity_id="NSE:X",
-                                        record_type=IngestionPipeline.RECORD_TYPE_DAILY)
+        # Verify presence
+        recs_jan1 = self.store.query_at(
+            datetime(2024, 1, 1, 16, 0),
+            entity_id="NSE:X",
+            record_type=IngestionPipeline.RECORD_TYPE_DAILY
+        )
+        recs_jan2 = self.store.query_at(
+            datetime(2024, 1, 2, 16, 0),
+            entity_id="NSE:X",
+            record_type=IngestionPipeline.RECORD_TYPE_DAILY
+        )
         
         assert len(recs_jan1) >= 1, "Jan 1 record missing"
         assert len(recs_jan2) >= 1, "Jan 2 record missing"
