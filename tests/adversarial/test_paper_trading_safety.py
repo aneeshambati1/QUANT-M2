@@ -51,13 +51,20 @@ class TestPaperTradingSafety:
         
         if order_id:
             # First fill
-            engine.portfolio.record_fill(order_id, Decimal('100'), Decimal('100'))
+            assert engine.portfolio.record_fill(
+                order_id, Decimal('100'), Decimal('100')) is True
             
-            # Second fill attempt should fail (order already filled)
-            from quant_next.core.exceptions import ExecutionError
-            with pytest.raises(ExecutionError):
-                engine.portfolio.record_fill(order_id, Decimal('100'), Decimal('100'))
-    
+            cash_before = engine.portfolio.cash_ledger.get_transactions()[:]
+            lots_before = engine.portfolio.tax_lots.get_total_position(security_id)
+            
+            # Duplicate fill: ordinary rejection -> False (NOT an accounting
+            # integrity failure), and ledgers must remain exactly unchanged.
+            result = engine.portfolio.record_fill(
+                order_id, Decimal('100'), Decimal('100'))
+            assert result is False
+            assert engine.portfolio.cash_ledger.get_transactions() == cash_before
+            assert engine.portfolio.tax_lots.get_total_position(security_id) == lots_before
+            assert engine.portfolio.reconcile_accounting() == []
     def test_risk_authority_cannot_be_bypassed(self):
         """CRITICAL: Risk authority cannot be bypassed."""
         engine = PaperTradingEngine(initial_cash=Decimal('10000'))
