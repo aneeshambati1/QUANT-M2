@@ -1,0 +1,46 @@
+"""Unit tests for T1 Sector Rotation discovery family."""
+import pytest
+from datetime import date, timedelta
+from decimal import Decimal
+from quant_next.discovery.rotation_family import RotationFamily
+from quant_next.discovery.base import SignalStrength
+
+AS_OF = date(2024, 12, 31)
+
+def _series(end_date, n_days=90, trend="up"):
+    start = end_date - timedelta(days=n_days-1)
+    out = []
+    base = 100.0
+    for i in range(n_days):
+        dt = start + timedelta(days=i)
+        p = base * (1 + 0.004*i) if trend=="up" else (base*(1-0.004*i) if trend=="down" else base)
+        out.append((dt, Decimal(str(round(max(p,1),2)))))
+    return out
+
+class TestRotationSignals:
+    def test_strong_sector_generates_signals(self):
+        prices = {f"S{i}": _series(AS_OF, 90, "up" if i<5 else "down") for i in range(10)}
+        sectors = {f"S{i}": "TECH" if i<5 else "ENERGY" for i in range(10)}
+        md = {"adjusted_prices": prices, "universe": set(prices.keys()), "sector_map": sectors}
+        sigs = RotationFamily().scan(md, {}, AS_OF)
+        assert len(sigs) >= 1
+        assert all(s.raw_features["sector"] == "TECH" for s in sigs)
+
+    def test_no_sector_map_returns_empty(self):
+        prices = {"A": _series(AS_OF)}
+        md = {"adjusted_prices": prices, "universe": {"A"}, "sector_map": {}}
+        assert RotationFamily().scan(md, {}, AS_OF) == []
+
+    def test_insufficient_history_filtered(self):
+        prices = {"A": _series(AS_OF, 10)}
+        sectors = {"A": "TECH"}
+        md = {"adjusted_prices": prices, "universe": {"A"}, "sector_map": sectors}
+        assert RotationFamily().scan(md, {}, AS_OF) == []
+
+class TestRotationSpec:
+    def test_spec_valid(self):
+        spec = RotationFamily().get_mechanism_spec()
+        assert spec.family == "rotation"
+        assert len(spec.failure_conditions) >= 2
+    def test_family_name(self):
+        assert RotationFamily().family_name == "sector_rotation"
