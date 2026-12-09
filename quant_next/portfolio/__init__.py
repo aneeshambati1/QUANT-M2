@@ -1,0 +1,17 @@
+"""Portfolio allocation and adaptive position management.
+
+Phase 3C: Lightweight allocator + adaptive exits.
+This is a RESEARCH BENCHMARK allocator, NOT the final joint optimizer.
+It provides functional capital competition between signals while
+preserving the independent Risk Kernel's authority.
+"""
+
+from quant_next.portfolio.allocator import SignalAllocator, AllocationDecision
+from quant_next.portfolio.adaptive_exit import AdaptiveExitEngine, ExitSignal
+
+__all__ = [
+    "SignalAllocator",
+    "AllocationDecision",
+    "AdaptiveExitEngine",
+    "ExitSignal",
+]
