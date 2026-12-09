@@ -49,19 +49,22 @@ class TestIngestionIdempotency:
     def test_first_ingest_succeeds(self):
         obs = [_make_obs("A"), _make_obs("B")]
         ingested, skipped = self.pipeline.ingest_observations(obs, "unit_test_source")
-        assert ingested == 2
-        assert skipped == 0
-        # Verify records exist in store
-        entities = self.store.get_all_entities()
-        assert len(entities) >= 2
+        
+        assert ingested == 2, f"Expected 2 ingested, got {ingested}"
+        assert skipped == 0, f"Expected 0 skipped, got {skipped}"
+        
+        # Verify records exist in store by querying specific entity IDs
+        entities_a = self.store.query_at(datetime(2024, 1, 1, 15, 30), entity_id="NSE:A")
+        entities_b = self.store.query_at(datetime(2024, 1, 1, 15, 30), entity_id="NSE:B")
+        
+        assert len(entities_a) >= 1, "Record for 'A' not found in store"
+        assert len(entities_b) >= 1, "Record for 'B' not found in store"
         
     def test_duplicate_rejected_by_record_id(self):
         obs = [_make_obs("A")]
-        # First run
         i1, s1 = self.pipeline.ingest_observations(obs, "run1")
         assert i1 == 1 and s1 == 0
         
-        # Second run (same object, same hash)
         i2, s2 = self.pipeline.ingest_observations(obs, "run2")
         assert i2 == 0
         assert s2 == 1
@@ -77,8 +80,17 @@ class TestIngestionIdempotency:
     def test_same_symbol_different_dates_both_ingested(self):
         d1 = _make_obs("X", trade_date=date(2024, 1, 1))
         d2 = _make_obs("X", trade_date=date(2024, 1, 2))
-        ingested, _ = self.pipeline.ingest_observations([d1, d2], "t")
-        assert ingested == 2
+        ingested, skipped = self.pipeline.ingest_observations([d1, d2], "t")
+        
+        assert ingested == 2, f"Expected 2 ingested, got {ingested}"
+        assert skipped == 0, f"Expected 0 skipped, got {skipped}"
+        
+        # Verify both dates are present
+        recs_jan1 = self.store.query_at(datetime(2024, 1, 1, 15, 30), entity_id="NSE:X")
+        recs_jan2 = self.store.query_at(datetime(2024, 1, 2, 15, 30), entity_id="NSE:X")
+        
+        assert len(recs_jan1) >= 1, "Jan 1 record missing"
+        assert len(recs_jan2) >= 1, "Jan 2 record missing"
 
 
 class TestCORelatedActions:
