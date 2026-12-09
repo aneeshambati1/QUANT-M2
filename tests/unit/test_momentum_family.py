@@ -10,63 +10,69 @@ from quant_next.discovery.base import SignalStrength
 from quant_next.research.mechanism_spec import MechanismHorizon
 
 
-def _synth_prices(n_days=300, trend_up=True, seed_offset=0):
-    """Generate synthetic adjusted price series."""
+def _weekday_series(start: date, n_weekdays: int):
+    out = []
+    d = start
+    while len(out) < n_weekdays:
+        if d.weekday() < 5:
+            out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+def _synth_prices(end_date: date, n_weekdays=300, trend_up=True, seed_offset=0):
+    """Generate adjusted price series ending exactly at end_date."""
+    dates = _weekday_series(end_date - timedelta(days=int(n_weekdays*1.5)), n_weekdays)
+    # Ensure last date <= end_date
+    dates = [d for d in dates if d <= end_date][-n_weekdays:]
     base = 100 + seed_offset
     series = []
-    for i in range(n_days):
+    for i, dt in enumerate(dates):
         drift = 0.5 if trend_up else -0.3
-        noise = ((i * 7 + seed_offset * 13) % 20) / 100.0  # deterministic pseudo-noise
+        noise = ((i * 7 + seed_offset * 13) % 20) / 100.0
         price = base + drift * i + noise * base
-        series.append((date(2023, 1, 1) + timedelta(days=i), Decimal(str(round(price, 2)))))
+        series.append((dt, Decimal(str(round(price, 2)))))
     return series
 
 
 class TestMomentumSignalGeneration:
     def setup_method(self):
         self.family = MomentumFamily()
-        self.as_of = date(2024, 12, 1)
+        self.as_of = date(2024, 12, 31)
 
     def test_strong_signal_high_rank_uptrend(self):
-        winners = _synth_prices(300, trend_up=True, seed_offset=0)
-        losers = _synth_prices(300, trend_up=False, seed_offset=50)
+        winners = _synth_prices(self.as_of, 300, trend_up=True, seed_offset=0)
+        losers = _synth_prices(self.as_of, 300, trend_up=False, seed_offset=50)
         market_data = {
             "adjusted_prices": {"WINNER": winners, "LOSER": losers},
             "universe": {"WINNER", "LOSER"},
         }
         signals = self.family.scan(market_data, {}, self.as_of)
         assert len(signals) >= 1
-        winner_sig = next(s for s in signals if s.raw_features.get("momentum_score", 0) > 0)
+        winner_sig = next(s for s in signals if s.causal_entity_id == "WINNER")
         assert winner_sig.signal_strength in (SignalStrength.STRONG, SignalStrength.MODERATE)
         assert winner_sig.family_name == "momentum_cross_sectional"
 
     def test_weak_or_absent_for_flat_market(self):
-        flat = [(date(2024, 1, 1) + timedelta(days=i), Decimal("100")) for i in range(300)]
+        flat = [(d, Decimal("100")) for d in _weekday_series(date(2024, 1, 1), 300)]
         market_data = {"adjusted_prices": {"FLAT": flat}, "universe": {"FLAT"}}
-        signals = self.family.scan(market_data, {}, self.as_of)
-        # Flat returns near zero → may produce MODERATE or none depending on consistency
+        signals = self.family.scan(market_data, {}, date(2024, 12, 31))
         for sig in signals:
             assert abs(sig.raw_features["momentum_score"]) < 0.01
 
     def test_insufficient_history_filtered(self):
-        short = _synth_prices(50, trend_up=True)  # < MIN_VALID_OBS=200
+        short = _synth_prices(self.as_of, 50, trend_up=True)
         market_data = {"adjusted_prices": {"SHORT": short}, "universe": {"SHORT"}}
         signals = self.family.scan(market_data, {}, self.as_of)
         assert len(signals) == 0
 
     def test_skip_period_respected(self):
-        """Last 21 days must be excluded from momentum calc."""
-        rising_then_crash = _synth_prices(280, trend_up=True)
-        # Add crash in last 21 days
-        crash_start = 280
-        for i in range(21):
-            rising_then_crash.append(
-                (date(2023, 1, 1) + timedelta(days=crash_start + i),
-                 Decimal("50"))  # sudden drop
-            )
+        rising_then_crash = _synth_prices(self.as_of, 280, trend_up=True)
+        crash_dates = _weekday_series(rising_then_crash[-1][0] + timedelta(days=1), 21)
+        for dt in crash_dates:
+            rising_then_crash.append((dt, Decimal("50")))
         market_data = {"adjusted_prices": {"CRASHER": rising_then_crash}, "universe": {"CRASHER"}}
         signals = self.family.scan(market_data, {}, self.as_of)
-        # Should still detect prior uptrend because skip excludes recent crash
         if signals:
             assert signals[0].raw_features["momentum_score"] > 0
 
@@ -95,9 +101,9 @@ class TestMechanismSpecIntegration:
 class TestSignalStructure:
     def test_signal_has_required_fields(self):
         family = MomentumFamily()
-        prices = _synth_prices(300, trend_up=True)
+        prices = _synth_prices(date(2024, 12, 31), 300, trend_up=True)
         md = {"adjusted_prices": {"X": prices}, "universe": {"X"}}
-        sigs = family.scan(md, {}, date(2024, 12, 1))
+        sigs = family.scan(md, {}, date(2024, 12, 31))
         if sigs:
             s = sigs[0]
             assert isinstance(s.signal_id, UUID)
@@ -108,18 +114,19 @@ class TestSignalStructure:
             assert 0.6 <= s.confidence_score <= 1.0
 
     def test_percentile_boundaries(self):
-        """Top 20% → STRONG; 60-80% → MODERATE; below 60% → absent."""
         n = 100
         spreads = {}
+        end_date = date(2024, 12, 31)
         for i in range(n):
-            ret_pct = i / n  # linear spread 0..1
+            ret_pct = i / n
             base = 100
-            series = [(date(2023, 1, 1) + timedelta(days=d),
-                       Decimal(str(base * (1 + ret_pct * d / 300)))) for d in range(300)]
+            dates = _weekday_series(end_date - timedelta(days=int(300*1.5)), 300)
+            dates = [d for d in dates if d <= end_date][-300:]
+            series = [(dt, Decimal(str(base * (1 + ret_pct * idx / 300))))
+                      for idx, dt in enumerate(dates)]
             spreads[f"S{i:03d}"] = series
         md = {"adjusted_prices": spreads, "universe": set(spreads.keys())}
-        sigs = MomentumFamily().scan(md, {}, date(2024, 12, 1))
+        sigs = MomentumFamily().scan(md, {}, end_date)
         strengths = [s.signal_strength for s in sigs]
         assert SignalStrength.STRONG in strengths or SignalStrength.MODERATE in strengths
-        # No signal should claim confidence < 0.6
         assert all(s.confidence_score >= 0.6 for s in sigs)
