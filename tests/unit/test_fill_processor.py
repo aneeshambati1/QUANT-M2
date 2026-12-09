@@ -82,9 +82,15 @@ class TestFillProcessor:
         self.manager.submit_order(order_id)
         self.manager.record_fill(order_id, Decimal('100'), Decimal('50'), Decimal('5'))
         
-        final_cash = self.cash.get_position().settled_cash
+        # T+1: notional unsettled at trade; only fees settle immediately.
+        pos = self.cash.get_position()
+        assert pos.settled_cash == initial_cash - Decimal('5')
+        assert pos.unsettled_payables == Decimal('5000')
+        from datetime import date as _date
+        settled_pos = self.cash.get_position(as_of=_date(2030, 1, 1))
         expected_reduction = Decimal('5000') + Decimal('5')  # Notional + fees
-        assert final_cash == initial_cash - expected_reduction
+        assert settled_pos.settled_cash == initial_cash - expected_reduction
+        assert settled_pos.unsettled_payables == Decimal('0')
     
     def test_sell_fill_increases_cash(self):
         """Test that sell fill increases cash."""
@@ -109,9 +115,15 @@ class TestFillProcessor:
         self.manager.submit_order(order_id)
         self.manager.record_fill(order_id, Decimal('100'), Decimal('60'), Decimal('6'))
         
-        final_cash = self.cash.get_position().settled_cash
+        # T+1: proceeds unsettled at trade; fees settle immediately.
+        pos = self.cash.get_position()
+        assert pos.settled_cash == initial_cash - Decimal('6')
+        assert pos.unsettled_receivables == Decimal('6000')
+        from datetime import date as _date
+        settled_pos = self.cash.get_position(as_of=_date(2030, 1, 1))
         expected_increase = Decimal('6000') - Decimal('6')  # Proceeds - fees
-        assert final_cash == initial_cash + expected_increase
+        assert settled_pos.settled_cash == initial_cash + expected_increase
+        assert settled_pos.unsettled_receivables == Decimal('0')
     
     def test_idempotent_fill_processing(self):
         """Test that processing same fill twice is idempotent."""
