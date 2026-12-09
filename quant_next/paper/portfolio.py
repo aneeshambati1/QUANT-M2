@@ -13,7 +13,9 @@ from quant_next.accounting.cash_ledger import CashLedger
 from quant_next.accounting.nav import NAVCalculator, NAVSnapshot
 from quant_next.execution.event_store import EventStore
 from quant_next.execution.order_manager import OrderManager
+from quant_next.execution.fill_processor import FillProcessor
 from quant_next.risk.authority import RiskAuthority
+from quant_next.core.exceptions import DuplicateEventError, ExecutionError
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +79,12 @@ class PaperPortfolio:
         # Initialize execution layer
         self.event_store = EventStore()
         self.order_manager = OrderManager(self.event_store)
+        # D5: wire accounting into the actual fill event flow. Every
+        # FILL_RECEIVED event drives cash + tax-lot accounting through
+        # ledger-boundary idempotent references.
+        self.fill_processor = FillProcessor(
+            self.event_store, self.tax_lots, self.cash_ledger
+        )
         
         # Initialize risk authority
         self.risk_authority = RiskAuthority(
@@ -100,8 +108,16 @@ class PaperPortfolio:
     
     @property
     def available_cash(self) -> Decimal:
-        """Get available cash for new positions."""
-        return self.cash_ledger.get_buying_power()
+        """Ledger-available cash (settled minus restricted).
+        
+        D8: this is availability, NOT orderable buying power. The 1%
+        policy reserve belongs to get_buying_power(), exposed separately.
+        """
+        return self.cash_ledger.get_position().available_cash
+    
+    def get_buying_power(self, reserve_pct: Decimal = Decimal('0.01')) -> Decimal:
+        """Orderable buying power after the policy reserve."""
+        return self.cash_ledger.get_buying_power(reserve_pct=reserve_pct)
     
     @property
     def current_drawdown(self) -> Decimal:
@@ -182,8 +198,23 @@ class PaperPortfolio:
             fees: Transaction fees
             
         Returns:
-            True if fill processed successfully
+            True if the fill was recorded AND all accounting delivered.
+            False for ordinary rejection (duplicate/terminal order) —
+            an expected outcome, ledgers unchanged.
+            
+        Raises:
+            ExecutionError: On accounting-integrity failure. Never
+                silently converted into a normal rejected order; the
+                failed delivery remains visible in the event store and
+                is retryable after correction (fail-stop).
         """
+        # Fail-stop: do not compound divergence on top of an unresolved
+        # accounting failure from an earlier fill.
+        if self.event_store.has_critical_failures():
+            raise ExecutionError(
+                "Accounting integrity failure outstanding; "
+                "reconcile/retry failed deliveries before new fills"
+            )
         try:
             self.order_manager.record_fill(
                 order_id=order_id,
@@ -191,14 +222,42 @@ class PaperPortfolio:
                 fill_price=fill_price,
                 fees=fees
             )
-            logger.info(
-                f"Fill recorded: order={order_id}, qty={fill_quantity}, "
-                f"price={fill_price}"
-            )
-            return True
-        except Exception as e:
-            logger.error(f"Fill processing failed: {e}")
+        except (DuplicateEventError, ExecutionError) as e:
+            # Ordinary rejection (duplicate fill / terminal order).
+            logger.warning(f"Fill rejected: {e}")
             return False
+        
+        # The event is appended; verify accounting actually delivered.
+        if self.event_store.has_critical_failures():
+            failures = [f for f in self.event_store.get_failed_deliveries()
+                        if f['critical']]
+            raise ExecutionError(
+                f"Fill {order_id} recorded but ACCOUNTING FAILED "
+                f"(fail-stop, retryable): {failures}"
+            )
+        
+        logger.info(
+            f"Fill recorded: order={order_id}, qty={fill_quantity}, "
+            f"price={fill_price}"
+        )
+        return True
+    
+    def retry_failed_accounting(self) -> Dict[str, int]:
+        """Retry failed critical accounting deliveries after correction.
+        
+        Ledger-boundary references guarantee completed legs never repeat.
+        """
+        return self.event_store.retry_failed_deliveries(critical_only=True)
+    
+    def reconcile_accounting(self) -> List[str]:
+        """Reconcile fill events against cash and tax-lot accounting."""
+        problems = self.fill_processor.reconcile()
+        for f in self.event_store.get_failed_deliveries():
+            if f['critical']:
+                problems.append(
+                    f"Undelivered critical accounting for event {f['event_id']}"
+                )
+        return problems
     
     def take_snapshot(self, security_prices: Dict[UUID, Decimal],
                      trade_date: date) -> PortfolioSnapshot:
@@ -309,17 +368,25 @@ class PaperPortfolio:
         lot_errors = self.tax_lots.validate_fifo_integrity()
         errors.extend([f"TaxLot: {e}" for e in lot_errors])
         
-        # Check NAV reconciliation
-        if self._snapshots:
-            latest = self._snapshots[-1]
-            expected_nav = (
-                latest.cash_settled + 
-                latest.cash_unsettled + 
-                latest.securities_value
+        # Check NAV reconciliation against the full D2 identity using
+        # the current ledgers (snapshot fields alone omit liabilities).
+        nav_snap = self.nav_calculator.calculate_nav(
+            self._trade_date or date.today(), {}, allow_incomplete=True
+        )
+        expected_nav = (
+            nav_snap.settled_cash +
+            nav_snap.unsettled_receivables +
+            nav_snap.securities_value -
+            nav_snap.unsettled_payables -
+            nav_snap.accrued_fees -
+            nav_snap.tax_accruals
+        )
+        if abs(nav_snap.nav - expected_nav) > Decimal('0.01'):
+            errors.append(
+                f"NAV mismatch: {nav_snap.nav} vs {expected_nav}"
             )
-            if abs(latest.nav - expected_nav) > Decimal('0.01'):
-                errors.append(
-                    f"NAV mismatch: {latest.nav} vs {expected_nav}"
-                )
+        
+        # Accounting delivery must be complete (D5)
+        errors.extend(self.reconcile_accounting())
         
         return errors
