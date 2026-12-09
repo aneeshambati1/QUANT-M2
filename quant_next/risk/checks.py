@@ -54,15 +54,8 @@ class RiskChecker:
                            nav: Decimal) -> CheckResult:
         """Check position size limit.
         
-        Args:
-            security_id: Security being traded
-            proposed_quantity: Quantity to add
-            proposed_price: Price per unit
-            limit: Position size limit
-            nav: Current portfolio NAV
-            
-        Returns:
-            CheckResult indicating pass/fail
+        Uses strict inequality: position must be BELOW the threshold,
+        not merely at it. Being exactly at the limit counts as a breach.
         """
         if nav <= 0:
             return CheckResult(
@@ -74,17 +67,12 @@ class RiskChecker:
                 message="Cannot check position size: NAV is zero or negative"
             )
         
-        # Current position value
         current_qty = self.tax_lots.get_total_position(security_id)
-        current_value = current_qty * proposed_price  # Use proposed price for consistency
-        
-        # Proposed new position value
+        current_value = current_qty * proposed_price
         new_value = current_value + (proposed_quantity * proposed_price)
-        
-        # Position as % of NAV
         position_pct = new_value / nav
         
-        passed = position_pct <= limit.threshold
+        passed = position_pct < limit.threshold
         breach = max(Decimal('0'), position_pct - limit.threshold)
         
         return CheckResult(
@@ -97,15 +85,7 @@ class RiskChecker:
         )
     
     def check_cash_reserve(self, limit: RiskLimit, nav: Decimal) -> CheckResult:
-        """Check minimum cash reserve.
-        
-        Args:
-            limit: Cash reserve limit
-            nav: Current portfolio NAV
-            
-        Returns:
-            CheckResult
-        """
+        """Check minimum cash reserve."""
         if nav <= 0:
             return CheckResult(
                 passed=False,
@@ -134,23 +114,13 @@ class RiskChecker:
     
     def check_buying_power(self, required_amount: Decimal,
                           limit: Optional[RiskLimit] = None) -> CheckResult:
-        """Check if sufficient buying power exists.
-        
-        Args:
-            required_amount: Amount needed for purchase
-            limit: Optional limit reference
-            
-        Returns:
-            CheckResult
-        """
+        """Check if sufficient buying power exists."""
         buying_power = self.cash.get_buying_power()
         passed = buying_power >= required_amount
         
-        # Create a pseudo-limit if none provided
         if limit is None:
             from quant_next.risk.limits import RiskLimit, LimitType, LimitSeverity
             from uuid import uuid4
-            from datetime import datetime
             limit = RiskLimit(
                 limit_id=uuid4(),
                 limit_type=LimitType.GROSS_EXPOSURE,
@@ -179,19 +149,7 @@ class RiskChecker:
                               nav: Decimal) -> CheckResult:
         """Check total exposure including pending buys.
         
-        Critical: Pending buys count toward exposure at all
-        reachable fill vertices.
-        
-        Args:
-            security_id: Security being traded
-            pending_buy_qty: Already pending buy quantity
-            proposed_additional_qty: Additional quantity to add
-            price: Price per unit
-            limit: Position size limit
-            nav: Current NAV
-            
-        Returns:
-            CheckResult
+        Uses strict inequality: exposure must be BELOW the threshold.
         """
         if nav <= 0:
             return CheckResult(
@@ -201,13 +159,12 @@ class RiskChecker:
                 message="Cannot check exposure: NAV is zero or negative"
             )
         
-        # Total exposure = current position + pending + proposed
         current_qty = self.tax_lots.get_total_position(security_id)
         total_qty = current_qty + pending_buy_qty + proposed_additional_qty
         total_value = total_qty * price
         exposure_pct = total_value / nav
         
-        passed = exposure_pct <= limit.threshold
+        passed = exposure_pct < limit.threshold
         breach = max(Decimal('0'), exposure_pct - limit.threshold)
         
         return CheckResult(
@@ -228,18 +185,7 @@ class RiskChecker:
                             stressed_adv: Decimal,
                             max_participation: Decimal,
                             limit: RiskLimit) -> CheckResult:
-        """Check days-to-exit under stressed liquidity.
-        
-        Args:
-            security_id: Security to check
-            quantity: Position quantity
-            stressed_adv: Stressed average daily volume
-            max_participation: Max participation rate (e.g., 0.10 for 10%)
-            limit: Liquidity days limit
-            
-        Returns:
-            CheckResult
-        """
+        """Check days-to-exit under stressed liquidity."""
         if stressed_adv <= 0:
             return CheckResult(
                 passed=False,
@@ -250,7 +196,6 @@ class RiskChecker:
                 message=f"No liquidity data for {security_id}"
             )
         
-        # Days to exit = quantity / (ADV * participation_rate)
         daily_exit_capacity = stressed_adv * max_participation
         days_to_exit = quantity / daily_exit_capacity if daily_exit_capacity > 0 else Decimal('999')
         
@@ -267,7 +212,7 @@ class RiskChecker:
         )
     
     def run_all_pre_trade_checks(self, security_id: UUID,
-                                side: str,  # 'buy' or 'sell'
+                                side: str,
                                 quantity: Decimal,
                                 price: Decimal,
                                 limits: List[RiskLimit],
@@ -275,21 +220,7 @@ class RiskChecker:
                                 pending_buy_qty: Decimal = Decimal('0'),
                                 stressed_adv: Optional[Decimal] = None
                                 ) -> List[CheckResult]:
-        """Run all applicable pre-trade checks.
-        
-        Args:
-            security_id: Security being traded
-            side: 'buy' or 'sell'
-            quantity: Trade quantity
-            price: Trade price
-            limits: Active risk limits
-            nav: Current NAV
-            pending_buy_qty: Existing pending buy quantity
-            stressed_adv: Stressed ADV for liquidity check
-            
-        Returns:
-            List of CheckResults
-        """
+        """Run all applicable pre-trade checks."""
         results = []
         
         for limit in limits:
@@ -309,17 +240,15 @@ class RiskChecker:
             elif limit.limit_type == LimitType.LIQUIDITY_DAYS and stressed_adv:
                 result = self.check_liquidity_days(
                     security_id, quantity, stressed_adv,
-                    Decimal('0.10'), limit  # 10% participation default
+                    Decimal('0.10'), limit
                 )
                 results.append(result)
         
-        # Always check buying power for buys
         if side == 'buy':
             required = quantity * price
             bp_result = self.check_buying_power(required)
             results.append(bp_result)
         
-        # Check pending exposure for buys
         if side == 'buy':
             for limit in limits:
                 if limit.limit_type == LimitType.POSITION_SIZE:
@@ -333,5 +262,4 @@ class RiskChecker:
         return results
 
 
-# Import datetime here to avoid circular imports
 from datetime import datetime
