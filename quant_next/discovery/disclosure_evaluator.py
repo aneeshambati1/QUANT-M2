@@ -240,22 +240,26 @@ class DisclosureFlowEvaluator:
                                all_dates: List[date],
                                delay: int = 1) -> Optional[date]:
         """Find the Nth trading date after a given date."""
+        after_cmp = after_date if isinstance(after_date, date) else after_date.date() if hasattr(after_date, 'date') else after_date
         count = 0
         for d in all_dates:
-            if d > after_date:
+            d_cmp = d.date() if hasattr(d, 'date') and callable(d.date) else d
+            if d_cmp > after_cmp:
                 count += 1
                 if count >= delay:
-                    return d
+                    return d.date() if hasattr(d, 'date') and callable(d.date) else d
         return None
     
     def _find_future_date(self, from_date: date,
                          all_dates: List[date],
                          days_ahead: int) -> Optional[date]:
         """Find a date approximately N trading days ahead."""
+        from_cmp = from_date if isinstance(from_date, date) else from_date.date() if hasattr(from_date, 'date') else from_date
         count = 0
         for d in all_dates:
-            if d >= from_date:
+            d_cmp = d.date() if hasattr(d, 'date') and callable(d.date) else d
+            if d_cmp >= from_cmp:
                 count += 1
                 if count >= days_ahead:
-                    return d
+                    return d.date() if hasattr(d, 'date') and callable(d.date) else d
         return None
