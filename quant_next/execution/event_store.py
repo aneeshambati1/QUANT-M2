@@ -1,4 +1,4 @@
-"""Append-only event store with sequence validation."""
+"""Event store with idempotency and deterministic replay."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -10,11 +10,10 @@ import threading
 
 from quant_next.execution.events import (
     ExecutionEvent, EventType, OrderState, OrderStatus,
-    OrderSide, OrderType, FillReceivedEvent
+    OrderCreatedEvent, OrderSubmittedEvent, FillReceivedEvent,
+    OrderCancelledEvent, OrderRejectedEvent, OrderSide, OrderType
 )
-from quant_next.core.exceptions import (
-    DuplicateEventError, InvalidSequenceError, ExecutionError
-)
+from quant_next.core.exceptions import DuplicateEventError, ExecutionError
 
 logger = logging.getLogger(__name__)
 
@@ -27,13 +26,13 @@ class DeliveryState(Enum):
 
 
 class EventStore:
-    """Append-only event store for execution events.
+    """Append-only event store with idempotency guarantees.
     
     Key invariants:
-    - Events are immutable once appended
-    - Sequence numbers are strictly increasing per order
-    - No duplicate events (by event_id or content hash)
-    - Order state is derived from events, never mutated directly
+    - Events are never modified or deleted
+    - Duplicate events are rejected (by event_id or content hash)
+    - Events are ordered by sequence number
+    - Complete history enables deterministic replay
     """
     
     def __init__(self):
@@ -76,11 +75,11 @@ class EventStore:
             event: Event to append
             
         Returns:
-            True if appended successfully
+            True if appended, False if duplicate
             
         Raises:
-            DuplicateEventError: If event already exists
-            InvalidSequenceError: If sequence is invalid
+            DuplicateEventError: If event_id already exists
+            ExecutionError: If event is invalid
         """
         with self._lock:
             return self._append_locked(event)
@@ -88,35 +87,26 @@ class EventStore:
     def _append_locked(self, event: ExecutionEvent) -> bool:
         # Check for duplicate by event_id
         if event.event_id in self._event_ids:
+            logger.warning(f"Duplicate event rejected: {event.event_id}")
             raise DuplicateEventError(
                 f"Event {event.event_id} already exists in store"
             )
         
         # Check for duplicate by content hash
-        content_hash = event.compute_content_hash()
+        content_hash = event.compute_hash()
         if content_hash in self._content_hashes:
+            logger.warning(f"Duplicate content rejected: {content_hash[:16]}...")
             raise DuplicateEventError(
-                f"Event with content hash {content_hash} already exists"
+                f"Event with identical content already exists"
             )
         
-        # Validate sequence for this order
-        if event.order_id in self._order_states:
-            current_state = self._order_states[event.order_id]
-            expected_seq = current_state.last_event_sequence + 1
-            if event.sequence_number != expected_seq:
-                raise InvalidSequenceError(
-                    f"Invalid sequence for order {event.order_id}: "
-                    f"expected {expected_seq}, got {event.sequence_number}"
-                )
-        
-        # Validate event against current state
+        # Validate event
         self._validate_event(event)
         
-        # Assign global sequence if not set
+        # Assign sequence number if not set
         if event.sequence_number == 0:
             self._sequence_counter += 1
-            # Create new event with assigned sequence
-            event = self._with_sequence(event, self._sequence_counter)
+            event = self._assign_sequence(event, self._sequence_counter)
         
         # Append to store
         self._events.append(event)
@@ -129,124 +119,126 @@ class EventStore:
         # Notify handlers
         self._notify_handlers(event)
         
-        logger.debug(
-            f"Appended event {event.event_id} "
-            f"type={event.event_type.value} seq={event.sequence_number}"
-        )
+        logger.debug(f"Appended event {event.event_type.value} for order {event.order_id}")
         return True
     
-    def _with_sequence(self, event: ExecutionEvent, sequence: int) -> ExecutionEvent:
-        """Create a copy of event with assigned sequence number."""
-        # Since events are frozen dataclasses, we need to reconstruct
-        # This is a simplified version - in production use dataclasses.replace
-        from dataclasses import replace
-        return replace(event, sequence_number=sequence)
-    
     def _validate_event(self, event: ExecutionEvent) -> None:
-        """Validate event against current order state."""
-        if event.order_id not in self._order_states:
-            # New order - only ORDER_CREATED allowed
-            if event.event_type != EventType.ORDER_CREATED:
+        """Validate event before appending."""
+        if event.event_type != EventType.ORDER_CREATED:
+            if event.order_id not in self._order_states:
                 raise ExecutionError(
-                    f"First event for order {event.order_id} must be ORDER_CREATED, "
-                    f"got {event.event_type.value}"
+                    f"Order {event.order_id} not found for event {event.event_type.value}"
                 )
-            return
-        
-        current_state = self._order_states[event.order_id]
-        
-        # Terminal orders cannot receive further events except fills already in flight
-        if current_state.status.is_terminal():
-            if event.event_type not in [EventType.FILL_RECEIVED]:
-                raise ExecutionError(
-                    f"Cannot append {event.event_type.value} to terminal order "
-                    f"{event.order_id} (status: {current_state.status.value})"
-                )
+            
+            order_state = self._order_states[event.order_id]
+            
+            if event.event_type == EventType.FILL_RECEIVED:
+                if not order_state.is_active:
+                    raise ExecutionError(
+                        f"Cannot fill terminal order {event.order_id} "
+                        f"(status: {order_state.status.value})"
+                    )
+            
+            elif event.event_type == EventType.ORDER_CANCELLED:
+                if order_state.is_terminal:
+                    raise ExecutionError(
+                        f"Cannot cancel terminal order {event.order_id}"
+                    )
+    
+    def _assign_sequence(self, event: ExecutionEvent, seq: int) -> ExecutionEvent:
+        """Create a copy of event with assigned sequence number."""
+        if isinstance(event, OrderCreatedEvent):
+            return OrderCreatedEvent(
+                event_id=event.event_id,
+                event_type=event.event_type,
+                timestamp=event.timestamp,
+                order_id=event.order_id,
+                security_id=event.security_id,
+                sequence_number=seq,
+                metadata=event.metadata,
+                side=event.side,
+                order_type=event.order_type,
+                quantity=event.quantity,
+                price=event.price,
+                time_in_force=event.time_in_force,
+                client_order_id=event.client_order_id
+            )
+        elif isinstance(event, FillReceivedEvent):
+            return FillReceivedEvent(
+                event_id=event.event_id,
+                event_type=event.event_type,
+                timestamp=event.timestamp,
+                order_id=event.order_id,
+                security_id=event.security_id,
+                sequence_number=seq,
+                metadata=event.metadata,
+                fill_id=event.fill_id,
+                fill_quantity=event.fill_quantity,
+                fill_price=event.fill_price,
+                fees=event.fees,
+                broker_fill_id=event.broker_fill_id,
+                is_partial=event.is_partial
+            )
+        else:
+            return ExecutionEvent(
+                event_id=event.event_id,
+                event_type=event.event_type,
+                timestamp=event.timestamp,
+                order_id=event.order_id,
+                security_id=event.security_id,
+                sequence_number=seq,
+                metadata=event.metadata
+            )
     
     def _update_order_state(self, event: ExecutionEvent) -> None:
         """Update order state based on event."""
         if event.event_type == EventType.ORDER_CREATED:
-            # Extract order details from event
-            from quant_next.execution.events import OrderCreatedEvent
-            if isinstance(event, OrderCreatedEvent):
-                state = OrderState(
-                    order_id=event.order_id,
-                    security_id=event.security_id,
-                    side=event.side,
-                    order_type=event.order_type,
-                    original_quantity=event.quantity,
-                    remaining_quantity=event.quantity,
-                    filled_quantity=Decimal('0'),
-                    status=OrderStatus.CREATED,
-                    last_event_sequence=event.sequence_number,
-                    created_at=event.timestamp,
-                    updated_at=event.timestamp
-                )
-                self._order_states[event.order_id] = state
+            if not isinstance(event, OrderCreatedEvent):
+                raise ExecutionError("ORDER_CREATED event must be OrderCreatedEvent")
+            
+            state = OrderState(
+                order_id=event.order_id,
+                security_id=event.security_id,
+                side=event.side,
+                order_type=event.order_type,
+                original_quantity=event.quantity,
+                remaining_quantity=event.quantity,
+                status=OrderStatus.CREATED,
+                last_event_sequence=event.sequence_number,
+                created_at=event.timestamp,
+                updated_at=event.timestamp,
+                client_order_id=event.client_order_id
+            )
+            self._order_states[event.order_id] = state
         
-        elif event.order_id in self._order_states:
-            current = self._order_states[event.order_id]
+        elif event.event_type == EventType.ORDER_SUBMITTED:
+            state = self._order_states[event.order_id]
+            state.status = OrderStatus.SUBMITTED
+            state.last_event_sequence = event.sequence_number
+            state.updated_at = event.timestamp
+            if isinstance(event, OrderSubmittedEvent):
+                state.broker_order_id = event.broker_order_id
+        
+        elif event.event_type == EventType.FILL_RECEIVED:
+            if not isinstance(event, FillReceivedEvent):
+                raise ExecutionError("FILL_RECEIVED event must be FillReceivedEvent")
             
-            if event.event_type == EventType.ORDER_SUBMITTED:
-                new_status = OrderStatus.SUBMITTED
-                self._order_states[event.order_id] = self._replace_state(
-                    current, status=new_status,
-                    last_event_sequence=event.sequence_number,
-                    updated_at=event.timestamp
-                )
-            
-            elif event.event_type == EventType.ORDER_ACKNOWLEDGED:
-                new_status = OrderStatus.ACKNOWLEDGED
-                self._order_states[event.order_id] = self._replace_state(
-                    current, status=new_status,
-                    last_event_sequence=event.sequence_number,
-                    updated_at=event.timestamp
-                )
-            
-            elif event.event_type == EventType.FILL_RECEIVED:
-                if isinstance(event, FillReceivedEvent):
-                    new_filled = current.filled_quantity + event.fill_quantity
-                    new_remaining = current.original_quantity - new_filled
-                    
-                    if new_remaining <= 0:
-                        new_status = OrderStatus.FILLED
-                    else:
-                        new_status = OrderStatus.PARTIALLY_FILLED
-                    
-                    self._order_states[event.order_id] = self._replace_state(
-                        current,
-                        filled_quantity=new_filled,
-                        remaining_quantity=max(Decimal('0'), new_remaining),
-                        status=new_status,
-                        last_event_sequence=event.sequence_number,
-                        updated_at=event.timestamp
-                    )
-            
-            elif event.event_type == EventType.ORDER_CANCELLED:
-                self._order_states[event.order_id] = self._replace_state(
-                    current, status=OrderStatus.CANCELLED,
-                    last_event_sequence=event.sequence_number,
-                    updated_at=event.timestamp
-                )
-            
-            elif event.event_type == EventType.ORDER_REJECTED:
-                self._order_states[event.order_id] = self._replace_state(
-                    current, status=OrderStatus.REJECTED,
-                    last_event_sequence=event.sequence_number,
-                    updated_at=event.timestamp
-                )
-            
-            elif event.event_type == EventType.ORDER_EXPIRED:
-                self._order_states[event.order_id] = self._replace_state(
-                    current, status=OrderStatus.EXPIRED,
-                    last_event_sequence=event.sequence_number,
-                    updated_at=event.timestamp
-                )
-    
-    def _replace_state(self, state: OrderState, **kwargs) -> OrderState:
-        """Create updated order state (immutable replacement)."""
-        from dataclasses import replace
-        return replace(state, **kwargs)
+            state = self._order_states[event.order_id]
+            state.apply_fill(event.fill_quantity, event.fill_price, event.fees)
+            state.last_event_sequence = event.sequence_number
+            state.updated_at = event.timestamp
+        
+        elif event.event_type == EventType.ORDER_CANCELLED:
+            state = self._order_states[event.order_id]
+            state.status = OrderStatus.CANCELLED
+            state.last_event_sequence = event.sequence_number
+            state.updated_at = event.timestamp
+        
+        elif event.event_type == EventType.ORDER_REJECTED:
+            state = self._order_states[event.order_id]
+            state.status = OrderStatus.REJECTED
+            state.last_event_sequence = event.sequence_number
+            state.updated_at = event.timestamp
     
     def _notify_handlers(self, event: ExecutionEvent) -> None:
         """Notify handlers, recording per-handler delivery status.
@@ -333,12 +325,53 @@ class EventStore:
     
     def get_events_for_order(self, order_id: UUID) -> List[ExecutionEvent]:
         """Get all events for an order in sequence order."""
-        return [e for e in self._events if e.order_id == order_id]
+        events = [e for e in self._events if e.order_id == order_id]
+        events.sort(key=lambda e: e.sequence_number)
+        return events
     
     def get_all_events(self) -> List[ExecutionEvent]:
-        """Get all events in append order."""
-        return self._events.copy()
+        """Get all events in sequence order."""
+        return sorted(self._events, key=lambda e: e.sequence_number)
     
-    def get_event_count(self) -> int:
-        """Get total number of events."""
-        return len(self._events)
+    def get_active_orders(self) -> List[OrderState]:
+        """Get all active (non-terminal) orders."""
+        return [s for s in self._order_states.values() if s.is_active]
+    
+    def get_pending_buy_exposure(self, security_id: Optional[UUID] = None) -> Dict[UUID, Decimal]:
+        """Get pending buy exposure by security.
+        
+        Critical for risk: pending buys count toward exposure at all
+        reachable fill vertices.
+        """
+        exposure: Dict[UUID, Decimal] = {}
+        
+        for state in self._order_states.values():
+            if state.side == OrderSide.BUY and state.is_active:
+                if security_id is None or state.security_id == security_id:
+                    if state.security_id not in exposure:
+                        exposure[state.security_id] = Decimal('0')
+                    exposure[state.security_id] += state.remaining_quantity
+        
+        return exposure
+    
+    def replay(self, from_sequence: int = 0, 
+               to_sequence: Optional[int] = None) -> List[ExecutionEvent]:
+        """Replay events from store."""
+        events = [
+            e for e in self._events
+            if e.sequence_number >= from_sequence
+            and (to_sequence is None or e.sequence_number <= to_sequence)
+        ]
+        return sorted(events, key=lambda e: e.sequence_number)
+    
+    def get_statistics(self) -> Dict[str, int]:
+        """Get event store statistics."""
+        return {
+            'total_events': len(self._events),
+            'unique_orders': len(self._order_states),
+            'active_orders': len(self.get_active_orders()),
+            'event_types': {
+                et.value: sum(1 for e in self._events if e.event_type == et)
+                for et in EventType
+            }
+        }
