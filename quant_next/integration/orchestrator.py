@@ -39,13 +39,7 @@ class OrchestratorConfig:
 
 
 class TradingOrchestrator:
-    """Coordinates the full trading pipeline with Risk Kernel authority.
-
-    Usage:
-        orch = TradingOrchestrator(config, families=[MomentumFamily(), ReversalFamily()])
-        orch.initialize(engine)
-        result = orch.run_day(as_of, adjusted_prices, universe, prices)
-    """
+    """Coordinates the full trading pipeline with Risk Kernel authority."""
 
     def __init__(self, config: OrchestratorConfig,
                  families: List[DiscoveryFamily],
@@ -61,7 +55,6 @@ class TradingOrchestrator:
         self._last_optimization: Optional[PortfolioOptimizationResult] = None
 
     def initialize(self, engine: PaperTradingEngine) -> None:
-        """Bind to a PaperTradingEngine instance."""
         self._engine = engine
         logger.info("Orchestrator initialized with %d discovery families", len(self.families))
 
@@ -70,19 +63,6 @@ class TradingOrchestrator:
                 universe: set,
                 current_prices: Dict[str, Decimal],
                 ) -> Dict[str, Any]:
-        """Execute one complete trading day through the full pipeline.
-
-        Steps:
-        1. Compute market state (aggregate + instrument)
-        2. Run all discovery families → collect signals
-        3. Evaluate adaptive exits for existing positions
-        4. Run joint optimizer over signals + exits
-        5. Submit approved orders through engine (Risk Kernel gates each)
-        6. Record outcomes in registry
-
-        Returns:
-            Summary dict with signals, allocations, exits, orders submitted.
-        """
         if self._engine is None:
             raise RuntimeError("Must call initialize() before run_day()")
 
@@ -96,9 +76,11 @@ class TradingOrchestrator:
                 if series:
                     instrument_states[sym] = compute_instrument_state(sym, series, as_of)
 
-        # Step 2: Discovery
+        # Step 2: Discovery (sector_map passed through for T1 Rotation)
         all_signals: List[DiscoverySignal] = []
         md = {"adjusted_prices": adjusted_prices, "universe": universe}
+        if self.sector_map:
+            md["sector_map"] = self.sector_map
         for family in self.families:
             try:
                 sigs = family.scan(md, {}, as_of)
