@@ -179,6 +179,39 @@ class EventStore:
                 broker_fill_id=event.broker_fill_id,
                 is_partial=event.is_partial
             )
+        elif isinstance(event, OrderSubmittedEvent):
+            return OrderSubmittedEvent(
+                event_id=event.event_id,
+                event_type=event.event_type,
+                timestamp=event.timestamp,
+                order_id=event.order_id,
+                security_id=event.security_id,
+                sequence_number=seq,
+                metadata=event.metadata,
+                broker_order_id=event.broker_order_id
+            )
+        elif isinstance(event, OrderCancelledEvent):
+            return OrderCancelledEvent(
+                event_id=event.event_id,
+                event_type=event.event_type,
+                timestamp=event.timestamp,
+                order_id=event.order_id,
+                security_id=event.security_id,
+                sequence_number=seq,
+                metadata=event.metadata,
+                reason=event.reason if hasattr(event, 'reason') else None
+            )
+        elif isinstance(event, OrderRejectedEvent):
+            return OrderRejectedEvent(
+                event_id=event.event_id,
+                event_type=event.event_type,
+                timestamp=event.timestamp,
+                order_id=event.order_id,
+                security_id=event.security_id,
+                sequence_number=seq,
+                metadata=event.metadata,
+                reason=event.reason if hasattr(event, 'reason') else None
+            )
         else:
             return ExecutionEvent(
                 event_id=event.event_id,
