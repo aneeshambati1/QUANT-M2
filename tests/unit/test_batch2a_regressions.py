@@ -5,6 +5,7 @@ Batch 2A red-team audit at baseline df6f4879.
 """
 
 import pytest
+import threading
 from datetime import date, datetime
 from decimal import Decimal
 from uuid import uuid4
@@ -28,7 +29,7 @@ from quant_next.evaluation.daily_mtm import DailyMTMCalculator
 
 
 class TestD1HistoricalNAV:
-    """D1: cash-side NAV must respect as_of; no future leakage."""
+    """D1: cash-side NAV must respect as_of; NO future transaction leakage."""
 
     def setup_method(self):
         self.cash = CashLedger(initial_balance=Decimal('100000'))
@@ -42,9 +43,16 @@ class TestD1HistoricalNAV:
 
     def test_future_sale_not_leaked_into_historical_cash(self):
         snap = self.nav.calculate_nav(date(2020, 1, 2), {}, allow_incomplete=True)
+        # The sale happens on 2020-01-10. At 2020-01-02 it must be ENTIRELY
+        # invisible: not settled, not a receivable, nowhere.
         assert snap.settled_cash == Decimal('100000')
         assert snap.unsettled_payables == Decimal('5000')
+        assert snap.unsettled_receivables == Decimal('0')
+
+    def test_sale_visible_as_receivable_only_from_its_trade_date(self):
+        snap = self.nav.calculate_nav(date(2020, 1, 10), {}, allow_incomplete=True)
         assert snap.unsettled_receivables == Decimal('8000')
+        assert snap.settled_cash == Decimal('95000')
         later = self.nav.calculate_nav(date(2020, 1, 13), {}, allow_incomplete=True)
         assert later.settled_cash == Decimal('103000')
         assert later.unsettled_receivables == Decimal('0')
@@ -53,7 +61,7 @@ class TestD1HistoricalNAV:
         snap = self.nav.calculate_nav(date(2020, 1, 3), {}, allow_incomplete=True)
         assert snap.settled_cash == Decimal('95000')
         assert snap.unsettled_payables == Decimal('0')
-        assert snap.unsettled_receivables == Decimal('8000')
+        assert snap.unsettled_receivables == Decimal('0')
 
     def test_per_call_date_does_not_mutate_ledger_clock(self):
         self.nav.calculate_nav(date(2020, 1, 2), {}, allow_incomplete=True)
@@ -405,6 +413,31 @@ class TestD5Idempotency:
         assert len([t for t in self.cash.get_transactions()
                     if t.reference_id == ref]) == 1
 
+    def test_concurrent_guards_same_ledger_no_duplicate(self):
+        """Two guard instances over ONE ledger, concurrent same-reference
+        writes: shared per-ledger lock must serialize check-and-write."""
+        fid = uuid4()
+        ref = CashAccountingGuard.leg_reference(fid, "purchase")
+        results = []
+        errors = []
+        barrier = threading.Barrier(8)
+        def worker():
+            g = CashAccountingGuard(self.cash)  # fresh instance per thread
+            try:
+                barrier.wait(timeout=5)
+                t = g.record_purchase(Decimal('100'), date(2020, 1, 1),
+                                      date(2020, 1, 2), "d", ref)
+                results.append(t.transaction_id)
+            except Exception as e:
+                errors.append(e)
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for t in threads: t.start()
+        for t in threads: t.join(timeout=10)
+        assert not errors, errors
+        assert len(set(results)) == 1  # all got the SAME original transaction
+        matches = [t for t in self.cash.get_transactions() if t.reference_id == ref]
+        assert len(matches) == 1       # recorded exactly once
+
     def test_sell_without_position_no_accounting_applied(self):
         oid = self.mgr.create_order(security_id=self.sec, side=OrderSide.SELL,
                                     order_type=OrderType.LIMIT,
@@ -462,6 +495,23 @@ class TestD5Idempotency:
               if e.event_type == EventType.FILL_RECEIVED][0]
         status = self.store.get_delivery_status(ev.event_id)
         assert status[0] == DeliveryState.DELIVERED
+
+    def test_reconcile_detects_amount_mismatch(self):
+        """Reconciliation must validate AMOUNTS, not just reference existence."""
+        oid = self._buy()
+        ev = [e for e in self.store.get_events_for_order(oid)
+              if e.event_type == EventType.FILL_RECEIVED][0]
+        assert self.proc.reconcile() == []
+        # Tamper: append a conflicting cash entry under the same fill's
+        # purchase reference with a WRONG amount (simulating corruption).
+        self.cash.record_purchase(
+            amount=Decimal('9999'),
+            transaction_date=ev.timestamp.date(),
+            settlement_date=ev.timestamp.date(),
+            description="corrupt",
+            reference_id=f"{ev.fill_id}:purchase")
+        problems = self.proc.reconcile()
+        assert any("purchase" in p for p in problems)
 
 
 class TestD4FillAccounting:
@@ -549,6 +599,23 @@ class TestD8PortfolioIntegration:
             if oid2 is not None:
                 with pytest.raises(ExecutionError):
                     self.p.record_fill(oid2, Decimal('1'), Decimal('1'))
+
+    def test_portfolio_retry_after_correction(self):
+        """End-to-end: critical failure -> raise -> correct -> retry -> clean."""
+        oid = self.p.submit_order(security_id=self.sec, side='sell',
+                                  quantity=Decimal('10'), price=Decimal('50'))
+        if oid is not None:
+            with pytest.raises(ExecutionError):
+                self.p.record_fill(oid, Decimal('10'), Decimal('50'))
+            self.p.tax_lots.acquire(self.sec, datetime.utcnow().date(),
+                                    Decimal('40'), Decimal('10'))
+            res = self.p.retry_failed_accounting()
+            assert res['succeeded'] == 1
+            assert self.p.reconcile_accounting() == []
+            b = self.p.submit_order(security_id=uuid4(), side='buy',
+                                    quantity=Decimal('1'), price=Decimal('1'))
+            if b is not None:
+                assert self.p.record_fill(b, Decimal('1'), Decimal('1')) is True
 
     def test_buy_sell_cycle_reconciles(self):
         b = self.p.submit_order(security_id=self.sec, side='buy',
