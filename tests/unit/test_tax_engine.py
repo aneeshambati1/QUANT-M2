@@ -28,7 +28,7 @@ class TestSTCG:
         assert result.net_gain_after_tax == Decimal("-20000")
 
     def test_stcg_with_surcharge(self):
-        # Total income > ₹50L triggers 10% surcharge
+        # Total income > Rs 50L triggers 10% surcharge
         engine = IndianTaxEngine(total_income_excluding_cg=Decimal("5100000"))
         result = engine.compute_stcg(Decimal("200000"), Decimal("100000"))
         assert result.surcharge > Decimal("0")
@@ -57,7 +57,7 @@ class TestLTCG:
     def test_ltcg_partial_exemption(self):
         lot = TaxLot("RELIANCE", date(2022, 1, 1), 100, Decimal("1000"))
         engine = IndianTaxEngine()
-        # Already used ₹80k of exemption this FY
+        # Already used Rs 80k of exemption this FY
         result = engine.compute_ltcg(Decimal("150000"), lot, fy_ltcg_gains_so_far=Decimal("80000"))
         assert result.gross_gain == Decimal("50000")
         assert result.taxable_gain == Decimal("30000")  # 80k+50k=130k, excess over 100k = 30k
@@ -91,7 +91,9 @@ class TestGrandfathering:
 class TestGainClassification:
     def test_stcg_under_365_days(self):
         engine = IndianTaxEngine()
-        assert engine.classify_gain(date(2024, 1, 1), date(2024, 12, 31)) == GainType.STCG
+        # 2024 is a leap year: Jan 1 -> Dec 31 = 365 days (LTCG).
+        # Use Dec 30 = 364 days to genuinely test the STCG boundary.
+        assert engine.classify_gain(date(2024, 1, 1), date(2024, 12, 30)) == GainType.STCG
 
     def test_ltcg_at_365_days(self):
         engine = IndianTaxEngine()
