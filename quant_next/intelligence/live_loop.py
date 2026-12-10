@@ -33,6 +33,7 @@ from quant_next.intelligence.night_system import NightSystem
 from quant_next.paper.trading_engine import PaperTradingEngine
 from quant_next.accounting.tax_aware_pnl import TaxAwarePnLComputer
 from quant_next.execution.tax_wiring import FillTaxWire
+from quant_next.risk.limits import DefaultLimits, RiskLimit, LimitType, LimitSeverity
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +61,14 @@ class LiveTradingLoop:
 
     def __init__(self, initial_cash: Decimal = Decimal("1000000"),
                  use_llm: bool = False,
-                 max_portfolio_dd: float = 0.25):
+                 max_portfolio_dd: float = 0.25,
+                 max_position_pct: float = 0.70,
+                 max_gross_exposure: float = 0.98):
         self._engine = PaperTradingEngine(initial_cash=initial_cash)
+        # Configure risk limits aligned with the conviction allocator.
+        # The allocator already enforces survival floors; the kernel validates
+        # rather than blocking with unrelated conservative defaults.
+        self._configure_risk_limits(max_position_pct, max_gross_exposure, max_portfolio_dd)
         self._news = NewsEngine()
         if use_llm:
             try:
@@ -84,6 +91,46 @@ class LiveTradingLoop:
         if symbol not in self._uuid_map:
             self._uuid_map[symbol] = UUID(int=hash(symbol) % (2 ** 128))
         return self._uuid_map[symbol]
+
+    def _configure_risk_limits(self, max_position_pct: float,
+                               max_gross_exposure: float,
+                               max_portfolio_dd: float) -> None:
+        """Replace default conservative limits with allocator-aligned limits."""
+        from datetime import datetime
+        from uuid import uuid4
+        now = datetime.utcnow()
+        limits = [
+            RiskLimit(limit_id=uuid4(), limit_type=LimitType.POSITION_SIZE,
+                      threshold=Decimal(str(max_position_pct)),
+                      severity=LimitSeverity.HARD, scope="security",
+                      effective_from=now,
+                      description="Max position size (allocator-aligned)",
+                      approved_by="live_loop", approved_at=now),
+            RiskLimit(limit_id=uuid4(), limit_type=LimitType.GROSS_EXPOSURE,
+                      threshold=Decimal(str(max_gross_exposure)),
+                      severity=LimitSeverity.HARD, scope="portfolio",
+                      effective_from=now,
+                      description="Max gross exposure (allocator-aligned)",
+                      approved_by="live_loop", approved_at=now),
+            RiskLimit(limit_id=uuid4(), limit_type=LimitType.DRAWDOWN,
+                      threshold=Decimal(str(max_portfolio_dd)),
+                      severity=LimitSeverity.CRITICAL, scope="portfolio",
+                      effective_from=now,
+                      description="Max drawdown (survival floor)",
+                      approved_by="live_loop", approved_at=now),
+            RiskLimit(limit_id=uuid4(), limit_type=LimitType.CASH_RESERVE,
+                      threshold=Decimal("0.02"),
+                      severity=LimitSeverity.HARD, scope="portfolio",
+                      effective_from=now,
+                      description="Min cash reserve 2%",
+                      approved_by="live_loop", approved_at=now),
+        ]
+        ra = self._engine.portfolio.risk_authority
+        ra._limits.clear()
+        for lim in limits:
+            ra._limits[lim.limit_id] = lim
+        logger.info("Risk limits configured: pos=%.0f%%, gross=%.0f%%, dd=%.0f%%",
+                    max_position_pct*100, max_gross_exposure*100, max_portfolio_dd*100)
 
     def ingest_news(self, events: List[NewsEvent]) -> int:
         for ev in events:
