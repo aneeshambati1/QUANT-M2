@@ -51,13 +51,23 @@ class LiveDayResult:
     regime: str
 
 
-class LiveTradingLoop:
-    """The complete aggressive multi-horizon trading loop.
+@dataclass(frozen=True)
+class MultiDayReport:
+    start_date: date
+    end_date: date
+    n_days_simulated: int
+    initial_nav: float
+    final_nav: float
+    total_return_pct: float
+    max_drawdown_pct: float
+    total_opportunities: int
+    total_orders_submitted: int
+    daily_results: list
+    disclaimer: str = "synthetic_or_historical_validation; no_profitability_guarantee"
 
-    Usage:
-        loop = LiveTradingLoop(initial_cash=Decimal("1000000"), use_llm=True)
-        result = loop.run_day(as_of, market_data, news_events, regime="bull")
-    """
+
+class LiveTradingLoop:
+    """The complete aggressive multi-horizon trading loop."""
 
     def __init__(self, initial_cash: Decimal = Decimal("1000000"),
                  use_llm: bool = False,
@@ -65,9 +75,6 @@ class LiveTradingLoop:
                  max_position_pct: float = 0.70,
                  max_gross_exposure: float = 0.98):
         self._engine = PaperTradingEngine(initial_cash=initial_cash)
-        # Configure risk limits aligned with the conviction allocator.
-        # The allocator already enforces survival floors; the kernel validates
-        # rather than blocking with unrelated conservative defaults.
         self._configure_risk_limits(max_position_pct, max_gross_exposure, max_portfolio_dd)
         self._news = NewsEngine()
         if use_llm:
@@ -147,22 +154,16 @@ class LiveTradingLoop:
 
         as_of_dt = datetime.combine(as_of, datetime.max.time())
 
-        # 1. Refresh news impact into market data (PIT-safe)
         for sym, sd in market_data.items():
             sd.news_impact = self._news.aggregate_sentiment(sym, as_of_dt)
 
-        # 2. Hunt opportunities across the whole market
         opportunities = self._hunter.scan(market_data, as_of, regime)
-
-        # 3. Upgrade heuristic probabilities with calibrated model where trained
         opportunities = self._upgrade_probabilities(opportunities, market_data, as_of)
 
-        # 4. Allocate across capital buckets (mid anchor, short risk <= mid gain)
         nav = float(self._engine.portfolio.current_nav)
         allocation = self._buckets.allocate(opportunities, nav, as_of, regime)
         self._last_plan = allocation
 
-        # 5. Feed engine market data (prices + volumes keyed by UUID)
         prices_by_uuid = {}
         volumes_by_uuid = {}
         for sym, sd in market_data.items():
@@ -175,7 +176,6 @@ class LiveTradingLoop:
         self._engine.update_market_data(as_of, prices_by_uuid, volumes_by_uuid)
         self._engine.set_strategy(lambda e: None)
 
-        # 6. Submit BUY intents through the engine (Risk Kernel gates each)
         orders_submitted = 0
         current_prices = {sym: sd.prices[-1][1] for sym, sd in market_data.items() if sd.prices}
         for intent in allocation.intents:
@@ -196,7 +196,6 @@ class LiveTradingLoop:
                 self._tax_wire.on_buy_fill(intent.symbol, as_of, qty,
                                            Decimal(str(round(float(price), 2))))
 
-        # 7. Run the 4 intraday checkpoints (verify positions, event triggers)
         positions = self._build_position_view(current_prices)
         predictions = {}
         activations = 0
@@ -213,7 +212,6 @@ class LiveTradingLoop:
                                            {s: float(p) for s, p in current_prices.items()})
             activations += 1
 
-        # 8. Process fills, mark-to-market, snapshot NAV
         self._engine.process_day()
         final_nav = float(self._engine.portfolio.current_nav)
 
@@ -224,6 +222,72 @@ class LiveTradingLoop:
             total_intended_weight=allocation.total_weight,
             short_risk_covered_by_mid=allocation.short_risk_covered_by_mid,
             nav=round(final_nav, 2), regime=regime)
+
+    def run_range(self, adapter, start_date: date, end_date: date,
+                  fetch_news: bool = True) -> MultiDayReport:
+        """Run the full pipeline across multiple trading days.
+
+        Iterates over every date in [start_date, end_date] where the adapter
+        has data. Tracks cumulative NAV, drawdown, and opportunity counts.
+        The PredictiveEngine trains incrementally across days.
+        """
+        all_dates = set()
+        for sym, date_map in adapter._pipeline._obs_by_symbol.items():
+            for d in date_map.keys():
+                if start_date <= d <= end_date:
+                    all_dates.add(d)
+        trading_dates = sorted(all_dates)
+
+        if not trading_dates:
+            raise ValueError(f"No trading dates found in [{start_date}, {end_date}]")
+
+        initial_nav = float(self._engine.portfolio.current_nav)
+        daily_results = []
+        peak_nav = initial_nav
+        max_dd = 0.0
+        total_opps = 0
+        total_orders = 0
+
+        logger.info("Starting multi-day run: %s to %s (%d trading days)",
+                    start_date, end_date, len(trading_dates))
+
+        for i, td in enumerate(trading_dates):
+            try:
+                snap = adapter.build_snapshot(td, fetch_news=(fetch_news and i == len(trading_dates)-1))
+                if snap.universe_size == 0:
+                    continue
+                result = self.run_day(td, snap.market_data, snap.news_events, regime=snap.regime)
+                daily_results.append(result)
+                total_opps += result.n_opportunities
+                total_orders += result.n_orders_submitted
+                peak_nav = max(peak_nav, result.nav)
+                dd = (peak_nav - result.nav) / peak_nav * 100 if peak_nav > 0 else 0
+                max_dd = max(max_dd, dd)
+                if (i + 1) % 10 == 0 or i == len(trading_dates) - 1:
+                    logger.info("Day %d/%d (%s): NAV=%.2f, opps=%d, orders=%d",
+                                i+1, len(trading_dates), td, result.nav,
+                                result.n_opportunities, result.n_orders_submitted)
+            except Exception as e:
+                logger.warning("Day %s failed: %s", td, e)
+                continue
+
+        final_nav = daily_results[-1].nav if daily_results else initial_nav
+        total_ret = (final_nav / initial_nav - 1.0) * 100 if initial_nav > 0 else 0.0
+
+        report = MultiDayReport(
+            start_date=start_date, end_date=end_date,
+            n_days_simulated=len(daily_results),
+            initial_nav=round(initial_nav, 2),
+            final_nav=round(final_nav, 2),
+            total_return_pct=round(total_ret, 4),
+            max_drawdown_pct=round(max_dd, 4),
+            total_opportunities=total_opps,
+            total_orders_submitted=total_orders,
+            daily_results=daily_results,
+        )
+        logger.info("Multi-day complete: %d days, NAV %.2f -> %.2f (%.2f%%), %d orders",
+                    len(daily_results), initial_nav, final_nav, total_ret, total_orders)
+        return report
 
     def _upgrade_probabilities(self, opportunities, market_data, as_of):
         """Replace heuristic prob_up with calibrated model output when available."""
@@ -253,7 +317,6 @@ class LiveTradingLoop:
         return upgraded
 
     def _build_position_view(self, current_prices):
-        """Position view for the scheduler: entry_price + quantity per symbol."""
         view = {}
         for sym, entry in self._entry_prices.items():
             view[sym] = {"entry_price": entry, "quantity": 1.0}
@@ -266,7 +329,7 @@ class LiveTradingLoop:
         entry = self._entry_prices.get(symbol)
         if entry is None:
             return
-        qty = 1  # placeholder unit; real qty tracked via portfolio in production
+        qty = 1
         self._engine.submit_order(
             security_id=self._uuid_for(symbol), side="sell",
             quantity=Decimal(str(qty)), price=Decimal(str(round(float(price), 2))),
