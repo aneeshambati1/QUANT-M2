@@ -148,7 +148,12 @@ class NSEBhavcopyProvider(MarketDataProvider):
         for row in reader:
             seg = (row.get("SERIES", "") or row.get("SEGMENT", "")
                    or row.get("SctySrs", "") or row.get("Sgmt", "")).strip().upper()
-            if seg not in ("EQ", "BE", "CM"):
+            # UDiFF CM files are already equity-scoped; if no series column
+            # exists, accept the row. Also accept FinInstrmTp=STK as equity.
+            instr_type = (row.get("FinInstrmTp", "") or "").strip().upper()
+            if seg and seg not in ("EQ", "BE", "CM"):
+                continue
+            if not seg and instr_type and instr_type not in ("STK", "EQ"):
                 continue
             try:
                 obs.append(RawObservation(
