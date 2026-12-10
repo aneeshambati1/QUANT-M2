@@ -1,0 +1,115 @@
+"""Offline-safe tests for NSEArchiveDownloader.
+
+No network calls. Tests URL construction, zip extraction, skip-existing,
+and report structure. Live download is tested separately by the operator.
+"""
+import pytest
+import io
+import zipfile
+from datetime import date
+from pathlib import Path
+
+from quant_next.truth.providers.nse_downloader import (
+    NSEArchiveDownloader, DownloadResult, DownloadReport,
+)
+
+
+def _make_zip(csv_content: str, inner_name: str = "cm01JAN2024bhav.csv") -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(inner_name, csv_content)
+    return buf.getvalue()
+
+
+SAMPLE_CSV = ("SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,"
+              "TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN\n"
+              "RELIANCE,EQ,2500,2550,2480,2540,2538,2495,1000000,2500000000,"
+              "01-JAN-2024,5000,INE002A01018\n")
+
+
+class TestURLConstruction:
+    def test_legacy_url_format(self, tmp_path):
+        dl = NSEArchiveDownloader(tmp_path)
+        urls = dl._candidate_urls(date(2024, 1, 15))
+        legacy_url, legacy_fname = urls[0]
+        assert "archives.nseindia.com" in legacy_url
+        assert "2024/JAN" in legacy_url
+        assert legacy_fname == "cm15JAN2024bhav.csv.zip"
+
+    def test_udiff_url_for_newer_dates(self, tmp_path):
+        dl = NSEArchiveDownloader(tmp_path)
+        urls = dl._candidate_urls(date(2024, 8, 1))
+        udiff_url, udiff_fname = urls[0]
+        assert "BhavCopy_NSE_CM" in udiff_fname
+        assert "20240801" in udiff_fname
+
+    def test_both_formats_available(self, tmp_path):
+        dl = NSEArchiveDownloader(tmp_path)
+        urls = dl._candidate_urls(date(2024, 6, 15))
+        assert len(urls) == 2
+
+
+class TestZipExtraction:
+    def test_extract_csv_from_zip(self, tmp_path):
+        dl = NSEArchiveDownloader(tmp_path)
+        zip_data = _make_zip(SAMPLE_CSV)
+        path = dl._extract_csv(zip_data, date(2024, 1, 1), "cm01JAN2024bhav.csv.zip")
+        assert path is not None
+        assert path.exists()
+        assert path.name == "PR010124.csv"
+        content = path.read_text()
+        assert "RELIANCE" in content
+
+    def test_extract_plain_csv_fallback(self, tmp_path):
+        dl = NSEArchiveDownloader(tmp_path)
+        path = dl._extract_csv(SAMPLE_CSV.encode(), date(2024, 1, 1), "x.zip")
+        assert path is not None
+        assert "RELIANCE" in path.read_text()
+
+    def test_extract_empty_zip_returns_none(self, tmp_path):
+        dl = NSEArchiveDownloader(tmp_path)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("readme.txt", "no csv here")
+        assert dl._extract_csv(buf.getvalue(), date(2024, 1, 1), "x.zip") is None
+
+
+class TestSkipExisting:
+    def test_skip_when_file_exists(self, tmp_path):
+        dl = NSEArchiveDownloader(tmp_path)
+        (tmp_path / "PR010124.csv").write_text(SAMPLE_CSV)
+        result = dl.download_day(date(2024, 1, 1))
+        assert result.status == "skipped_exists"
+        assert result.bytes_downloaded == 0
+
+    def test_find_existing_pr_naming(self, tmp_path):
+        dl = NSEArchiveDownloader(tmp_path)
+        (tmp_path / "PR150124.csv").write_text(SAMPLE_CSV)
+        assert dl._find_existing(date(2024, 1, 15)) is not None
+
+    def test_find_existing_none(self, tmp_path):
+        dl = NSEArchiveDownloader(tmp_path)
+        assert dl._find_existing(date(2024, 1, 15)) is None
+
+
+class TestReportStructure:
+    def test_report_summary(self):
+        report = DownloadReport(requested=5, downloaded=3, failed=1, skipped_existing=1)
+        report.failed_dates.append(date(2024, 1, 3))
+        s = report.summary()
+        assert s["requested"] == 5
+        assert s["downloaded"] == 3
+        assert s["failed"] == 1
+        assert "2024-01-03" in s["failed_dates"]
+
+    def test_result_frozen(self):
+        r = DownloadResult(date(2024, 1, 1), "downloaded", "/tmp/x.csv", 1000)
+        with pytest.raises(AttributeError):
+            r.status = "failed"
+
+
+class TestDirectoryCreation:
+    def test_creates_dest_dir(self, tmp_path):
+        dest = tmp_path / "new_subdir" / "bhavcopies"
+        dl = NSEArchiveDownloader(dest)
+        assert dest.exists()
