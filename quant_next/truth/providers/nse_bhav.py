@@ -147,7 +147,7 @@ class NSEBhavcopyProvider(MarketDataProvider):
         reader = csv.DictReader(io.StringIO(text))
         for row in reader:
             seg = (row.get("SERIES", "") or row.get("SEGMENT", "")
-                   or row.get("SctySrs", "")).strip()
+                   or row.get("SctySrs", "") or row.get("Sgmt", "")).strip().upper()
             if seg not in ("EQ", "BE", "CM"):
                 continue
             try:
