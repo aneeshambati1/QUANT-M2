@@ -83,6 +83,8 @@ class NSEBhavcopyProvider(MarketDataProvider):
     def load_from_bytes(self, text: str, trade_date: date,
                         fmt: Optional[str] = None,
                         source_label: str = "<bytes>") -> List[RawObservation]:
+        if fmt is None:
+            fmt = self._detect_format(text)
         fmt = fmt or self._default_format
         now = datetime.utcnow()
         prov = DataProvenance(
@@ -131,29 +133,39 @@ class NSEBhavcopyProvider(MarketDataProvider):
         return obs
 
     @staticmethod
+    def _detect_format(text: str) -> str:
+        """Auto-detect legacy vs UDiFF from the CSV header line."""
+        first_line = text.split("\n", 1)[0].upper()
+        if "TCKRSYMB" in first_line or "OPNPRIC" in first_line or "FININSTRMNM" in first_line:
+            return NSEBhavcopyFormat.UDIFF
+        return NSEBhavcopyFormat.LEGACY_CSV
+
+    @staticmethod
     def _parse_udiff(text: str, trade_date: date,
                      prov: DataProvenance) -> List[RawObservation]:
         obs: List[RawObservation] = []
         reader = csv.DictReader(io.StringIO(text))
         for row in reader:
-            seg = row.get("SEGMENT", row.get("SERIES", "")).strip()
+            seg = (row.get("SERIES", "") or row.get("SEGMENT", "")
+                   or row.get("SctySrs", "")).strip()
             if seg not in ("EQ", "BE", "CM"):
                 continue
             try:
                 obs.append(RawObservation(
                     exchange=ExchangeCode.NSE,
-                    symbol=row.get("SYMBOL", row.get("SECURITY", "")).strip(),
-                    isin=row.get("ISIN", "").strip() or None,
+                    symbol=(row.get("TckrSymb", "") or row.get("SYMBOL", "")
+                            or row.get("SECURITY", "")).strip(),
+                    isin=(row.get("ISIN", "") or row.get("FinInstrmId", "")).strip() or None,
                     trade_date=trade_date,
-                    open=Decimal(row.get("OPEN_PRICE", row.get("OPEN", "0")).strip()),
-                    high=Decimal(row.get("HIGH_PRICE", row.get("HIGH", "0")).strip()),
-                    low=Decimal(row.get("LOW_PRICE", row.get("LOW", "0")).strip()),
-                    close=Decimal(row.get("CLOSE_PRICE", row.get("CLOSE", "0")).strip()),
-                    last=_opt_decimal(row.get("LAST_PRICE", row.get("LAST"))),
-                    prev_close=_opt_decimal(row.get("PREV_CLOSE", row.get("PREVCLOSE"))),
-                    volume=int(row.get("TOTAL_TRADED_QTY", row.get("TOTTRDQTY", "0")).strip()),
-                    turnover=Decimal(row.get("TOTAL_TRADED_VAL", row.get("TOTTRDVAL", "0")).strip()),
-                    trades=_opt_int(row.get("TOTAL_TRADES", row.get("NO_OF_TRADES"))),
+                    open=Decimal((row.get("OpnPric") or row.get("OPEN_PRICE") or row.get("OPEN") or "0").strip()),
+                    high=Decimal((row.get("HghPric") or row.get("HIGH_PRICE") or row.get("HIGH") or "0").strip()),
+                    low=Decimal((row.get("LwPric") or row.get("LOW_PRICE") or row.get("LOW") or "0").strip()),
+                    close=Decimal((row.get("ClsPric") or row.get("CLOSE_PRICE") or row.get("CLOSE") or "0").strip()),
+                    last=_opt_decimal(row.get("LastPric") or row.get("LAST_PRICE") or row.get("LAST")),
+                    prev_close=_opt_decimal(row.get("PrvsClsgPric") or row.get("PREV_CLOSE") or row.get("PREVCLOSE")),
+                    volume=int((row.get("TtlTradgVol") or row.get("TOTAL_TRADED_QTY") or row.get("TOTTRDQTY") or "0").strip()),
+                    turnover=Decimal((row.get("TtlTrfVal") or row.get("TOTAL_TRADED_VAL") or row.get("TOTTRDVAL") or "0").strip()),
+                    trades=_opt_int(row.get("TtlNbOfTxsExctd") or row.get("TOTAL_TRADES") or row.get("NO_OF_TRADES")),
                     series=seg,
                     provenance=prov,
                 ))
