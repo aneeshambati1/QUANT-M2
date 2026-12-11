@@ -66,7 +66,7 @@ class OpportunityHunter:
     LARGE_PRICE_MIN = 1000.0
     PENNY_TURNOVER_MIN = 50_000_000.0   # Rs 5 crore: high-volume gate
     MIN_TURNOVER = 10_000_000.0         # Rs 1 crore general liquidity floor
-    MIN_EV = 0.004                      # minimum expected value after rough cost
+    MIN_EV = 0.0025                      # minimum expected value after rough cost
     MIN_OBS = 50                        # minimum trading days of history
 
     def classify_size(self, price: float) -> str:
