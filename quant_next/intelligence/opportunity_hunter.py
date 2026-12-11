@@ -1,17 +1,10 @@
 """Whole-market opportunity hunter: asymmetry + boom detection.
 
-Scans the ENTIRE universe (including high-volume penny stocks) for
-asymmetric setups: expected_value = prob*upside - (1-prob)*downside.
-Accepts lower win rates when asymmetry is high (catch the rare boom).
-Works in every regime, including bear markets (relative strength,
-contrarian panic, defensive) — never fully disables.
-
-Penny stocks: included ONLY if turnover is high (liquidity gate), and
-flagged for smaller sizing downstream (circuit/manipulation risk).
-
-HONEST SCOPE: prob_up here is a transparent heuristic baseline. It is
-meant to be REPLACED by PredictiveEngine's calibrated probabilities.
-Boom detection is structural, not a profit guarantee.
+BOOM DETECTION v2: works WITHOUT news via pure price-action signals:
+- Volatility compression breakout (short vol << long vol + price surge)
+- Volume ignition (volume > 3x average + price gap up)
+- Momentum acceleration (5d return accelerating vs 20d trend)
+News still boosts boom_score when present.
 """
 
 from datetime import date
@@ -27,29 +20,29 @@ logger = logging.getLogger(__name__)
 class Opportunity:
     symbol: str
     as_of: date
-    horizon_bucket: str          # "short" / "mid" / "long"
+    horizon_bucket: str
     expected_return: float
     prob_up: float
-    upside: float                # target move (positive)
-    downside: float              # stop move (positive)
-    asymmetry: float             # upside / downside
-    boom_score: float            # 0..1 potential for a large move
-    liquidity_score: float       # 0..1
-    size_class: str              # "penny"/"small"/"mid"/"large"
+    upside: float
+    downside: float
+    asymmetry: float
+    boom_score: float
+    liquidity_score: float
+    size_class: str
     catalyst: str
-    expected_value: float        # prob*upside - (1-prob)*downside
+    expected_value: float
 
 
 @dataclass
 class StockData:
     prices: List[Tuple[date, float]]
     volumes: List[Tuple[date, int]]
-    turnover: float              # latest daily turnover (rupees)
-    news_impact: float = 0.0     # -1..1 from NewsEngine
+    turnover: float
+    news_impact: float = 0.0
     catalyst: str = ""
 
 
-def _std(vals: List[float]) -> float:
+def _std(vals):
     if len(vals) < 2:
         return 0.0
     m = sum(vals) / len(vals)
@@ -64,23 +57,19 @@ class OpportunityHunter:
     PENNY_PRICE_MAX = 50.0
     SMALL_PRICE_MAX = 200.0
     LARGE_PRICE_MIN = 1000.0
-    PENNY_TURNOVER_MIN = 50_000_000.0   # Rs 5 crore: high-volume gate
-    MIN_TURNOVER = 10_000_000.0         # Rs 1 crore general liquidity floor
-    MIN_EV = 0.0025                      # minimum expected value after rough cost
-    MIN_OBS = 50                        # minimum trading days of history
+    PENNY_TURNOVER_MIN = 50_000_000.0
+    MIN_TURNOVER = 10_000_000.0
+    MIN_EV = 0.0025
+    MIN_OBS = 50
 
-    def classify_size(self, price: float) -> str:
-        if price <= self.PENNY_PRICE_MAX:
-            return "penny"
-        if price <= self.SMALL_PRICE_MAX:
-            return "small"
-        if price >= self.LARGE_PRICE_MIN:
-            return "large"
+    def classify_size(self, price):
+        if price <= self.PENNY_PRICE_MAX: return "penny"
+        if price <= self.SMALL_PRICE_MAX: return "small"
+        if price >= self.LARGE_PRICE_MIN: return "large"
         return "mid"
 
-    def scan(self, market: Dict[str, StockData], as_of: date,
-             regime: str = "neutral") -> List[Opportunity]:
-        out: List[Opportunity] = []
+    def scan(self, market, as_of, regime="neutral"):
+        out = []
         for sym, data in market.items():
             opp = self._evaluate(sym, data, as_of, regime)
             if opp is not None:
@@ -88,7 +77,7 @@ class OpportunityHunter:
         out.sort(key=lambda o: o.expected_value, reverse=True)
         return out
 
-    def _evaluate(self, sym, data, as_of, regime) -> Optional[Opportunity]:
+    def _evaluate(self, sym, data, as_of, regime):
         avail = [(d, float(p)) for d, p in data.prices if d <= as_of]
         if len(avail) < self.MIN_OBS:
             return None
@@ -121,17 +110,24 @@ class OpportunityHunter:
         long_vol = _std(rets[-60:]) if len(rets) >= 60 else daily_vol
         compression = short_vol / long_vol if long_vol > 1e-9 else 1.0
 
+        # BOOM SCORE v2: price-action based (works without news)
+        compression_boom = 0.0
+        if compression < 0.7 and mom20 > 0:
+            compression_boom = _clamp((0.7 - compression) / 0.4, 0, 1) * _clamp(mom20 / 0.05, 0, 1)
+        vol_ignition = _clamp((vol_surge - 2.0) / 3.0, 0, 1)
+        mom5 = closes[-1] / closes[-6] - 1.0 if len(closes) >= 6 and closes[-6] > 0 else 0.0
+        mom_accel = _clamp((mom5 - mom20 * 0.25) / 0.05, 0, 1) if mom20 != 0 else 0.0
+        news_boost = abs(data.news_impact) * 0.4
         boom_score = _clamp(
-            0.40 * abs(data.news_impact)
-            + 0.30 * min(vol_surge / 3.0, 1.0)
-            + 0.30 * (1.0 - _clamp(compression, 0.0, 1.0)),
+            0.30 * compression_boom + 0.25 * vol_ignition
+            + 0.25 * mom_accel + 0.20 * news_boost,
             0.0, 1.0)
 
-        # Horizon bucket by setup type
-        if boom_score >= 0.55 and abs(data.news_impact) >= 0.2:
+        # Horizon bucket: short/aggressive via price-action OR news
+        if boom_score >= 0.45:
             bucket, horizon = "short", 10
         elif drawdown >= 0.25 and vol_surge >= 2.0:
-            bucket, horizon = "long", 120     # contrarian deep-value recovery
+            bucket, horizon = "long", 120
         else:
             bucket, horizon = "mid", 60
 
@@ -140,22 +136,30 @@ class OpportunityHunter:
         downside = max(0.05, daily_vol * math.sqrt(horizon))
         asymmetry = upside / downside
 
-        # Baseline probability (replaced by PredictiveEngine later)
         prob = 0.5 + 0.18 * _clamp(mom20 / 0.10, -1, 1) + 0.15 * data.news_impact
-        if regime == "bear":
-            prob -= 0.04
-        elif regime == "bull":
-            prob += 0.03
-        if bucket == "long" and drawdown >= 0.25:
-            prob = max(prob, 0.52)     # contrarian recovery tilt
+        if regime == "bear": prob -= 0.04
+        elif regime == "bull": prob += 0.03
+        if bucket == "long" and drawdown >= 0.25: prob = max(prob, 0.52)
+        if bucket == "short" and boom_score >= 0.55: prob = max(prob, 0.55)
         prob = _clamp(prob, 0.35, 0.78)
 
         expected_return = prob * upside - (1 - prob) * downside
-        ev = expected_return - 0.003     # rough cost
+        ev = expected_return - 0.003
         if ev < self.MIN_EV:
             return None
 
         liquidity_score = _clamp(data.turnover / 500_000_000.0, 0.0, 1.0)
+
+        if abs(data.news_impact) > 0.2:
+            catalyst = "news_driven"
+        elif compression_boom > 0.3:
+            catalyst = "vol_compression_breakout"
+        elif vol_ignition > 0.3:
+            catalyst = "volume_ignition"
+        elif mom_accel > 0.3:
+            catalyst = "momentum_acceleration"
+        else:
+            catalyst = data.catalyst or "price_setup"
 
         return Opportunity(
             symbol=sym, as_of=as_of, horizon_bucket=bucket,
@@ -163,5 +167,4 @@ class OpportunityHunter:
             upside=round(upside, 6), downside=round(downside, 6),
             asymmetry=round(asymmetry, 4), boom_score=round(boom_score, 4),
             liquidity_score=round(liquidity_score, 4), size_class=size_class,
-            catalyst=data.catalyst or ("news" if abs(data.news_impact) > 0.2 else "price_setup"),
-            expected_value=round(ev, 6))
+            catalyst=catalyst, expected_value=round(ev, 6))
