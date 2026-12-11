@@ -1,170 +1,182 @@
-"""Whole-market opportunity hunter: asymmetry + boom detection.
+"""Multi-horizon capital buckets with cross-bucket risk budgeting.
 
-BOOM DETECTION v2: works WITHOUT news via pure price-action signals:
-- Volatility compression breakout (short vol << long vol + price surge)
-- Volume ignition (volume > 3x average + price gap up)
-- Momentum acceleration (5d return accelerating vs 20d trend)
-News still boosts boom_score when present.
+Capital structure:
+- MID  = anchor, the MOST money, steady compounding engine
+- LONG = backstop/savior, reserved, low aggression
+- SHORT = aggressive satellite, ALLOWED to lose — because mid recovers it
+
+v3 change:
+- Short bucket is quarantined to smaller weight/risk budget until
+  out-of-sample validation proves the boom detector has real edge.
+- Mid remains the dominant anchor.
+- Long gets more stable allocation because v2 showed longer horizon helped.
+
+The Risk Kernel still vetoes every order. This produces INTENTS, not fills.
 """
 
 from datetime import date
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 from dataclasses import dataclass
 import math
 import logging
+
+from quant_next.intelligence.opportunity_hunter import Opportunity
+from quant_next.intelligence.adaptive_sizer import adaptive_cap
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
-class Opportunity:
+class BucketConfig:
+    name: str
+    weight: float            # fraction of NAV
+    aggression: float        # sizing multiplier
+    horizon_days: int
+    risk_budget: float       # max worst-case loss this bucket may carry
+
+
+@dataclass(frozen=True)
+class PositionIntent:
     symbol: str
-    as_of: date
-    horizon_bucket: str
+    bucket: str
+    weight: float            # fraction of TOTAL NAV
     expected_return: float
-    prob_up: float
-    upside: float
     downside: float
-    asymmetry: float
-    boom_score: float
-    liquidity_score: float
     size_class: str
-    catalyst: str
-    expected_value: float
+    reason: str
 
 
-@dataclass
-class StockData:
-    prices: List[Tuple[date, float]]
-    volumes: List[Tuple[date, int]]
-    turnover: float
-    news_impact: float = 0.0
-    catalyst: str = ""
+@dataclass(frozen=True)
+class BucketAllocation:
+    as_of: date
+    intents: List[PositionIntent]
+    bucket_weights: Dict[str, float]
+    bucket_risk: Dict[str, float]
+    total_weight: float
+    short_risk_covered_by_mid: bool
+    short_to_mid_risk_ratio: float
+    disclaimer: str = "intents_only; risk kernel vetoes; no profit guarantee"
 
 
-def _std(vals):
-    if len(vals) < 2:
-        return 0.0
-    m = sum(vals) / len(vals)
-    return math.sqrt(sum((v - m) ** 2 for v in vals) / (len(vals) - 1))
+# v3: short bucket quarantined. Mid remains anchor. Long is stabilized.
+DEFAULT_BUCKETS = {
+    "mid": BucketConfig(
+        name="mid",
+        weight=0.55,
+        aggression=1.0,
+        horizon_days=60,
+        risk_budget=0.22,
+    ),
+    "long": BucketConfig(
+        name="long",
+        weight=0.30,
+        aggression=0.7,
+        horizon_days=250,
+        risk_budget=0.12,
+    ),
+    "short": BucketConfig(
+        name="short",
+        weight=0.15,
+        aggression=1.2,
+        horizon_days=10,
+        risk_budget=0.05,
+    ),
+}
 
 
-def _clamp(x, lo, hi):
-    return max(lo, min(hi, x))
+class CapitalBucketAllocator:
+    def __init__(self, buckets: Optional[Dict[str, BucketConfig]] = None):
+        self.buckets = buckets or DEFAULT_BUCKETS
 
+    def allocate(self, opportunities: List[Opportunity], nav: float,
+                 as_of: date, regime: str = "neutral") -> BucketAllocation:
+        weights = self._adaptive_weights(regime)
+        intents: List[PositionIntent] = []
+        bucket_risk: Dict[str, float] = {}
 
-class OpportunityHunter:
-    PENNY_PRICE_MAX = 50.0
-    SMALL_PRICE_MAX = 200.0
-    LARGE_PRICE_MIN = 1000.0
-    PENNY_TURNOVER_MIN = 50_000_000.0
-    MIN_TURNOVER = 10_000_000.0
-    MIN_EV = 0.0025
-    MIN_OBS = 50
+        # Process MID first (anchor), then LONG (backstop), then SHORT.
+        # Short's risk budget is capped at mid's expected gain.
+        mid_gain = 0.0
 
-    def classify_size(self, price):
-        if price <= self.PENNY_PRICE_MAX: return "penny"
-        if price <= self.SMALL_PRICE_MAX: return "small"
-        if price >= self.LARGE_PRICE_MIN: return "large"
-        return "mid"
+        for name in ("mid", "long", "short"):
+            cfg = self.buckets[name]
+            opps = sorted(
+                [o for o in opportunities if o.horizon_bucket == name],
+                key=lambda o: o.expected_value,
+                reverse=True,
+            )
 
-    def scan(self, market, as_of, regime="neutral"):
-        out = []
-        for sym, data in market.items():
-            opp = self._evaluate(sym, data, as_of, regime)
-            if opp is not None:
-                out.append(opp)
-        out.sort(key=lambda o: o.expected_value, reverse=True)
-        return out
+            used_weight = 0.0
+            used_risk = 0.0
+            risk_cap = cfg.risk_budget
 
-    def _evaluate(self, sym, data, as_of, regime):
-        avail = [(d, float(p)) for d, p in data.prices if d <= as_of]
-        if len(avail) < self.MIN_OBS:
-            return None
-        closes = [p for _, p in avail]
-        price = closes[-1]
-        if price <= 0:
-            return None
+            if name == "short":
+                risk_cap = min(cfg.risk_budget, max(mid_gain, 0.0))
 
-        size_class = self.classify_size(price)
-        if size_class == "penny" and data.turnover < self.PENNY_TURNOVER_MIN:
-            return None
-        if data.turnover < self.MIN_TURNOVER:
-            return None
+            for opp in opps:
+                cap = adaptive_cap(opp, regime, cfg.aggression, dd_budget=risk_cap)
+                w = min(cap, weights[name] - used_weight)
 
-        rets = [(closes[i] - closes[i-1]) / closes[i-1]
-                for i in range(1, len(closes)) if closes[i-1] > 0]
-        daily_vol = _std(rets[-20:]) if len(rets) >= 20 else 0.02
-        daily_vol = max(daily_vol, 0.008)
-        mom20 = closes[-1] / closes[-21] - 1.0 if closes[-21] > 0 else 0.0
-        peak60 = max(closes[-60:])
-        drawdown = (peak60 - price) / peak60 if peak60 > 0 else 0.0
+                risk_room = risk_cap - used_risk
+                w = min(w, risk_room / max(opp.downside, 0.05))
 
-        vols = [v for d, v in data.volumes if d <= as_of]
-        vol_surge = 1.0
-        if len(vols) >= 30:
-            avg = sum(vols[-30:-1]) / 29.0
-            vol_surge = vols[-1] / avg if avg > 0 else 1.0
+                # Truncate to avoid floating-point budget overflow.
+                w = math.floor(max(0.0, w) * 10000) / 10000.0
 
-        short_vol = _std(rets[-10:]) if len(rets) >= 10 else daily_vol
-        long_vol = _std(rets[-60:]) if len(rets) >= 60 else daily_vol
-        compression = short_vol / long_vol if long_vol > 1e-9 else 1.0
+                if w <= 0.005:
+                    continue
 
-        # BOOM SCORE v2: price-action based (works without news)
-        compression_boom = 0.0
-        if compression < 0.7 and mom20 > 0:
-            compression_boom = _clamp((0.7 - compression) / 0.4, 0, 1) * _clamp(mom20 / 0.05, 0, 1)
-        vol_ignition = _clamp((vol_surge - 2.0) / 3.0, 0, 1)
-        mom5 = closes[-1] / closes[-6] - 1.0 if len(closes) >= 6 and closes[-6] > 0 else 0.0
-        mom_accel = _clamp((mom5 - mom20 * 0.25) / 0.05, 0, 1) if mom20 != 0 else 0.0
-        news_boost = abs(data.news_impact) * 0.4
-        boom_score = _clamp(
-            0.30 * compression_boom + 0.25 * vol_ignition
-            + 0.25 * mom_accel + 0.20 * news_boost,
-            0.0, 1.0)
+                intents.append(PositionIntent(
+                    symbol=opp.symbol,
+                    bucket=name,
+                    weight=w,
+                    expected_return=opp.expected_return,
+                    downside=opp.downside,
+                    size_class=opp.size_class,
+                    reason=(
+                        f"{name} bucket, quality setup, "
+                        f"asym={opp.asymmetry:.1f}, boom={opp.boom_score:.2f}"
+                    ),
+                ))
 
-        # Horizon bucket: short/aggressive via price-action OR news
-        if boom_score >= 0.45:
-            bucket, horizon = "short", 10
-        elif drawdown >= 0.25 and vol_surge >= 2.0:
-            bucket, horizon = "long", 120
-        else:
-            bucket, horizon = "mid", 60
+                used_weight += w
+                used_risk += w * opp.downside
 
-        upside = max(0.05, daily_vol * math.sqrt(horizon) * 2.0
-                     + abs(data.news_impact) * 0.10 + boom_score * 0.05)
-        downside = max(0.05, daily_vol * math.sqrt(horizon))
-        asymmetry = upside / downside
+                if name == "mid":
+                    mid_gain += w * opp.expected_return
 
-        prob = 0.5 + 0.18 * _clamp(mom20 / 0.10, -1, 1) + 0.15 * data.news_impact
-        if regime == "bear": prob -= 0.04
-        elif regime == "bull": prob += 0.03
-        if bucket == "long" and drawdown >= 0.25: prob = max(prob, 0.52)
-        if bucket == "short" and boom_score >= 0.55: prob = max(prob, 0.55)
-        prob = _clamp(prob, 0.35, 0.78)
+            bucket_risk[name] = round(used_risk, 6)
 
-        expected_return = prob * upside - (1 - prob) * downside
-        ev = expected_return - 0.003
-        if ev < self.MIN_EV:
-            return None
+        total_weight = round(sum(i.weight for i in intents), 6)
+        short_risk = bucket_risk.get("short", 0.0)
+        ratio = short_risk / mid_gain if mid_gain > 1e-9 else (
+            0.0 if short_risk == 0 else 99.0
+        )
 
-        liquidity_score = _clamp(data.turnover / 500_000_000.0, 0.0, 1.0)
+        return BucketAllocation(
+            as_of=as_of,
+            intents=intents,
+            bucket_weights=weights,
+            bucket_risk=bucket_risk,
+            total_weight=total_weight,
+            short_risk_covered_by_mid=(short_risk <= mid_gain + 1e-9),
+            short_to_mid_risk_ratio=round(ratio, 4),
+        )
 
-        if abs(data.news_impact) > 0.2:
-            catalyst = "news_driven"
-        elif compression_boom > 0.3:
-            catalyst = "vol_compression_breakout"
-        elif vol_ignition > 0.3:
-            catalyst = "volume_ignition"
-        elif mom_accel > 0.3:
-            catalyst = "momentum_acceleration"
-        else:
-            catalyst = data.catalyst or "price_setup"
+    def _adaptive_weights(self, regime: str) -> Dict[str, float]:
+        """Shift bucket weights by regime; MID always stays the largest."""
+        w = {name: cfg.weight for name, cfg in self.buckets.items()}
 
-        return Opportunity(
-            symbol=sym, as_of=as_of, horizon_bucket=bucket,
-            expected_return=round(expected_return, 6), prob_up=round(prob, 4),
-            upside=round(upside, 6), downside=round(downside, 6),
-            asymmetry=round(asymmetry, 4), boom_score=round(boom_score, 4),
-            liquidity_score=round(liquidity_score, 4), size_class=size_class,
-            catalyst=catalyst, expected_value=round(ev, 6))
+        if regime == "bull":
+            w["short"] += 0.03
+            w["long"] -= 0.03
+        elif regime == "bear":
+            w["short"] -= 0.05
+            w["long"] += 0.05
+        elif regime == "volatile":
+            w["short"] -= 0.03
+            w["mid"] += 0.03
+
+        # Normalize to sum 1.
+        total = sum(w.values())
+        return {k: round(v / total, 4) for k, v in w.items()}
