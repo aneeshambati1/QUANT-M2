@@ -214,8 +214,6 @@ class BacktestRunner:
         holding_days = (exit_date - entry_date).days
 
         if holding_days >= self.LTCG_BOUNDARY_DAYS:
-            # Simplified per-trade LTCG exemption allocation.
-            # A production tax engine would track full-FY utilization.
             exempt = LTCG_EXEMPTION / 250.0
             taxable = max(0.0, gross_gain - exempt)
             return taxable * LTCG_RATE
@@ -308,15 +306,25 @@ class BacktestRunner:
         start_date: date,
         end_date: date,
         progress_every: int = 20,
+        ingest_start: Optional[date] = None,
     ) -> BacktestReport:
+        """Run backtest.
+
+        Args:
+            start_date: First trading day to simulate.
+            end_date: Last trading day to simulate.
+            progress_every: Log progress every N days.
+            ingest_start: If provided, ingest archives from this earlier date
+                for seasoning/history, but only trade from start_date onward.
+                Use this for out-of-sample tests that need prior history.
+        """
+        actual_ingest_start = ingest_start or start_date
         logger.info(
-            "Backtest starting: %s to %s, cash=%.2f",
-            start_date,
-            end_date,
-            self.initial_cash,
+            "Backtest: trade %s to %s (ingest from %s), cash=%.2f",
+            start_date, end_date, actual_ingest_start, self.initial_cash,
         )
 
-        stats = self.adapter.ingest_archives(start_date, end_date)
+        stats = self.adapter.ingest_archives(actual_ingest_start, end_date)
         logger.info("Archives ingested: %s", stats)
 
         all_dates = set()
@@ -351,7 +359,6 @@ class BacktestRunner:
 
             as_of_dt = datetime.combine(td, datetime.max.time())
 
-            # Refresh news impact PIT-safe.
             for sym, sd in snap.market_data.items():
                 sd.news_impact = self.news.aggregate_sentiment(sym, as_of_dt)
 
@@ -416,7 +423,6 @@ class BacktestRunner:
                 if target_notional <= 0:
                     continue
 
-                # Keep a small cash buffer for costs.
                 if target_notional > cash * 0.95:
                     continue
 
@@ -528,7 +534,6 @@ class BacktestRunner:
             positions.pop(sym, None)
             final_sells += 1
 
-        # Replace or append final record so NAV reflects liquidation.
         if daily_records and daily_records[-1].trade_date == end_date:
             last = daily_records.pop()
             daily_records.append(
@@ -598,7 +603,6 @@ class BacktestRunner:
         else:
             cagr = 0.0
 
-        # Max drawdown
         peak = initial
         max_dd = 0.0
         dd_start: Optional[date] = None
@@ -616,7 +620,6 @@ class BacktestRunner:
                 dd_start = current_dd_start
                 dd_end = rec.trade_date
 
-        # Daily returns for Sharpe / Sortino
         navs = [r.nav for r in daily_records]
         daily_rets: List[float] = []
 
@@ -627,7 +630,6 @@ class BacktestRunner:
         sharpe = self._sharpe(daily_rets)
         sortino = self._sortino(daily_rets)
 
-        # Trade statistics
         wins = [t.net_pnl for t in trades if t.net_pnl > 0]
         losses = [t.net_pnl for t in trades if t.net_pnl <= 0]
 
@@ -649,7 +651,6 @@ class BacktestRunner:
         total_tax = sum(t.tax_paid for t in trades)
         total_gross = sum(t.gross_pnl for t in trades)
 
-        # Bucket breakdown
         bucket_breakdown: Dict[str, Dict[str, float]] = {}
 
         for bucket in ("short", "mid", "long"):
