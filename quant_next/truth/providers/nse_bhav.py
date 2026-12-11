@@ -2,6 +2,11 @@
 
 Does NOT auto-download. Operator supplies files via load_from_path/load_from_bytes.
 Licence: NSE Market Data Sharing & Usage Policy applies.
+
+Stage 1 (D10): UDiFF FinInstrmId is an exchange instrument code, NOT an ISIN.
+It is never used as an ISIN. ISINs are structurally validated; a missing/invalid
+ISIN leaves identity UNRESOLVED (isin=None) and the raw row is retained for
+reconciliation rather than fabricating an identifier.
 """
 
 from datetime import date, datetime
@@ -23,6 +28,23 @@ logger = logging.getLogger(__name__)
 class NSEBhavcopyFormat:
     LEGACY_CSV = "legacy_csv"
     UDIFF = "udiff"
+
+
+def _valid_isin(value: Optional[str]) -> Optional[str]:
+    """Return a normalized ISIN only if structurally valid, else None.
+
+    Indian equity ISINs are 12 characters: 2-letter country prefix followed by
+    10 alphanumeric characters. A numeric exchange code (e.g. FinInstrmId) fails
+    this check and is rejected, so it can never masquerade as an ISIN.
+    """
+    if not value:
+        return None
+    v = value.strip().upper()
+    if len(v) != 12:
+        return None
+    if not v[:2].isalpha() or not v[2:].isalnum():
+        return None
+    return v
 
 
 def _opt_decimal(val: Optional[str]) -> Optional[Decimal]:
@@ -113,7 +135,7 @@ class NSEBhavcopyProvider(MarketDataProvider):
                 obs.append(RawObservation(
                     exchange=ExchangeCode.NSE,
                     symbol=row["SYMBOL"].strip(),
-                    isin=row.get("ISIN", "").strip() or None,
+                    isin=_valid_isin(row.get("ISIN")),
                     trade_date=trade_date,
                     open=Decimal(row["OPEN"].strip()),
                     high=Decimal(row["HIGH"].strip()),
@@ -160,7 +182,7 @@ class NSEBhavcopyProvider(MarketDataProvider):
                     exchange=ExchangeCode.NSE,
                     symbol=(row.get("TckrSymb", "") or row.get("SYMBOL", "")
                             or row.get("SECURITY", "")).strip(),
-                    isin=(row.get("ISIN", "") or row.get("FinInstrmId", "")).strip() or None,
+                    isin=_valid_isin(row.get("ISIN")),
                     trade_date=trade_date,
                     open=Decimal((row.get("OpnPric") or row.get("OPEN_PRICE") or row.get("OPEN") or "0").strip()),
                     high=Decimal((row.get("HghPric") or row.get("HIGH_PRICE") or row.get("HIGH") or "0").strip()),
