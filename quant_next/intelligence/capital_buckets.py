@@ -28,17 +28,17 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class BucketConfig:
     name: str
-    weight: float            # fraction of NAV (mid largest)
-    aggression: float        # sizing multiplier
+    weight: float
+    aggression: float
     horizon_days: int
-    risk_budget: float       # max worst-case loss this bucket may carry
+    risk_budget: float
 
 
 @dataclass(frozen=True)
 class PositionIntent:
     symbol: str
     bucket: str
-    weight: float            # fraction of TOTAL NAV
+    weight: float
     expected_return: float
     downside: float
     size_class: str
@@ -57,10 +57,12 @@ class BucketAllocation:
     disclaimer: str = "intents_only; risk kernel vetoes; no profit guarantee"
 
 
+# SMART OPTION 1: higher risk budgets -> more diversification (10-20 names),
+# mid remains the largest anchor, survival linkage unchanged.
 DEFAULT_BUCKETS = {
-    "mid": BucketConfig("mid", weight=0.50, aggression=1.0, horizon_days=60, risk_budget=0.10),
-    "long": BucketConfig("long", weight=0.30, aggression=0.6, horizon_days=250, risk_budget=0.06),
-    "short": BucketConfig("short", weight=0.20, aggression=1.8, horizon_days=10, risk_budget=0.05),
+    "mid": BucketConfig("mid", weight=0.50, aggression=1.0, horizon_days=60, risk_budget=0.25),
+    "long": BucketConfig("long", weight=0.25, aggression=0.7, horizon_days=250, risk_budget=0.15),
+    "short": BucketConfig("short", weight=0.25, aggression=1.8, horizon_days=10, risk_budget=0.15),
 }
 
 
@@ -74,8 +76,6 @@ class CapitalBucketAllocator:
         intents: List[PositionIntent] = []
         bucket_risk: Dict[str, float] = {}
 
-        # Process MID first (anchor), then LONG (backstop), then SHORT.
-        # Short's risk budget is capped at mid's expected gain -> mid recovers short.
         mid_gain = 0.0
         for name in ("mid", "long", "short"):
             cfg = self.buckets[name]
@@ -117,7 +117,6 @@ class CapitalBucketAllocator:
             short_to_mid_risk_ratio=round(ratio, 4))
 
     def _adaptive_weights(self, regime: str) -> Dict[str, float]:
-        """Shift bucket weights by regime; MID always stays the largest."""
         w = {name: cfg.weight for name, cfg in self.buckets.items()}
         if regime == "bull":
             w["short"] += 0.05; w["long"] -= 0.05
@@ -125,6 +124,5 @@ class CapitalBucketAllocator:
             w["short"] -= 0.05; w["long"] += 0.05
         elif regime == "volatile":
             w["short"] -= 0.03; w["mid"] += 0.03
-        # normalize to sum 1
         total = sum(w.values())
         return {k: round(v / total, 4) for k, v in w.items()}
