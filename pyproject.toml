@@ -8,10 +8,14 @@ version = "0.1.0"
 description = "QUANT-M2: Indian equity portfolio system"
 requires-python = ">=3.10"
 dependencies = [
-    "numpy",
-    "pandas",
-    "PyYAML",
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "PyYAML>=6.0",
+    "duckdb>=1.1,<2",
 ]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4,<9", "python-dotenv>=1.0,<2"]
 
 [tool.setuptools.packages.find]
 include = ["quant_next*"]
