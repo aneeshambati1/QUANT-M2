@@ -1,9 +1,4 @@
-"""Immutable raw-file archive with SHA-256 provenance (Stage 1B/1D).
-
-Every exchange/vendor file is stored exactly once by content hash.
-Files are never overwritten. Metadata tracks source, dates, parser version,
-and licence. Re-ingestion of identical bytes is idempotent.
-"""
+"""Immutable raw-file archive with SHA-256 provenance (Stage 1B/1D)."""
 from __future__ import annotations
 
 import hashlib
@@ -75,6 +70,8 @@ class RawArchive:
             if not matches:
                 raise KeyError(file_hash)
             p = matches[0]
+        if not p.exists():
+            raise KeyError(file_hash)
         return p.read_bytes()
 
     def exists(self, file_hash: str, source_id: str = "") -> bool:
