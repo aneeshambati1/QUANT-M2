@@ -1,10 +1,9 @@
 """Tests for InstrumentUniverseBuilder (Stage 1C)."""
 import pytest
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from quant_next.truth.universe_instrument import InstrumentUniverseBuilder, InstrumentListing
 from quant_next.truth.providers.base import RawObservation, ExchangeCode, DataProvenance
-from datetime import datetime
 
 
 def _obs(sym, trade_date, turnover=20_000_000, series="EQ"):
@@ -14,8 +13,10 @@ def _obs(sym, trade_date, turnover=20_000_000, series="EQ"):
     return RawObservation(
         exchange=ExchangeCode.NSE, symbol=sym, isin="INE000A01018",
         trade_date=trade_date, open=Decimal("100"), high=Decimal("105"),
-        low=Decimal("95"), close=Decimal("102"), volume=100000,
-        turnover=Decimal(str(turnover)), series=series, provenance=prov)
+        low=Decimal("95"), close=Decimal("102"),
+        last=Decimal("102"), prev_close=Decimal("100"), trades=500,
+        volume=100000, turnover=Decimal(str(turnover)),
+        series=series, provenance=prov)
 
 
 def _listing(iid, sym, listed, delisted=None, series="EQ"):
