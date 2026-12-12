@@ -55,7 +55,7 @@ class TestCorporateActionAdjustment:
         ledger.adjust_for_corporate_action(SEC, 2, 1)
         adj = ledger.get_lots_for_security(SEC, include_disposed=True)[0]
         assert adj.quantity == Decimal("20")
-        assert adj.remaining_quantity == Decimal("10")
+        assert adj.remaining_quantity == Decimal("20")
         assert adj.acquisition_date == date(2024, 1, 15)
         assert adj.total_acquisition_cost == original_tac
         assert adj.acquisition_costs == Decimal("50")
