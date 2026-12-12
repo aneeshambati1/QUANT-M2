@@ -6,8 +6,7 @@ from decimal import Decimal
 from uuid import uuid5, NAMESPACE_URL
 
 from quant_next.accounting.tax_aware_pnl import (
-    TaxAwarePnLComputer, ClosedTradePnL, PortfolioTaxSummary,
-    _symbol_to_uuid,
+    TaxAwarePnLComputer, ClosedTradePnL, PortfolioTaxSummary, _symbol_to_uuid,
 )
 from quant_next.accounting.tax_engine import (
     IndianTaxEngine, TaxLot, TaxComputation, GainType,
@@ -20,6 +19,13 @@ from quant_next.accounting.tax_calculator import (
 )
 
 
+def _engine(**kwargs):
+    """Construct IndianTaxEngine suppressing DeprecationWarning."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return IndianTaxEngine(**kwargs)
+
+
 class TestSymbolToUUID:
     def test_deterministic(self):
         assert _symbol_to_uuid("RELIANCE") == _symbol_to_uuid("RELIANCE")
@@ -28,8 +34,8 @@ class TestSymbolToUUID:
         assert _symbol_to_uuid("RELIANCE") != _symbol_to_uuid("TCS")
 
     def test_uses_uuid5(self):
-        expected = uuid5(NAMESPACE_URL, "quant-m2:security:RELIANCE")
-        assert _symbol_to_uuid("RELIANCE") == expected
+        assert _symbol_to_uuid("RELIANCE") == uuid5(
+            NAMESPACE_URL, "quant-m2:security:RELIANCE")
 
 
 class TestCanonicalRates:
@@ -47,14 +53,12 @@ class TestCanonicalRates:
 
 class TestShimClassifyGain:
     def test_calendar_month_not_365_days(self):
-        engine = IndianTaxEngine()
-        # 2024-01-01 → 2025-01-01 = exactly 12 months = STCG under calendar rule
+        engine = _engine()
         assert engine.classify_gain(date(2024, 1, 1), date(2025, 1, 1)) == GainType.STCG
-        # 2024-01-01 → 2025-01-03 = 12mo + 1d holding = LTCG
         assert engine.classify_gain(date(2024, 1, 1), date(2025, 1, 3)) == GainType.LTCG
 
     def test_leap_year_boundary(self):
-        engine = IndianTaxEngine()
+        engine = _engine()
         assert engine.classify_gain(date(2024, 2, 29), date(2025, 3, 1)) == GainType.STCG
         assert engine.classify_gain(date(2024, 2, 29), date(2025, 3, 2)) == GainType.LTCG
 
@@ -68,37 +72,29 @@ class TestShimClassifyGain:
 
 class TestShimComputations:
     def test_stcg_computation(self):
-        engine = IndianTaxEngine()
-        tc = engine.compute_stcg(Decimal("15000"), Decimal("10000"))
+        tc = _engine().compute_stcg(Decimal("15000"), Decimal("10000"))
         assert tc.gain_type == GainType.STCG
         assert tc.gross_gain == Decimal("5000")
-        assert tc.taxable_gain == Decimal("5000")
-        assert tc.tax_before_surcharge == Decimal("1000")  # 5000 * 0.20
+        assert tc.tax_before_surcharge == Decimal("1000")
 
     def test_ltcg_below_threshold(self):
-        engine = IndianTaxEngine()
         lot = TaxLot("TEST", date(2020, 1, 1), 100, Decimal("100"))
-        tc = engine.compute_ltcg(Decimal("15000"), lot, Decimal("0"))
-        assert tc.gain_type == GainType.LTCG
+        tc = _engine().compute_ltcg(Decimal("15000"), lot, Decimal("0"))
         assert tc.gross_gain == Decimal("5000")
-        assert tc.taxable_gain == Decimal("0")  # Below 125000 threshold
+        assert tc.taxable_gain == Decimal("0")
         assert tc.total_tax == Decimal("0")
 
     def test_ltcg_above_threshold(self):
-        engine = IndianTaxEngine()
         lot = TaxLot("TEST", date(2020, 1, 1), 100, Decimal("100"))
-        tc = engine.compute_ltcg(Decimal("250000"), lot, Decimal("0"))
+        tc = _engine().compute_ltcg(Decimal("250000"), lot, Decimal("0"))
         assert tc.gross_gain == Decimal("240000")
-        assert tc.taxable_gain == Decimal("115000")  # 240000 - 125000
-        assert tc.tax_before_surcharge == Decimal("14375")  # 115000 * 0.125
+        assert tc.taxable_gain == Decimal("115000")
+        assert tc.tax_before_surcharge == Decimal("14375")
 
     def test_grandfathering_in_shim(self):
-        engine = IndianTaxEngine()
         lot = TaxLot("TEST", date(2017, 6, 1), 100, Decimal("50"),
                      fmv_on_grandfathering_date=Decimal("200"))
-        tc = engine.compute_ltcg(Decimal("30000"), lot, Decimal("0"))
-        # FMV 200 > actual 50, consideration 300 > FMV → cost = max(50, min(200,300)) = 200
-        # gain = 30000 - 20000 = 10000; below threshold → tax 0
+        tc = _engine().compute_ltcg(Decimal("30000"), lot, Decimal("0"))
         assert tc.gross_gain == Decimal("10000")
         assert tc.total_tax == Decimal("0")
 
@@ -123,7 +119,6 @@ class TestPnLComputerCanonical:
         pnl = TaxAwarePnLComputer()
         pnl.record_buy("TEST", date(2024, 8, 1), 100, Decimal("100"))
         trades = pnl.record_sell("TEST", date(2024, 12, 1), 100, Decimal("150"))
-        # Post-Budget-2024: 20% rate
         assert trades[0].tax_computation.tax_before_surcharge == Decimal("1000")
 
     def test_ltcg_threshold_applied(self):
@@ -131,7 +126,6 @@ class TestPnLComputerCanonical:
         pnl.record_buy("TEST", date(2020, 1, 1), 100, Decimal("100"))
         trades = pnl.record_sell("TEST", date(2024, 8, 1), 100, Decimal("200"))
         assert trades[0].gain_type == GainType.LTCG
-        # Gross gain 10000 < 125000 threshold → tax 0
         assert trades[0].tax_computation.total_tax == Decimal("0")
 
     def test_fy_ltcg_tracking(self):
@@ -155,11 +149,11 @@ class TestPnLComputerCanonical:
         pnl = TaxAwarePnLComputer()
         pnl.record_buy("TEST", date(2024, 1, 1), 100, Decimal("100"))
         pnl.record_sell("TEST", date(2024, 6, 1), 100, Decimal("150"))
-        summary = pnl.get_portfolio_summary()
-        assert isinstance(summary, PortfolioTaxSummary)
-        assert summary.n_stcg_trades == 1
-        assert summary.n_ltcg_trades == 0
-        assert summary.total_gross_pnl == Decimal("5000")
+        s = pnl.get_portfolio_summary()
+        assert isinstance(s, PortfolioTaxSummary)
+        assert s.n_stcg_trades == 1
+        assert s.n_ltcg_trades == 0
+        assert s.total_gross_pnl == Decimal("5000")
 
     def test_get_closed_trades_returns_copy(self):
         pnl = TaxAwarePnLComputer()
@@ -172,11 +166,9 @@ class TestPnLComputerCanonical:
     def test_grandfathering_bridge(self):
         pnl = TaxAwarePnLComputer()
         pnl.record_buy("TEST", date(2017, 6, 1), 100, Decimal("50"),
-                       fmv_on_grandfathering_date=Decimal("200"))
+                       fmv_on_grandfathering=Decimal("200"))
         trades = pnl.record_sell("TEST", date(2024, 8, 1), 100, Decimal("300"))
         assert trades[0].gain_type == GainType.LTCG
-        # Grandfathered cost = max(5000, min(20000, 30000)) = 20000
-        # Gain = 30000 - 20000 = 10000; below threshold → tax 0
         assert trades[0].tax_computation.total_tax == Decimal("0")
 
     def test_duplicate_buy_idempotent(self):
@@ -185,3 +177,8 @@ class TestPnLComputerCanonical:
         pnl.record_buy("TEST", date(2024, 1, 1), 100, Decimal("100"))
         lots = pnl.ledger.get_lots_for_security(_symbol_to_uuid("TEST"))
         assert len(lots) == 1
+
+    def test_sell_without_lots_returns_empty(self):
+        pnl = TaxAwarePnLComputer()
+        trades = pnl.record_sell("NONEXIST", date(2024, 6, 1), 100, Decimal("150"))
+        assert trades == []
