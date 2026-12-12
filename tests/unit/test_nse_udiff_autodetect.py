@@ -47,8 +47,9 @@ class TestFormatAutoDetection:
         obs = provider.load_from_bytes(UDIFF_CSV, date(2024, 12, 20), fmt=NSEBhavcopyFormat.UDIFF)
         assert len(obs) == 1
 
-    def test_udiff_filters_non_eq_series(self):
+    def test_udiff_retains_non_eq_series_as_raw(self):
+        # Batch 1A (D17): non-EQ series retained as raw; eligibility applied downstream.
         modified = UDIFF_CSV.replace(",RELIANCE,EQ,", ",RELIANCE,GB,")
         provider = NSEBhavcopyProvider()
         obs = provider.load_from_bytes(modified, date(2024, 12, 20))
-        assert len(obs) == 0
+        assert len(obs) == 1 and obs[0].series == "GB"
