@@ -1,6 +1,6 @@
 """FIFO tax lot ledger for dematerialized securities.
 
-Stage 2A-1 (revision 3):
+Stage 2A-1 (final):
 - Holding period per ITD: counted from acquisition through the day immediately
   preceding transfer. First LTCG transfer date = 12-month anniversary + 2 days.
 - Each Disposal records the split factor applicable at its own execution time,
@@ -9,17 +9,22 @@ Stage 2A-1 (revision 3):
   adjust_for_split_unchecked() is the explicit low-level, non-idempotent path.
 - adjust_for_corporate_action() is a SPLIT-ONLY compatibility wrapper.
 - Bonus shares are separate lots with allotment-date holding periods.
+  Subsequent stock splits apply to ALL lots of the same security, including
+  bonus lots (same ISIN). Bonus lot acquisition date and zero cost are preserved.
 - Monetary cost-basis invariants and historical Disposal records are immutable.
 
-PERSISTENCE LIMITATION (issue 6):
+PERSISTENCE (issue 6):
     Corporate-action deduplication state (_applied_ca_actions) and bonus
-    reference state (_bonus_refs) are IN-MEMORY ONLY. They do NOT survive
-    process restart. This module deliberately does not invent a persistence
-    layer. Callers that replay or restart MUST either:
-      (a) persist applied_corporate_actions() / bonus_action_references() to
-          their own durable ledger and rehydrate via the restore_* methods
-          before replaying actions, or
-      (b) guarantee durable deduplication upstream.
+    reference state (_bonus_refs) are IN-MEMORY by default. Export/restore
+    hooks are provided: applied_corporate_actions(), restore_applied_corporate_actions(),
+    bonus_action_references(), restore_bonus_action_references().
+
+    The repository contains DurableEventStore and EventJournal
+    (quant_next/persistence/) which provide append-only crash-recovery
+    journals. Integration with these stores for CA dedup is deferred to
+    Batch 2A-2 or later — this batch provides the hooks but does not wire
+    them into the journal. Callers MUST use the export/restore hooks or
+    acknowledge_durable_dedup() to prevent duplicate application on restart.
     A warning is logged on every split applied without durable acknowledgement.
 
 All other public methods, signatures, idempotency guards, FIFO ordering,
@@ -161,6 +166,12 @@ class Disposal:
     reference_id: Optional[str] = None
     split_factor_at_disposal: Decimal = Decimal('1')
 
+    def __post_init__(self):
+        if self.split_factor_at_disposal <= 0:
+            raise ValueError(
+                f"split_factor_at_disposal must be positive, "
+                f"got {self.split_factor_at_disposal}")
+
     @property
     def total_proceeds(self) -> Decimal:
         return self.proceeds_per_unit * self.quantity
@@ -188,6 +199,7 @@ class TaxLotLedger:
       altered by corporate-action adjustments.
     - Historical Disposal records are never mutated; basis reconciliation is
       computed from split_factor_at_disposal.
+    - Stock splits apply to ALL lots of a security, including bonus lots.
     """
 
     def __init__(self, lot_method: TaxLotMethod = TaxLotMethod.FIFO):
@@ -264,6 +276,27 @@ class TaxLotLedger:
                 }
             return out
 
+    def restore_bonus_action_references(self, snapshot: Dict[str, Dict[str, Any]]) -> int:
+        """Rehydrate bonus reference state from caller-owned durable record.
+
+        Must be called BEFORE replaying bonus actions after restart.
+        Prevents duplicate bonus lot creation on replay.
+        """
+        restored = 0
+        with self._lock:
+            for ref, rec in snapshot.items():
+                payload = (
+                    UUID(rec["security_id"]),
+                    date.fromisoformat(rec["allotment_date"]),
+                    int(rec["ratio_numerator"]),
+                    int(rec["ratio_denominator"]),
+                    Decimal(rec["face_value"]),
+                )
+                lot_ids = [UUID(i) for i in rec.get("lot_ids", [])]
+                self._bonus_refs[ref] = (payload, lot_ids)
+                restored += 1
+        return restored
+
     # ------------------------------------------------------------------
     # Acquisitions
     # ------------------------------------------------------------------
@@ -314,7 +347,7 @@ class TaxLotLedger:
         return lot
 
     # ------------------------------------------------------------------
-    # Bonus issues (issue 4 + 5)
+    # Bonus issues
     # ------------------------------------------------------------------
     def create_bonus_lots(self, security_id: UUID, allotment_date: date,
                           bonus_ratio_numerator: int, bonus_ratio_denominator: int,
@@ -351,7 +384,7 @@ class TaxLotLedger:
                         f"different payload (accounting integrity violation)")
                 return [self._lots[i] for i in prev_ids if i in self._lots]
 
-            # Validate ALL sources before mutating anything (issue 4).
+            # Validate ALL sources before mutating anything.
             if source_lot_ids is not None:
                 seen: set = set()
                 for lid in source_lot_ids:
@@ -395,7 +428,7 @@ class TaxLotLedger:
                 self._acquisition_history.append(bonus_lot)
                 bonus_lots.append(bonus_lot)
 
-            # Record reference even when zero lots were produced (issue 5).
+            # Record reference even when zero lots were produced.
             if reference_id is not None:
                 self._bonus_refs[reference_id] = (
                     payload, [b.lot_id for b in bonus_lots])
@@ -507,7 +540,7 @@ class TaxLotLedger:
             return disposals
 
     # ------------------------------------------------------------------
-    # Splits (issue 3 + 6)
+    # Splits
     # ------------------------------------------------------------------
     def adjust_for_split(self, security_id: UUID,
                          ratio_numerator: int, ratio_denominator: int,
@@ -518,7 +551,9 @@ class TaxLotLedger:
         re-applying. Same action_id + different payload raises TaxLotError.
         Distinct action_ids apply independently (legitimate repeated splits).
 
-        Dedup state is in-memory; see module PERSISTENCE LIMITATION.
+        Applies to ALL lots of the security, including bonus lots.
+
+        Dedup state is in-memory; see module PERSISTENCE documentation.
         """
         if action_id is None or not str(action_id).strip():
             raise TaxLotError(
@@ -544,6 +579,7 @@ class TaxLotLedger:
 
     def _apply_split(self, security_id: UUID, ratio_numerator: int,
                      ratio_denominator: int, action_id: Optional[str]) -> int:
+        """Internal split implementation. Applies to ALL lots including bonus."""
         if ratio_denominator <= 0 or ratio_numerator <= 0:
             raise TaxLotError("Split ratio numerator and denominator must be positive")
 
@@ -572,8 +608,6 @@ class TaxLotLedger:
 
             for lot_id, lot in self._lots.items():
                 if lot.security_id != security_id:
-                    continue
-                if lot.is_bonus:
                     continue
 
                 new_qty = lot.quantity * multiplier
@@ -729,7 +763,7 @@ class TaxLotLedger:
         return result
 
     # ------------------------------------------------------------------
-    # Integrity (issue 1)
+    # Integrity
     # ------------------------------------------------------------------
     def validate_fifo_integrity(self) -> List[str]:
         """Validate FIFO ordering and per-disposal share-basis reconciliation."""
