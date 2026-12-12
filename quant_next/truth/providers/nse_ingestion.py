@@ -1,30 +1,24 @@
-"""Robust NSE archive ingestion with date validation and parse-error records (Stage 1D).
+"""Robust NSE archive ingestion with persistence into the canonical PIT store.
 
-Wraps NSEBhavcopyProvider with mandatory protections:
-- Internal trade date must match requested date (reject mismatches)
-- Raw bytes preserved via RawArchive before parsing
-- Parse errors recorded as structured DataQualityIssue, never silently dropped
-- Idempotent: re-ingesting same file hash skips parsing
-- Holiday duplicate detection
+Batch 1A (D17/D18): raw preserved before parsing; internal-date mismatch quarantined
+(raw archived + issue, observations NOT persisted); structured per-row parse errors
+recorded; EOD rows persisted via store.insert_eod with deterministic ISIN identity;
+persistent dedup by hash. Optional PIT store duck-typed (no DuckDB import at load).
+Ingestion-run registry recording deferred to Batch 1B.
 """
 from __future__ import annotations
-
-import csv
-import io
-import re
+import csv, io, re
 from datetime import date, datetime, timezone
-from decimal import Decimal
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from dataclasses import dataclass
 import logging
-
-from quant_next.truth.providers.base import RawObservation, ExchangeCode
+from quant_next.truth.providers.base import RawObservation, ExchangeCode, ParseErrorRecord
 from quant_next.truth.providers.nse_bhav import NSEBhavcopyProvider, NSEBhavcopyFormat
 from quant_next.truth.providers.raw_archive import RawArchive
-
+from quant_next.truth.identity_resolver import resolve_identity, PITIdentityResolver
 logger = logging.getLogger(__name__)
-
+PARSER_VERSION = "2.0"
 
 @dataclass(frozen=True)
 class IngestResult:
@@ -36,137 +30,129 @@ class IngestResult:
     skipped_duplicate: bool
     date_mismatch: bool
     error_details: List[str]
-
+    rows_persisted: int = 0
+    quarantined: bool = False
+    identity_unresolved: int = 0
 
 @dataclass(frozen=True)
 class DataQualityIssue:
     file_hash: str
     row_number: int
-    severity: str       # "error" | "warning"
-    category: str       # "parse_error" | "date_mismatch" | "missing_isin" | "invalid_numeric"
+    severity: str
+    category: str
     detail: str
     raw_row: Optional[str] = None
 
-
 class NSEIngestionEngine:
-    """Protected NSE bhavcopy ingestion with full provenance."""
-
-    def __init__(self, archive: RawArchive, provider: Optional[NSEBhavcopyProvider] = None):
+    def __init__(self, archive=None, provider=None, pit_store=None, identity_resolver=None):
+        if archive is None and pit_store is None:
+            raise ValueError("Either a RawArchive or a pit_store is required")
         self.archive = archive
         self.provider = provider or NSEBhavcopyProvider()
+        self.pit_store = pit_store
+        self.identity_resolver = identity_resolver or PITIdentityResolver(store=pit_store)
         self._seen_hashes: set = set()
         self.quality_issues: List[DataQualityIssue] = []
-
-    def ingest_file(self, file_path: Path, requested_date: date,
-                    source_id: str = "nse_bhavcopy",
-                    fmt: Optional[str] = None) -> IngestResult:
-        raw = file_path.read_bytes()
-        file_hash = RawArchive.compute_hash(raw)
-
-        if file_hash in self._seen_hashes:
-            return IngestResult(file_hash=file_hash, requested_date=requested_date,
-                                internal_date=None, observations=0, parse_errors=0,
-                                skipped_duplicate=True, date_mismatch=False, error_details=[])
-
-        record = self.archive.store(raw, source_id, file_path.name,
-                                     requested_date=requested_date,
-                                     parser_version="1.0")
-        self._seen_hashes.add(file_hash)
-
+    def _already_archived(self, file_hash, source_id):
+        if file_hash in self._seen_hashes: return True
+        if self.pit_store is not None:
+            try: self.pit_store.read_raw_file(file_hash); return True
+            except KeyError: return False
+        if self.archive is not None: return self.archive.exists(file_hash, source_id)
+        return False
+    def _store_raw(self, raw, source_id, name, requested_date, internal_date):
+        if self.pit_store is not None:
+            return self.pit_store.store_raw_file(raw, source_id, name, requested_date=requested_date,
+                internal_date=internal_date, parser_version=PARSER_VERSION,
+                license_tag=self.provider.metadata().licence_tag, acquired_method="local")
+        rec = self.archive.store(raw, source_id, name, requested_date=requested_date,
+                                 internal_date=internal_date, parser_version=PARSER_VERSION)
+        return rec.file_hash
+    def _issue(self, file_hash, row_number, severity, category, detail, raw_row=None):
+        self.quality_issues.append(DataQualityIssue(file_hash, row_number, severity, category, detail, raw_row))
+        if self.pit_store is not None:
+            self.pit_store.record_quality_issue(entity_key=f"{category}:{file_hash[:12]}:{row_number}",
+                severity=severity, category=category, detail=detail, source_file_hash=file_hash, raw_row=raw_row)
+    def ingest_file(self, file_path, requested_date, source_id="nse_bhavcopy", fmt=None):
+        raw = file_path.read_bytes(); file_hash = RawArchive.compute_hash(raw)
+        if self._already_archived(file_hash, source_id):
+            return IngestResult(file_hash=file_hash, requested_date=requested_date, internal_date=None,
+                observations=0, parse_errors=0, skipped_duplicate=True, date_mismatch=False, error_details=[])
         text = raw.decode("utf-8", errors="replace")
         internal_date = self._extract_internal_date(text, fmt)
-
-        date_mismatch = False
-        if internal_date is not None and internal_date != requested_date:
-            date_mismatch = True
-            self.quality_issues.append(DataQualityIssue(
-                file_hash=file_hash, row_number=0, severity="error",
-                category="date_mismatch",
-                detail=f"Internal date {internal_date} != requested {requested_date}",
-                raw_row=None))
-            logger.warning("Date mismatch in %s: internal=%s requested=%s",
-                           file_path.name, internal_date, requested_date)
-
-        errors: List[str] = []
-        try:
-            obs = self.provider.load_from_bytes(text, requested_date, fmt=fmt,
-                                                 source_label=str(file_path))
-        except Exception as e:
-            errors.append(str(e))
-            obs = []
-            self.quality_issues.append(DataQualityIssue(
-                file_hash=file_hash, row_number=0, severity="error",
-                category="parse_error", detail=str(e)))
-
-        unresolved_isin = sum(1 for o in obs if o.isin is None)
-        if unresolved_isin > 0:
-            self.quality_issues.append(DataQualityIssue(
-                file_hash=file_hash, row_number=-1, severity="warning",
-                category="missing_isin",
-                detail=f"{unresolved_isin} rows have unresolved identity (no valid ISIN)"))
-
-        return IngestResult(
-            file_hash=file_hash, requested_date=requested_date,
-            internal_date=internal_date, observations=len(obs),
-            parse_errors=len(errors), skipped_duplicate=False,
-            date_mismatch=date_mismatch, error_details=errors)
-
-    def ingest_directory(self, directory: Path, start_date: date, end_date: date,
-                          source_id: str = "nse_bhavcopy") -> List[IngestResult]:
-        results: List[IngestResult] = []
+        self._store_raw(raw, source_id, file_path.name, requested_date, internal_date)
+        self._seen_hashes.add(file_hash)
+        result = self.provider.parse_with_errors(text, requested_date, fmt=fmt, source_label=str(file_path))
+        if internal_date is None: internal_date = result.internal_date
+        date_mismatch = (internal_date is not None and internal_date != requested_date)
+        if date_mismatch:
+            self._issue(file_hash, 0, "error", "date_mismatch",
+                        f"Internal date {internal_date} != requested {requested_date}; quarantined")
+            logger.warning("Quarantined %s: internal=%s requested=%s", file_path.name, internal_date, requested_date)
+        for err in result.parse_errors:
+            self._issue(file_hash, err.row_number, err.severity, err.category, err.detail, err.raw_row)
+        unresolved = sum(1 for o in result.observations if o.isin is None)
+        if unresolved:
+            self._issue(file_hash, -1, "warning", "missing_isin", f"{unresolved} rows have unresolved identity (no valid ISIN)")
+        self._issue(file_hash, -1, "warning", "availability_approximation",
+                    "EOD public_available_at is a conservative approximation (default 19:00 IST trade date), not a verified publication time")
+        rows_persisted = 0
+        if not date_mismatch and self.pit_store is not None:
+            now = datetime.now(timezone.utc)
+            for o in result.observations:
+                res = resolve_identity(o.exchange.value, o.isin, o.symbol)
+                self.identity_resolver.register(res, o.trade_date, source_file_hash=file_hash)
+                if self.pit_store.insert_eod(self._eod_row(o, res, file_hash, now)): rows_persisted += 1
+        return IngestResult(file_hash=file_hash, requested_date=requested_date, internal_date=internal_date,
+            observations=len(result.observations), parse_errors=len(result.parse_errors),
+            skipped_duplicate=False, date_mismatch=date_mismatch, error_details=[e.detail for e in result.parse_errors],
+            rows_persisted=rows_persisted, quarantined=date_mismatch, identity_unresolved=unresolved)
+    @staticmethod
+    def _eod_row(o, res, file_hash, now):
+        return {"instrument_id": res.instrument_id, "issuer_id": res.issuer_id, "isin": res.isin,
+            "exchange": o.exchange.value, "symbol": o.symbol, "trade_date": o.trade_date, "series": o.series,
+            "prev_close": o.prev_close, "open": o.open, "high": o.high, "low": o.low, "close": o.close,
+            "last_price": o.last, "volume": o.volume, "turnover": o.turnover, "num_trades": o.trades,
+            "deliverable_qty": o.delivery_qty, "delivery_pct": o.delivery_pct, "trading_status": None,
+            "identity_resolved": res.identity_resolved, "source_file_hash": file_hash, "parser_version": PARSER_VERSION,
+            "public_available_at": o.provenance.available_at if o.provenance else None, "system_ingested_at": now}
+    def ingest_directory(self, directory, start_date, end_date, source_id="nse_bhavcopy"):
+        results = []
         for f in sorted(directory.glob("*.csv")):
             d = self._parse_date_from_filename(f.stem)
-            if d is None or d < start_date or d > end_date:
-                continue
-            result = self.ingest_file(f, d, source_id=source_id)
-            results.append(result)
-        logger.info("Ingested %d files from %s (%d ok, %d errors, %d duplicates)",
-                     len(results), directory,
-                     sum(1 for r in results if r.observations > 0 and not r.skipped_duplicate),
-                     sum(1 for r in results if r.parse_errors > 0 or r.date_mismatch),
-                     sum(1 for r in results if r.skipped_duplicate))
+            if d is None or d < start_date or d > end_date: continue
+            results.append(self.ingest_file(f, d, source_id=source_id))
+        logger.info("Ingested %d files from %s (%d ok, %d errors, %d duplicates)", len(results), directory,
+            sum(1 for r in results if r.observations > 0 and not r.skipped_duplicate),
+            sum(1 for r in results if r.parse_errors > 0 or r.date_mismatch),
+            sum(1 for r in results if r.skipped_duplicate))
         return results
-
     @staticmethod
-    def _extract_internal_date(text: str, fmt: Optional[str] = None) -> Optional[date]:
+    def _extract_internal_date(text, fmt=None):
         lines = text.strip().split("\n")
-        if len(lines) < 2:
-            return None
+        if len(lines) < 2: return None
         header = lines[0].upper()
-        data_line = lines[1]
         try:
+            reader = csv.DictReader(io.StringIO(text)); row = next(reader, None)
+            if row is None: return None
             if "TCKRSYMB" in header or "OPNPRIC" in header:
-                reader = csv.DictReader(io.StringIO(text))
-                row = next(reader, None)
-                if row and "TradDt" in row:
-                    return date.fromisoformat(row["TradDt"].strip())
-            else:
-                reader = csv.DictReader(io.StringIO(text))
-                row = next(reader, None)
-                if row and "TIMESTAMP" in row:
-                    ts = row["TIMESTAMP"].strip()
-                    for f in ("%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y"):
-                        try:
-                            return datetime.strptime(ts, f).date()
-                        except ValueError:
-                            continue
-        except Exception:
-            pass
+                if "TradDt" in row: return date.fromisoformat(row["TradDt"].strip())
+            elif "TIMESTAMP" in row:
+                ts = row["TIMESTAMP"].strip()
+                for f in ("%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y"):
+                    try: return datetime.strptime(ts, f).date()
+                    except ValueError: continue
+        except Exception: pass
         return None
-
     @staticmethod
-    def _parse_date_from_filename(stem: str) -> Optional[date]:
+    def _parse_date_from_filename(stem):
         m = re.match(r"PR(\d{2})(\d{2})(\d{2})", stem)
         if m:
             day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3)) + 2000
-            try:
-                return date(year, month, day)
-            except ValueError:
-                return None
+            try: return date(year, month, day)
+            except ValueError: return None
         m2 = re.match(r"cm(\d{2})(\w{3})(\d{4})", stem, re.IGNORECASE)
         if m2:
-            try:
-                return datetime.strptime(m2.group(0)[2:], "%d%b%Y").date()
-            except ValueError:
-                return None
+            try: return datetime.strptime(m2.group(0)[2:], "%d%b%Y").date()
+            except ValueError: return None
         return None
