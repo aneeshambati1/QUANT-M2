@@ -18,13 +18,14 @@ NSE_HEADER = ("SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,"
               "TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN\n")
 
 
-def _row(sym, close):
-    return f"{sym},EQ,{close},{close},{close},{close},,{close},100000,10000000,01-JAN-2024,100,INE000A01018\n"
+def _row(sym, close, day=1):
+    # Batch 1A: internal TIMESTAMP must match the file's trade date (real bhavcopy behaviour).
+    return f"{sym},EQ,{close},{close},{close},{close},,{close},100000,10000000,{day:02d}-JAN-2024,100,INE000A01018\n"
 
 
 def _write_archives(tmp_path, symbols, days=JAN_WEEKDAYS):
     for day in days:
-        rows = [_row(s, 100 + day) for s in symbols]
+        rows = [_row(s, 100 + day, day) for s in symbols]
         (tmp_path / f"PR{day:02d}0124.csv").write_text(NSE_HEADER + "".join(rows))
 
 
