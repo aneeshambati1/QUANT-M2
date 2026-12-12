@@ -1,20 +1,66 @@
-"""FIFO tax lot ledger for dematerialized securities."""
+"""FIFO tax lot ledger for dematerialized securities.
 
-from datetime import date, datetime
+Stage 2A-1 changes from pre-Stage-2 version:
+- Holding period uses calendar-month rule (>12 months), not fixed 365 days.
+  Per ITA s.2(42A) and CBDT clarification: acquired on day D of month M
+  becomes long-term on day D+1 of month M+12.
+- Corporate-action adjustment support (split/bonus) preserving monetary
+  cost basis, acquisition date, and historical disposal records exactly.
+- days_to_ltcg() method for tax-aware holding decisions.
+
+All existing public methods, signatures, idempotency guards, FIFO validation,
+thread-safety behaviour and unrelated functionality are preserved.
+"""
+
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional, Dict, Tuple
 from uuid import UUID, uuid4
 from dataclasses import dataclass, field, replace
 import logging
 import threading
+import calendar
 
 from quant_next.core.enums import TaxLotMethod, HoldingPeriod
 from quant_next.core.exceptions import TaxLotError, InsufficientFundsError
 
 logger = logging.getLogger(__name__)
 
-# Indian tax constants (verify against current law before production use)
-STCG_HOLDING_PERIOD_DAYS = 365  # 12 months for listed equity
+
+def _add_months(d: date, months: int) -> date:
+    """Add calendar months to a date, clamping day to valid range.
+
+    Examples:
+        2024-01-15 + 12 months = 2025-01-15
+        2024-02-29 + 12 months = 2025-02-28 (clamped)
+        2024-01-31 + 1 month  = 2024-02-29 (leap year) or 2024-02-28
+    """
+    month = d.month - 1 + months
+    year = d.year + month // 12
+    month = month % 12 + 1
+    max_day = calendar.monthrange(year, month)[1]
+    day = min(d.day, max_day)
+    return date(year, month, day)
+
+
+def is_long_term_holding(acquisition_date: date, disposal_date: date) -> bool:
+    """True if holding period exceeds 12 calendar months.
+
+    Per s.2(42A) and CBDT guidance: acquired on day D of month M,
+    becomes long-term on day D+1 of month M+12.
+    Example: acquired 15-Jan-2024 → LTCG from 16-Jan-2025 onward.
+    Acquired 29-Feb-2024 → 12 months = 28-Feb-2025 → LTCG from 1-Mar-2025.
+    """
+    ltcg_eligible_from = _add_months(acquisition_date, 12)
+    first_ltcg_day = ltcg_eligible_from + timedelta(days=1)
+    return disposal_date >= first_ltcg_day
+
+
+def days_until_ltcg(acquisition_date: date, as_of: date) -> int:
+    """Days remaining until lot becomes long-term. Negative if already LT."""
+    ltcg_eligible_from = _add_months(acquisition_date, 12)
+    first_ltcg_day = ltcg_eligible_from + timedelta(days=1)
+    return (first_ltcg_day - as_of).days
 
 
 @dataclass(frozen=True)
@@ -75,11 +121,21 @@ class TaxLot:
         return (as_of - self.acquisition_date).days
     
     def holding_period_classification(self, as_of: date) -> HoldingPeriod:
-        """Classify holding period for tax purposes."""
-        days = self.holding_period_days(as_of)
-        if days > STCG_HOLDING_PERIOD_DAYS:
+        """Classify holding period for tax purposes.
+
+        Uses calendar-month rule per ITA s.2(42A): >12 calendar months = LTCG.
+        Replaces the previous fixed 365-day approximation.
+        """
+        if is_long_term_holding(self.acquisition_date, as_of):
             return HoldingPeriod.LONG_TERM
         return HoldingPeriod.SHORT_TERM
+    
+    def days_to_ltcg(self, as_of: date) -> int:
+        """Days remaining until this lot becomes long-term.
+
+        Returns negative values if already long-term.
+        """
+        return days_until_ltcg(self.acquisition_date, as_of)
     
     def is_fully_disposed(self) -> bool:
         """Check if lot is fully disposed."""
@@ -345,6 +401,61 @@ class TaxLotLedger:
             )
             
             return disposals
+    
+    def adjust_for_corporate_action(self, security_id: UUID,
+                                     ratio_numerator: int,
+                                     ratio_denominator: int) -> int:
+        """Adjust all lots for a split or bonus issue.
+
+        Preserves:
+        - acquisition_date (unchanged)
+        - acquisition_costs (monetary amount, unchanged)
+        - disposed_cost_basis (monetary amount, unchanged)
+        - All historical Disposal records (immutable, unchanged)
+        - The invariant: total_acquisition_cost == disposed_cost_basis + total_cost_basis
+
+        Changes:
+        - quantity *= (numerator / denominator)
+        - remaining_quantity *= (numerator / denominator)
+        - acquisition_price /= (numerator / denominator)
+
+        Fractional entitlements are preserved exactly (no rounding).
+        Returns the number of lots adjusted.
+        """
+        if ratio_denominator <= 0:
+            raise TaxLotError("Corporate action ratio denominator must be positive")
+        if ratio_numerator <= 0:
+            raise TaxLotError("Corporate action ratio numerator must be positive")
+
+        multiplier = Decimal(ratio_numerator) / Decimal(ratio_denominator)
+
+        with self._lock:
+            adjusted = 0
+            for lot_id, lot in self._lots.items():
+                if lot.security_id != security_id:
+                    continue
+                new_qty = lot.quantity * multiplier
+                new_remaining = lot.remaining_quantity * multiplier
+                new_price = lot.acquisition_price / multiplier
+                updated = replace(
+                    lot,
+                    quantity=new_qty,
+                    remaining_quantity=new_remaining,
+                    acquisition_price=new_price,
+                )
+                # Verify monetary invariant is preserved
+                assert updated.total_acquisition_cost == lot.total_acquisition_cost, \
+                    f"CA adjustment broke cost invariant for lot {lot_id}"
+                assert updated.disposed_cost_basis == lot.disposed_cost_basis, \
+                    f"CA adjustment changed disposed_cost_basis for lot {lot_id}"
+                self._lots[lot_id] = updated
+                adjusted += 1
+
+            logger.info(
+                f"CA adjustment {ratio_numerator}:{ratio_denominator} for {security_id}: "
+                f"{adjusted} lots adjusted"
+            )
+            return adjusted
     
     def has_acquisition_reference(self, reference_id: str) -> bool:
         """Whether an acquisition was recorded under this reference."""
