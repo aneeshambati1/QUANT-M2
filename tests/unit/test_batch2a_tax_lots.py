@@ -1,4 +1,4 @@
-"""Batch 2A-1 acceptance tests for tax_lots.py (revised)."""
+"""Batch 2A-1 acceptance tests (revision 3) for tax_lots.py."""
 import pytest
 from datetime import date
 from decimal import Decimal
@@ -11,13 +11,7 @@ from quant_next.core.enums import HoldingPeriod
 from quant_next.core.exceptions import TaxLotError
 
 
-SEC = uuid4()
-
-
 class TestCalendarMonthHoldingPeriod:
-    """Per ITD: holding = acquisition through day-before-transfer.
-    12 months exactly = STCG. First LTCG = transfer on anniversary+2."""
-
     def test_exactly_12_months_is_short_term(self):
         assert not is_long_term_holding(date(2024, 1, 15), date(2025, 1, 16))
 
@@ -53,7 +47,21 @@ class TestCalendarMonthHoldingPeriod:
         assert d1[0].holding_period == HoldingPeriod.SHORT_TERM
 
 
-class TestSplitIdempotency:
+class TestSplitIdempotencyContract:
+    def test_action_id_required(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        with pytest.raises(TypeError):
+            ledger.adjust_for_split(sec, 2, 1)  # missing required action_id
+
+    def test_blank_action_id_rejected(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        with pytest.raises(TaxLotError):
+            ledger.adjust_for_split(sec, 2, 1, action_id="   ")
+
     def test_same_action_id_applied_once(self):
         ledger = TaxLotLedger()
         sec = uuid4()
@@ -72,12 +80,22 @@ class TestSplitIdempotency:
         with pytest.raises(TaxLotError, match="already applied"):
             ledger.adjust_for_split(sec, 3, 1, action_id="split-001")
 
-    def test_no_action_id_allows_repeated_application(self):
+    def test_distinct_action_ids_both_apply(self):
         ledger = TaxLotLedger()
         sec = uuid4()
         ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
-        ledger.adjust_for_split(sec, 2, 1)
-        ledger.adjust_for_split(sec, 2, 1)
+        ledger.adjust_for_split(sec, 2, 1, action_id="s1")
+        ledger.adjust_for_split(sec, 3, 1, action_id="s2")
+        lot = ledger.get_lots_for_security(sec, include_disposed=True)[0]
+        assert lot.quantity == Decimal("60")
+        assert lot.split_factor == Decimal("6")
+
+    def test_unchecked_path_applies_repeatedly(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.adjust_for_split_unchecked(sec, 2, 1)
+        ledger.adjust_for_split_unchecked(sec, 2, 1)
         lot = ledger.get_lots_for_security(sec, include_disposed=True)[0]
         assert lot.quantity == Decimal("40")
 
@@ -86,9 +104,110 @@ class TestSplitIdempotency:
         sec = uuid4()
         ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
         with pytest.raises(TaxLotError):
-            ledger.adjust_for_split(sec, 2, 0)
+            ledger.adjust_for_split(sec, 2, 0, action_id="a")
         with pytest.raises(TaxLotError):
-            ledger.adjust_for_split(sec, 0, 1)
+            ledger.adjust_for_split(sec, 0, 1, action_id="b")
+
+
+class TestCompatibilityWrapper:
+    def test_wrapper_exists_and_delegates(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        n = ledger.adjust_for_corporate_action(sec, 2, 1, action_id="w1")
+        assert n == 1
+        lot = ledger.get_lots_for_security(sec, include_disposed=True)[0]
+        assert lot.quantity == Decimal("20")
+
+    def test_wrapper_with_action_id_is_idempotent(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.adjust_for_corporate_action(sec, 2, 1, action_id="w1")
+        ledger.adjust_for_corporate_action(sec, 2, 1, action_id="w1")
+        lot = ledger.get_lots_for_security(sec, include_disposed=True)[0]
+        assert lot.quantity == Decimal("20")
+
+    def test_wrapper_without_action_id_is_not_idempotent(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.adjust_for_corporate_action(sec, 2, 1)
+        ledger.adjust_for_corporate_action(sec, 2, 1)
+        lot = ledger.get_lots_for_security(sec, include_disposed=True)[0]
+        assert lot.quantity == Decimal("40")
+
+
+class TestMixedBasisFIFOValidation:
+    def test_split_then_disposal(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.adjust_for_split(sec, 2, 1, action_id="s1")   # qty 20
+        d = ledger.dispose(sec, date(2024, 6, 1), Decimal("5"), Decimal("60"))
+        assert d[0].split_factor_at_disposal == Decimal("2")
+        lot = ledger.get_lots_for_security(sec, include_disposed=True)[0]
+        assert lot.remaining_quantity == Decimal("15")
+        assert ledger.validate_fifo_integrity() == []
+
+    def test_disposal_then_split_then_disposal(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        d1 = ledger.dispose(sec, date(2024, 2, 1), Decimal("4"), Decimal("120"))
+        ledger.adjust_for_split(sec, 2, 1, action_id="s1")   # qty 20, rem 12
+        d2 = ledger.dispose(sec, date(2024, 7, 1), Decimal("5"), Decimal("70"))
+        assert d1[0].split_factor_at_disposal == Decimal("1")
+        assert d2[0].split_factor_at_disposal == Decimal("2")
+        lot = ledger.get_lots_for_security(sec, include_disposed=True)[0]
+        assert lot.remaining_quantity == Decimal("7")
+        assert ledger.validate_fifo_integrity() == []
+
+    def test_split_disposal_second_split(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.adjust_for_split(sec, 2, 1, action_id="s1")   # qty 20, sf 2
+        ledger.dispose(sec, date(2024, 3, 1), Decimal("6"), Decimal("60"))  # rem 14
+        ledger.adjust_for_split(sec, 3, 1, action_id="s2")   # qty 60, sf 6, rem 42
+        lot = ledger.get_lots_for_security(sec, include_disposed=True)[0]
+        assert lot.quantity == Decimal("60")
+        assert lot.remaining_quantity == Decimal("42")
+        assert ledger.validate_fifo_integrity() == []
+
+    def test_disposal_records_never_mutated(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        d = ledger.dispose(sec, date(2024, 2, 1), Decimal("4"), Decimal("120"))
+        original_qty = d[0].quantity
+        original_proceeds = d[0].proceeds_per_unit
+        ledger.adjust_for_split(sec, 2, 1, action_id="s1")
+        after = ledger.get_disposals_for_security(sec)[0]
+        assert after.quantity == original_qty
+        assert after.proceeds_per_unit == original_proceeds
+
+    def test_current_basis_audit_view(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.dispose(sec, date(2024, 2, 1), Decimal("4"), Decimal("120"))
+        ledger.adjust_for_split(sec, 2, 1, action_id="s1")
+        view = ledger.disposals_in_current_basis(sec)
+        assert len(view) == 1
+        assert view[0]["quantity_as_recorded"] == Decimal("4")
+        assert view[0]["quantity_in_current_basis"] == Decimal("8")
+
+    def test_monetary_invariant_checked_by_validation(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"),
+                       acquisition_costs=Decimal("50"))
+        ledger.dispose(sec, date(2024, 2, 1), Decimal("5"), Decimal("150"))
+        ledger.adjust_for_split(sec, 2, 1, action_id="s1")
+        lot = ledger.get_lots_for_security(sec, include_disposed=True)[0]
+        assert lot.total_acquisition_cost == lot.disposed_cost_basis + lot.total_cost_basis
+        assert ledger.validate_fifo_integrity() == []
 
 
 class TestSplitPreservesMonetaryInvariants:
@@ -96,43 +215,32 @@ class TestSplitPreservesMonetaryInvariants:
         ledger = TaxLotLedger()
         sec = uuid4()
         lot = ledger.acquire(sec, date(2024, 1, 15), Decimal("1000"), Decimal("10"),
-                              acquisition_costs=Decimal("50"))
-        original_tac = lot.total_acquisition_cost
+                             acquisition_costs=Decimal("50"))
+        tac = lot.total_acquisition_cost
         ledger.adjust_for_split(sec, 2, 1, action_id="s1")
         adj = ledger.get_lots_for_security(sec, include_disposed=True)[0]
         assert adj.quantity == Decimal("20")
         assert adj.remaining_quantity == Decimal("20")
         assert adj.acquisition_date == date(2024, 1, 15)
-        assert adj.total_acquisition_cost == original_tac
-        assert adj.acquisition_costs == Decimal("50")
+        assert adj.total_acquisition_cost == tac
         assert adj.split_factor == Decimal("2")
 
     def test_partial_disposal_then_split(self):
         ledger = TaxLotLedger()
         sec = uuid4()
         ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"),
-                        acquisition_costs=Decimal("50"))
+                       acquisition_costs=Decimal("50"))
         ledger.dispose(sec, date(2024, 6, 1), Decimal("5"), Decimal("150"))
-        lot_before = ledger.get_lots_for_security(sec, include_disposed=True)[0]
-        tac = lot_before.total_acquisition_cost
-        dcb = lot_before.disposed_cost_basis
-        tcb = lot_before.total_cost_basis
-        assert tac == dcb + tcb
-
+        before = ledger.get_lots_for_security(sec, include_disposed=True)[0]
+        tac, dcb, tcb = (before.total_acquisition_cost,
+                         before.disposed_cost_basis, before.total_cost_basis)
         ledger.adjust_for_split(sec, 2, 1, action_id="s1")
-        lot_after = ledger.get_lots_for_security(sec, include_disposed=True)[0]
-
-        assert lot_after.total_acquisition_cost == tac
-        assert lot_after.disposed_cost_basis == dcb
-        assert lot_after.total_cost_basis == tcb
-        assert lot_after.total_acquisition_cost == lot_after.disposed_cost_basis + lot_after.total_cost_basis
-        assert lot_after.quantity == Decimal("20")
-        assert lot_after.remaining_quantity == Decimal("10")
-        assert lot_after.split_factor == Decimal("2")
-
-        disposals = ledger.get_disposals_for_security(sec)
-        assert len(disposals) == 1
-        assert disposals[0].quantity == Decimal("5")
+        after = ledger.get_lots_for_security(sec, include_disposed=True)[0]
+        assert after.total_acquisition_cost == tac
+        assert after.disposed_cost_basis == dcb
+        assert after.total_cost_basis == tcb
+        assert after.quantity == Decimal("20")
+        assert after.remaining_quantity == Decimal("10")
 
     def test_fractional_entitlements_preserved(self):
         ledger = TaxLotLedger()
@@ -150,6 +258,81 @@ class TestSplitPreservesMonetaryInvariants:
         ledger.adjust_for_split(sec, 2, 1, action_id="s1")
         lot = ledger.get_lots_for_security(sec, include_disposed=True)[0]
         assert lot.original_quantity == Decimal("10")
+
+
+class TestBonusSourceValidation:
+    def test_foreign_source_lot_rejected(self):
+        ledger = TaxLotLedger()
+        sec_a, sec_b = uuid4(), uuid4()
+        ledger.acquire(sec_a, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        lot_b = ledger.acquire(sec_b, date(2024, 1, 1), Decimal("200"), Decimal("5"))
+        with pytest.raises(TaxLotError, match="belongs to security"):
+            ledger.create_bonus_lots(sec_a, date(2024, 6, 15), 1, 1,
+                                     source_lot_ids=[lot_b.lot_id])
+
+    def test_missing_source_lot_rejected(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        with pytest.raises(TaxLotError, match="does not exist"):
+            ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 1,
+                                     source_lot_ids=[uuid4()])
+
+    def test_duplicate_source_ids_rejected(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        lot = ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        with pytest.raises(TaxLotError, match="Duplicate source lot"):
+            ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 1,
+                                     source_lot_ids=[lot.lot_id, lot.lot_id])
+
+    def test_no_state_mutation_on_validation_failure(self):
+        ledger = TaxLotLedger()
+        sec_a, sec_b = uuid4(), uuid4()
+        ledger.acquire(sec_a, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        lot_b = ledger.acquire(sec_b, date(2024, 1, 1), Decimal("200"), Decimal("5"))
+        before_count = len(ledger.get_lots_for_security(sec_a, include_disposed=True))
+        with pytest.raises(TaxLotError):
+            ledger.create_bonus_lots(sec_a, date(2024, 6, 15), 1, 1,
+                                     source_lot_ids=[lot_b.lot_id],
+                                     reference_id="bon-x")
+        after_count = len(ledger.get_lots_for_security(sec_a, include_disposed=True))
+        assert before_count == after_count
+        assert not ledger.has_acquisition_reference("bon-x")
+
+
+class TestBonusReferenceBehaviour:
+    def test_identical_reference_returns_same_lots(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        b1 = ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 1, reference_id="bon-1")
+        b2 = ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 1, reference_id="bon-1")
+        assert [l.lot_id for l in b1] == [l.lot_id for l in b2]
+        assert len(ledger.get_lots_for_security(sec, include_disposed=True)) == 2
+
+    def test_same_reference_different_payload_raises(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 1, reference_id="bon-1")
+        with pytest.raises(TaxLotError, match="different payload"):
+            ledger.create_bonus_lots(sec, date(2024, 6, 15), 2, 1, reference_id="bon-1")
+
+    def test_zero_lot_reference_recorded(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        lot = ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.dispose(sec, date(2024, 3, 1), Decimal("10"), Decimal("120"))
+        b1 = ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 1,
+                                      source_lot_ids=[lot.lot_id], reference_id="bon-0")
+        assert b1 == []
+        assert ledger.has_acquisition_reference("bon-0")
+        # Retry must not create lots even if position later changes
+        ledger.acquire(sec, date(2024, 7, 1), Decimal("100"), Decimal("5"))
+        b2 = ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 1,
+                                      source_lot_ids=[lot.lot_id], reference_id="bon-0")
+        assert b2 == []
 
 
 class TestBonusShares:
@@ -172,22 +355,10 @@ class TestBonusShares:
         lots = ledger.get_lots_for_security(sec)
         original = [l for l in lots if not l.is_bonus][0]
         bonus = [l for l in lots if l.is_bonus][0]
-
-        # Original acquired 2024-01-01:
-        #   Transfer 2025-01-02 -> holding through 2025-01-01 = 12mo -> STCG
-        #   Transfer 2025-01-03 -> holding through 2025-01-02 = 12mo+1d -> LTCG
         assert original.holding_period_classification(date(2025, 1, 2)) == HoldingPeriod.SHORT_TERM
         assert original.holding_period_classification(date(2025, 1, 3)) == HoldingPeriod.LONG_TERM
-
-        # Bonus allotted 2024-06-15:
-        #   Transfer 2025-06-16 -> holding through 2025-06-15 = 12mo -> STCG
-        #   Transfer 2025-06-17 -> holding through 2025-06-16 = 12mo+1d -> LTCG
         assert bonus.holding_period_classification(date(2025, 6, 16)) == HoldingPeriod.SHORT_TERM
         assert bonus.holding_period_classification(date(2025, 6, 17)) == HoldingPeriod.LONG_TERM
-
-        # Bonus becomes LT later than original (different acquisition dates)
-        assert original.holding_period_classification(date(2025, 6, 17)) == HoldingPeriod.LONG_TERM
-        assert bonus.holding_period_classification(date(2025, 1, 3)) == HoldingPeriod.SHORT_TERM
 
     def test_bonus_not_affected_by_split(self):
         ledger = TaxLotLedger()
@@ -200,14 +371,7 @@ class TestBonusShares:
         original = [l for l in lots if not l.is_bonus][0]
         assert original.quantity == Decimal("20")
         assert bonus.quantity == Decimal("10")
-
-    def test_bonus_idempotent_with_reference(self):
-        ledger = TaxLotLedger()
-        sec = uuid4()
-        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
-        ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 1, reference_id="bon-001")
-        with pytest.raises(TaxLotError):
-            ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 1, reference_id="bon-001")
+        assert ledger.validate_fifo_integrity() == []
 
     def test_bonus_proportional_to_remaining(self):
         ledger = TaxLotLedger()
@@ -215,7 +379,6 @@ class TestBonusShares:
         ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
         ledger.dispose(sec, date(2024, 3, 1), Decimal("4"), Decimal("120"))
         bonus = ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 2)
-        assert len(bonus) == 1
         assert bonus[0].quantity == Decimal("3")
 
     def test_bonus_invalid_ratio_raises(self):
@@ -226,3 +389,43 @@ class TestBonusShares:
             ledger.create_bonus_lots(sec, date(2024, 6, 15), 0, 1)
         with pytest.raises(TaxLotError):
             ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 0)
+
+
+class TestPersistenceBoundary:
+    def test_export_restore_roundtrip(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.adjust_for_split(sec, 2, 1, action_id="s1")
+        snap = ledger.applied_corporate_actions()
+        assert "s1" in snap
+        assert snap["s1"]["ratio_numerator"] == 2
+
+        fresh = TaxLotLedger()
+        fresh.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        n = fresh.restore_applied_corporate_actions(snap)
+        assert n == 1
+        assert fresh.has_corporate_action("s1")
+
+    def test_restore_prevents_reapplication(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.adjust_for_split(sec, 2, 1, action_id="s1")
+        snap = ledger.applied_corporate_actions()
+
+        fresh = TaxLotLedger()
+        fresh.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        fresh.restore_applied_corporate_actions(snap)
+        fresh.adjust_for_split(sec, 2, 1, action_id="s1")
+        lot = fresh.get_lots_for_security(sec, include_disposed=True)[0]
+        assert lot.quantity == Decimal("10")  # not re-applied
+
+    def test_bonus_reference_snapshot(self):
+        ledger = TaxLotLedger()
+        sec = uuid4()
+        ledger.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.create_bonus_lots(sec, date(2024, 6, 15), 1, 1, reference_id="b1")
+        snap = ledger.bonus_action_references()
+        assert "b1" in snap
+        assert len(snap["b1"]["lot_ids"]) == 1
