@@ -1,21 +1,34 @@
 """FIFO tax lot ledger for dematerialized securities.
 
-Stage 2A-1 (revised):
-- Holding period uses calendar-month rule per ITD guidance: holding is
-  counted from acquisition date through the day immediately preceding
-  transfer. Acquisition on day D becomes LTCG on transfer date D+12months+2.
-- Split adjustments are idempotent via action_id deduplication.
-- Bonus shares create separate lots with allotment-date holding periods.
-- Historical Disposal records remain immutable in pre-adjustment units.
-- Monetary cost-basis invariants preserved through all adjustments.
+Stage 2A-1 (revision 3):
+- Holding period per ITD: counted from acquisition through the day immediately
+  preceding transfer. First LTCG transfer date = 12-month anniversary + 2 days.
+- Each Disposal records the split factor applicable at its own execution time,
+  so FIFO validation reconciles mixed share-unit histories correctly.
+- Split application requires a stable action_id (idempotent production API).
+  adjust_for_split_unchecked() is the explicit low-level, non-idempotent path.
+- adjust_for_corporate_action() is a SPLIT-ONLY compatibility wrapper.
+- Bonus shares are separate lots with allotment-date holding periods.
+- Monetary cost-basis invariants and historical Disposal records are immutable.
 
-All existing public methods, signatures, idempotency guards, FIFO validation,
-thread-safety behaviour and unrelated functionality are preserved.
+PERSISTENCE LIMITATION (issue 6):
+    Corporate-action deduplication state (_applied_ca_actions) and bonus
+    reference state (_bonus_refs) are IN-MEMORY ONLY. They do NOT survive
+    process restart. This module deliberately does not invent a persistence
+    layer. Callers that replay or restart MUST either:
+      (a) persist applied_corporate_actions() / bonus_action_references() to
+          their own durable ledger and rehydrate via the restore_* methods
+          before replaying actions, or
+      (b) guarantee durable deduplication upstream.
+    A warning is logged on every split applied without durable acknowledgement.
+
+All other public methods, signatures, idempotency guards, FIFO ordering,
+thread-safety, Decimal precision and cost allocation are preserved.
 """
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from typing import List, Optional, Dict, Tuple
+from typing import List, Optional, Dict, Tuple, Any
 from uuid import UUID, uuid4
 from dataclasses import dataclass, field, replace
 import logging
@@ -29,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 
 def _add_months(d: date, months: int) -> date:
-    """Add calendar months to a date, clamping day to valid range."""
+    """Add calendar months, clamping day to the target month's last valid day."""
     month = d.month - 1 + months
     year = d.year + month // 12
     month = month % 12 + 1
@@ -39,43 +52,27 @@ def _add_months(d: date, months: int) -> date:
 
 
 def is_long_term_holding(acquisition_date: date, disposal_date: date) -> bool:
-    """True if holding period exceeds 12 calendar months per ITD rules.
+    """True if holding exceeds 12 calendar months per ITD guidance.
 
-    Holding is counted from acquisition date through the day immediately
-    preceding the transfer date. A transfer on day T means holding covers
-    acquisition_date through T-1 inclusive.
-
-    For LTCG, the holding must exceed 12 calendar months, meaning:
-      disposal_date >= _add_months(acquisition_date, 12) + timedelta(days=2)
+    Holding covers acquisition_date through (disposal_date - 1 day) inclusive.
+    Exactly 12 months is SHORT_TERM; the first LTCG transfer date is the
+    12-month anniversary plus two days.
 
     Examples:
-        Acquired 15-Jan-2024:
-          Transfer 16-Jan-2025 -> holding 15-Jan-24..15-Jan-25 = 12mo -> STCG
-          Transfer 17-Jan-2025 -> holding 15-Jan-24..16-Jan-25 = 12mo+1d -> LTCG
-        Acquired 29-Feb-2024:
-          Transfer 1-Mar-2025  -> holding 29-Feb-24..28-Feb-25 = 12mo -> STCG
-          Transfer 2-Mar-2025  -> holding 29-Feb-24..1-Mar-25  = 12mo+1d -> LTCG
-        Acquired 31-Jan-2024:
-          Transfer 1-Feb-2025  -> holding 31-Jan-24..31-Jan-25 = 12mo -> STCG
-          Transfer 2-Feb-2025  -> holding 31-Jan-24..1-Feb-25  = 12mo+1d -> LTCG
-        Acquired 1-Jan-2020:
-          Transfer 2-Jan-2021  -> holding 1-Jan-20..1-Jan-21 = 12mo -> STCG
-          Transfer 3-Jan-2021  -> holding 1-Jan-20..2-Jan-21 = 12mo+1d -> LTCG
+        Acquired 15-Jan-2024: transfer 16-Jan-2025 -> STCG; 17-Jan-2025 -> LTCG
+        Acquired 29-Feb-2024: transfer 1-Mar-2025  -> STCG; 2-Mar-2025  -> LTCG
+        Acquired 31-Jan-2024: transfer 1-Feb-2025  -> STCG; 2-Feb-2025  -> LTCG
+        Acquired 1-Jan-2020:  transfer 2-Jan-2021  -> STCG; 3-Jan-2021  -> LTCG
     """
-    twelve_months_anniversary = _add_months(acquisition_date, 12)
-    first_ltcg_transfer_date = twelve_months_anniversary + timedelta(days=2)
+    anniversary = _add_months(acquisition_date, 12)
+    first_ltcg_transfer_date = anniversary + timedelta(days=2)
     return disposal_date >= first_ltcg_transfer_date
 
 
 def days_until_ltcg(acquisition_date: date, as_of: date) -> int:
-    """Days until a transfer on as_of would qualify as LTCG.
-
-    Returns 0 if a transfer today qualifies as LTCG.
-    Returns positive N if N more days of holding are needed.
-    Returns negative if already well past the boundary.
-    """
-    twelve_months_anniversary = _add_months(acquisition_date, 12)
-    first_ltcg_transfer_date = twelve_months_anniversary + timedelta(days=2)
+    """Days until a transfer on as_of would qualify as LTCG (0 == qualifies today)."""
+    anniversary = _add_months(acquisition_date, 12)
+    first_ltcg_transfer_date = anniversary + timedelta(days=2)
     return (first_ltcg_transfer_date - as_of).days
 
 
@@ -83,20 +80,9 @@ def days_until_ltcg(acquisition_date: date, as_of: date) -> int:
 class TaxLot:
     """Immutable tax lot representing a specific acquisition.
 
-    Attributes:
-        lot_id: Unique identifier for this lot
-        security_id: Security identifier
-        acquisition_date: Date of acquisition (or allotment for bonus shares)
-        acquisition_price: Price per unit at acquisition (0 for bonus shares)
-        quantity: Current quantity (adjusted for splits; original for bonus)
-        remaining_quantity: Quantity still held (adjusted for splits)
-        acquisition_costs: Total acquisition costs (monetary, unchanged by splits)
-        stt_paid_on_acquisition: Whether STT was paid
-        fifo_rank: Rank for FIFO ordering (lower = older)
-        reference_id: External reference for idempotent acquisition
-        disposed_cost_basis: Monetary cost allocated to historical disposals
-        split_factor: Cumulative split multiplier (Decimal("1") if no splits)
-        is_bonus: True if this lot represents bonus shares
+    quantity / remaining_quantity are expressed in the CURRENT share basis
+    (i.e. after all applied splits). original_quantity recovers the pre-split
+    acquisition quantity. Monetary fields are never changed by splits.
     """
     lot_id: UUID
     security_id: UUID
@@ -119,7 +105,7 @@ class TaxLot:
 
     @property
     def cost_basis_per_unit(self) -> Decimal:
-        """Display-only rounded cost basis per unit."""
+        """Display-only rounded cost basis per unit (not used for disposals)."""
         if self.quantity == 0:
             return Decimal('0')
         total_cost = (self.acquisition_price * self.quantity) + self.acquisition_costs
@@ -135,7 +121,7 @@ class TaxLot:
 
     @property
     def original_quantity(self) -> Decimal:
-        """Original acquisition quantity before any split adjustments."""
+        """Acquisition quantity before any split adjustments."""
         if self.split_factor == Decimal('1'):
             return self.quantity
         return self.quantity / self.split_factor
@@ -144,13 +130,11 @@ class TaxLot:
         return (as_of - self.acquisition_date).days
 
     def holding_period_classification(self, as_of: date) -> HoldingPeriod:
-        """Classify using calendar-month rule per ITD guidance."""
         if is_long_term_holding(self.acquisition_date, as_of):
             return HoldingPeriod.LONG_TERM
         return HoldingPeriod.SHORT_TERM
 
     def days_to_ltcg(self, as_of: date) -> int:
-        """Days until a transfer on as_of would qualify as LTCG."""
         return days_until_ltcg(self.acquisition_date, as_of)
 
     def is_fully_disposed(self) -> bool:
@@ -159,7 +143,13 @@ class TaxLot:
 
 @dataclass(frozen=True)
 class Disposal:
-    """Record of a disposal from a tax lot. Immutable once created."""
+    """Immutable record of a disposal from a tax lot.
+
+    quantity and proceeds_per_unit are in the share basis / price basis that
+    applied AT THE TIME of the disposal. split_factor_at_disposal records the
+    lot's cumulative split factor at that moment so the quantity can later be
+    reconciled into any other share basis without mutating this record.
+    """
     disposal_id: UUID
     lot_id: UUID
     disposal_date: date
@@ -169,6 +159,7 @@ class Disposal:
     realized_gain_loss: Decimal
     holding_period: HoldingPeriod
     reference_id: Optional[str] = None
+    split_factor_at_disposal: Decimal = Decimal('1')
 
     @property
     def total_proceeds(self) -> Decimal:
@@ -178,18 +169,25 @@ class Disposal:
     def cost_basis(self) -> Decimal:
         return self.total_proceeds - self.realized_gain_loss - self.disposal_costs
 
+    def quantity_in_basis(self, target_split_factor: Decimal) -> Decimal:
+        """Express this disposal's quantity in another share basis."""
+        at = self.split_factor_at_disposal
+        if at == 0:
+            at = Decimal('1')
+        return self.quantity * (target_split_factor / at)
+
 
 class TaxLotLedger:
     """FIFO tax lot ledger for dematerialized securities.
 
-    Key invariants:
-    - Lots are never deleted, only marked as fully disposed
-    - FIFO ordering is strictly enforced
-    - All disposals create immutable Disposal records
-    - Cost basis includes all acquisition costs
+    Invariants:
+    - Lots are never deleted, only marked fully disposed.
+    - FIFO ordering strictly enforced by fifo_rank.
+    - Every disposal creates an immutable Disposal record.
     - Monetary amounts (acquisition_costs, disposed_cost_basis) are never
-      changed by corporate-action adjustments
-    - Historical Disposal records preserve pre-adjustment share units
+      altered by corporate-action adjustments.
+    - Historical Disposal records are never mutated; basis reconciliation is
+      computed from split_factor_at_disposal.
     """
 
     def __init__(self, lot_method: TaxLotMethod = TaxLotMethod.FIFO):
@@ -201,11 +199,74 @@ class TaxLotLedger:
         self._acq_refs: Dict[str, Tuple[Tuple, UUID]] = {}
         self._disp_refs: Dict[str, Tuple[Tuple, List[UUID]]] = {}
         self._applied_ca_actions: Dict[str, Tuple[Tuple, int]] = {}
+        self._bonus_refs: Dict[str, Tuple[Tuple, List[UUID]]] = {}
         self._lots: Dict[UUID, TaxLot] = {}
         self._disposals: List[Disposal] = []
         self._fifo_counters: Dict[UUID, int] = {}
         self._acquisition_history: List[TaxLot] = []
+        self._durable_dedup_acknowledged = False
 
+    # ------------------------------------------------------------------
+    # Persistence boundary (issue 6)
+    # ------------------------------------------------------------------
+    def acknowledge_durable_dedup(self) -> None:
+        """Caller asserts it persists/restores action dedup state durably.
+
+        Suppresses the in-memory-only warning. Does NOT create persistence.
+        """
+        with self._lock:
+            self._durable_dedup_acknowledged = True
+
+    def applied_corporate_actions(self) -> Dict[str, Dict[str, Any]]:
+        """Serializable snapshot of applied split actions for caller persistence."""
+        with self._lock:
+            out: Dict[str, Dict[str, Any]] = {}
+            for action_id, (payload, count) in self._applied_ca_actions.items():
+                sec, num, den = payload
+                out[action_id] = {
+                    "security_id": str(sec),
+                    "ratio_numerator": num,
+                    "ratio_denominator": den,
+                    "lots_adjusted": count,
+                }
+            return out
+
+    def restore_applied_corporate_actions(self, snapshot: Dict[str, Dict[str, Any]]) -> int:
+        """Rehydrate split dedup state from a caller-owned durable record.
+
+        Must be called BEFORE replaying actions after a restart, otherwise
+        previously applied splits would be applied again.
+        """
+        restored = 0
+        with self._lock:
+            for action_id, rec in snapshot.items():
+                payload = (UUID(rec["security_id"]),
+                           int(rec["ratio_numerator"]),
+                           int(rec["ratio_denominator"]))
+                self._applied_ca_actions[action_id] = (payload, int(rec["lots_adjusted"]))
+                restored += 1
+            self._durable_dedup_acknowledged = True
+        return restored
+
+    def bonus_action_references(self) -> Dict[str, Dict[str, Any]]:
+        """Serializable snapshot of bonus action references."""
+        with self._lock:
+            out: Dict[str, Dict[str, Any]] = {}
+            for ref, (payload, lot_ids) in self._bonus_refs.items():
+                sec, allot, num, den, fv = payload
+                out[ref] = {
+                    "security_id": str(sec),
+                    "allotment_date": allot.isoformat(),
+                    "ratio_numerator": num,
+                    "ratio_denominator": den,
+                    "face_value": str(fv),
+                    "lot_ids": [str(i) for i in lot_ids],
+                }
+            return out
+
+    # ------------------------------------------------------------------
+    # Acquisitions
+    # ------------------------------------------------------------------
     def acquire(self, security_id: UUID, acquisition_date: date,
                 price: Decimal, quantity: Decimal,
                 acquisition_costs: Decimal = Decimal('0'),
@@ -249,45 +310,62 @@ class TaxLotLedger:
                 self._acq_refs[reference_id] = (payload, lot.lot_id)
 
         logger.info(f"Acquired {quantity} units of {security_id} at {price} "
-                     f"(lot {lot.lot_id}, rank {lot.fifo_rank})")
+                    f"(lot {lot.lot_id}, rank {lot.fifo_rank})")
         return lot
 
+    # ------------------------------------------------------------------
+    # Bonus issues (issue 4 + 5)
+    # ------------------------------------------------------------------
     def create_bonus_lots(self, security_id: UUID, allotment_date: date,
-                           bonus_ratio_numerator: int, bonus_ratio_denominator: int,
-                           source_lot_ids: Optional[List[UUID]] = None,
-                           face_value: Decimal = Decimal('0'),
-                           reference_id: Optional[str] = None) -> List[TaxLot]:
+                          bonus_ratio_numerator: int, bonus_ratio_denominator: int,
+                          source_lot_ids: Optional[List[UUID]] = None,
+                          face_value: Decimal = Decimal('0'),
+                          reference_id: Optional[str] = None) -> List[TaxLot]:
         """Create separate tax lots for bonus shares.
 
-        Bonus shares have their own holding period starting from allotment_date.
-        Cost = face_value (typically 0 for fully-paid bonus issues).
-        Each source lot generates a proportional bonus lot.
+        Bonus holding period starts on allotment_date (NOT the original
+        acquisition date). Cost basis is face_value (typically 0).
 
-        Args:
-            security_id: Security identifier
-            allotment_date: Date of bonus allotment (holding period starts here)
-            bonus_ratio_numerator: Bonus shares received per denominator shares held
-            bonus_ratio_denominator: Shares held per bonus entitlement
-            source_lot_ids: Specific lots to compute bonus from (None = all active)
-            face_value: Per-share face value (cost basis for bonus shares)
-            reference_id: Idempotency reference
+        Idempotency: same reference_id + identical payload returns the
+        previously created lots. Same reference_id + different payload raises
+        TaxLotError. The reference is recorded even when zero lots result, so
+        a retry cannot later create unintended lots.
 
-        Returns:
-            List of newly created bonus TaxLots
+        All source_lot_ids are validated before any state is mutated.
         """
         if bonus_ratio_denominator <= 0 or bonus_ratio_numerator <= 0:
             raise TaxLotError("Bonus ratio numerator and denominator must be positive")
+        if face_value < 0:
+            raise TaxLotError(f"Face value cannot be negative, got {face_value}")
 
+        payload = (security_id, allotment_date, bonus_ratio_numerator,
+                   bonus_ratio_denominator, face_value)
         multiplier = Decimal(bonus_ratio_numerator) / Decimal(bonus_ratio_denominator)
 
         with self._lock:
-            if reference_id is not None and reference_id in self._acq_refs:
-                raise TaxLotError(
-                    f"Bonus reference {reference_id!r} already used")
+            if reference_id is not None and reference_id in self._bonus_refs:
+                prev_payload, prev_ids = self._bonus_refs[reference_id]
+                if prev_payload != payload:
+                    raise TaxLotError(
+                        f"Bonus reference {reference_id!r} already recorded with a "
+                        f"different payload (accounting integrity violation)")
+                return [self._lots[i] for i in prev_ids if i in self._lots]
 
+            # Validate ALL sources before mutating anything (issue 4).
             if source_lot_ids is not None:
+                seen: set = set()
+                for lid in source_lot_ids:
+                    if lid in seen:
+                        raise TaxLotError(f"Duplicate source lot id {lid} in bonus action")
+                    seen.add(lid)
+                    if lid not in self._lots:
+                        raise TaxLotError(f"Source lot {lid} does not exist")
+                    if self._lots[lid].security_id != security_id:
+                        raise TaxLotError(
+                            f"Source lot {lid} belongs to security "
+                            f"{self._lots[lid].security_id}, not {security_id}")
                 source_lots = [self._lots[lid] for lid in source_lot_ids
-                                if lid in self._lots and not self._lots[lid].is_fully_disposed()]
+                               if not self._lots[lid].is_fully_disposed()]
             else:
                 source_lots = [l for l in self._lots.values()
                                if l.security_id == security_id and not l.is_fully_disposed()]
@@ -317,15 +395,18 @@ class TaxLotLedger:
                 self._acquisition_history.append(bonus_lot)
                 bonus_lots.append(bonus_lot)
 
-            if reference_id is not None and bonus_lots:
-                payload = (security_id, allotment_date, bonus_ratio_numerator,
-                           bonus_ratio_denominator, face_value)
-                self._acq_refs[reference_id] = (payload, bonus_lots[0].lot_id)
+            # Record reference even when zero lots were produced (issue 5).
+            if reference_id is not None:
+                self._bonus_refs[reference_id] = (
+                    payload, [b.lot_id for b in bonus_lots])
 
         logger.info(f"Created {len(bonus_lots)} bonus lots for {security_id} "
-                     f"({bonus_ratio_numerator}:{bonus_ratio_denominator})")
+                    f"({bonus_ratio_numerator}:{bonus_ratio_denominator})")
         return bonus_lots
 
+    # ------------------------------------------------------------------
+    # Disposals
+    # ------------------------------------------------------------------
     def dispose(self, security_id: UUID, disposal_date: date,
                 quantity: Decimal, proceeds_per_unit: Decimal,
                 disposal_costs: Decimal = Decimal('0'),
@@ -407,7 +488,8 @@ class TaxLotLedger:
                     disposal_costs=lot_disposal_costs,
                     realized_gain_loss=realized,
                     holding_period=holding_period,
-                    reference_id=reference_id)
+                    reference_id=reference_id,
+                    split_factor_at_disposal=lot.split_factor)
                 disposals.append(disposal)
                 self._disposals.append(disposal)
 
@@ -424,21 +506,44 @@ class TaxLotLedger:
             logger.info(f"Disposed {quantity} units of {security_id} across {len(disposals)} lots")
             return disposals
 
+    # ------------------------------------------------------------------
+    # Splits (issue 3 + 6)
+    # ------------------------------------------------------------------
     def adjust_for_split(self, security_id: UUID,
-                          ratio_numerator: int, ratio_denominator: int,
-                          action_id: Optional[str] = None) -> int:
-        """Adjust all lots for a stock split.
+                         ratio_numerator: int, ratio_denominator: int,
+                         action_id: str) -> int:
+        """Idempotent production split API. action_id is REQUIRED.
 
-        Idempotent when action_id is provided: same action_id + same ratio
-        returns cached result without re-applying. Same action_id + different
-        ratio raises TaxLotError.
+        Same action_id + same payload returns the cached count without
+        re-applying. Same action_id + different payload raises TaxLotError.
+        Distinct action_ids apply independently (legitimate repeated splits).
 
-        Preserves monetary amounts (acquisition_costs, disposed_cost_basis).
-        Historical Disposal records remain unchanged in pre-split units.
-        Bonus shares (is_bonus=True) are NOT adjusted by splits.
-
-        Returns number of lots adjusted.
+        Dedup state is in-memory; see module PERSISTENCE LIMITATION.
         """
+        if action_id is None or not str(action_id).strip():
+            raise TaxLotError(
+                "action_id is required for adjust_for_split(). Use "
+                "adjust_for_split_unchecked() only for deliberate low-level replay.")
+        return self._apply_split(security_id, ratio_numerator, ratio_denominator,
+                                 action_id=str(action_id))
+
+    def adjust_for_split_unchecked(self, security_id: UUID,
+                                   ratio_numerator: int,
+                                   ratio_denominator: int) -> int:
+        """LOW-LEVEL, NON-IDEMPOTENT split application.
+
+        Applies the split every time it is called. Calling twice doubles twice.
+        Intended only for controlled reconstruction/replay where the caller
+        already guarantees exactly-once application.
+        """
+        logger.warning(
+            "adjust_for_split_unchecked() applied %s:%s to %s WITHOUT idempotency "
+            "protection; caller must guarantee exactly-once application",
+            ratio_numerator, ratio_denominator, security_id)
+        return self._apply_split(security_id, ratio_numerator, ratio_denominator, None)
+
+    def _apply_split(self, security_id: UUID, ratio_numerator: int,
+                     ratio_denominator: int, action_id: Optional[str]) -> int:
         if ratio_denominator <= 0 or ratio_numerator <= 0:
             raise TaxLotError("Split ratio numerator and denominator must be positive")
 
@@ -454,6 +559,13 @@ class TaxLotLedger:
                     f"Action {action_id!r} already applied with ratio "
                     f"{prev_payload[1]}:{prev_payload[2]}, cannot reapply as "
                     f"{ratio_numerator}:{ratio_denominator}")
+
+            if action_id is not None and not self._durable_dedup_acknowledged:
+                logger.warning(
+                    "Split action %s recorded in-memory only. Persist "
+                    "applied_corporate_actions() and restore before replay, or call "
+                    "acknowledge_durable_dedup() if dedup is guaranteed upstream.",
+                    action_id)
 
             multiplier = Decimal(ratio_numerator) / Decimal(ratio_denominator)
             adjusted = 0
@@ -473,10 +585,10 @@ class TaxLotLedger:
                     lot, quantity=new_qty, remaining_quantity=new_remaining,
                     acquisition_price=new_price, split_factor=new_split_factor)
 
-                assert updated.total_acquisition_cost == lot.total_acquisition_cost, \
-                    f"Split broke cost invariant for lot {lot_id}"
-                assert updated.disposed_cost_basis == lot.disposed_cost_basis, \
-                    f"Split changed disposed_cost_basis for lot {lot_id}"
+                if updated.total_acquisition_cost != lot.total_acquisition_cost:
+                    raise TaxLotError(f"Split broke cost invariant for lot {lot_id}")
+                if updated.disposed_cost_basis != lot.disposed_cost_basis:
+                    raise TaxLotError(f"Split changed disposed_cost_basis for lot {lot_id}")
 
                 self._lots[lot_id] = updated
                 adjusted += 1
@@ -485,16 +597,47 @@ class TaxLotLedger:
                 self._applied_ca_actions[action_id] = (payload, adjusted)
 
             logger.info(f"Split {ratio_numerator}:{ratio_denominator} for {security_id}: "
-                         f"{adjusted} lots adjusted (action_id={action_id})")
+                        f"{adjusted} lots adjusted (action_id={action_id})")
             return adjusted
 
+    def adjust_for_corporate_action(self, security_id: UUID,
+                                    ratio_numerator: int,
+                                    ratio_denominator: int,
+                                    action_id: Optional[str] = None) -> int:
+        """SPLIT-ONLY compatibility wrapper (restored public API).
+
+        This method supports STOCK SPLITS ONLY. It does NOT implement bonus
+        issues, rights issues, mergers, demergers or any other corporate action.
+        For bonus issues use create_bonus_lots(). Other action types are
+        deliberately unimplemented and must not be routed here.
+
+        With action_id: delegates to the idempotent adjust_for_split().
+        Without action_id: delegates to adjust_for_split_unchecked() and logs a
+        warning — idempotency is NOT provided in that case.
+        """
+        if action_id is not None:
+            return self.adjust_for_split(security_id, ratio_numerator,
+                                         ratio_denominator, action_id=action_id)
+        logger.warning(
+            "adjust_for_corporate_action() called without action_id for %s; "
+            "delegating to non-idempotent split path", security_id)
+        return self.adjust_for_split_unchecked(security_id, ratio_numerator,
+                                               ratio_denominator)
+
+    # ------------------------------------------------------------------
+    # Reference helpers
+    # ------------------------------------------------------------------
     def has_acquisition_reference(self, reference_id: str) -> bool:
         with self._lock:
-            return reference_id in self._acq_refs
+            return reference_id in self._acq_refs or reference_id in self._bonus_refs
 
     def has_disposal_reference(self, reference_id: str) -> bool:
         with self._lock:
             return reference_id in self._disp_refs
+
+    def has_corporate_action(self, action_id: str) -> bool:
+        with self._lock:
+            return action_id in self._applied_ca_actions
 
     def get_disposals_by_reference(self, reference_id: str) -> List[Disposal]:
         with self._lock:
@@ -538,6 +681,27 @@ class TaxLotLedger:
         disposals.sort(key=lambda d: d.disposal_date)
         return disposals
 
+    def disposals_in_current_basis(self, security_id: UUID) -> List[Dict[str, Any]]:
+        """Audit view: each historical disposal reconciled into current share units.
+
+        Historical Disposal records are NOT modified.
+        """
+        out: List[Dict[str, Any]] = []
+        for d in self.get_disposals_for_security(security_id):
+            lot = self._lots.get(d.lot_id)
+            if lot is None:
+                continue
+            out.append({
+                "disposal_id": d.disposal_id,
+                "lot_id": d.lot_id,
+                "disposal_date": d.disposal_date,
+                "quantity_as_recorded": d.quantity,
+                "split_factor_at_disposal": d.split_factor_at_disposal,
+                "current_split_factor": lot.split_factor,
+                "quantity_in_current_basis": d.quantity_in_basis(lot.split_factor),
+            })
+        return out
+
     def get_realized_gains_losses(self, security_id: Optional[UUID] = None,
                                   start_date: Optional[date] = None,
                                   end_date: Optional[date] = None) -> Dict[str, Decimal]:
@@ -564,27 +728,40 @@ class TaxLotLedger:
                     result['long_term_loss'] += abs(disposal.realized_gain_loss)
         return result
 
+    # ------------------------------------------------------------------
+    # Integrity (issue 1)
+    # ------------------------------------------------------------------
     def validate_fifo_integrity(self) -> List[str]:
-        errors = []
+        """Validate FIFO ordering and per-disposal share-basis reconciliation."""
+        errors: List[str] = []
         lots_by_security: Dict[UUID, List[TaxLot]] = {}
         for lot in self._lots.values():
             lots_by_security.setdefault(lot.security_id, []).append(lot)
+
         for security_id, lots in lots_by_security.items():
             sorted_lots = sorted(lots, key=lambda l: (l.acquisition_date, l.fifo_rank))
             expected_rank = 1
             for lot in sorted_lots:
                 if lot.fifo_rank != expected_rank:
                     errors.append(f"Security {security_id}: Expected rank {expected_rank}, "
-                                   f"got {lot.fifo_rank} for lot {lot.lot_id}")
+                                  f"got {lot.fifo_rank} for lot {lot.lot_id}")
                 expected_rank += 1
+
+        disposals_by_lot: Dict[UUID, List[Disposal]] = {}
+        for d in self._disposals:
+            disposals_by_lot.setdefault(d.lot_id, []).append(d)
+
         for lot in self._lots.values():
-            disposed_qty = sum(d.quantity for d in self._disposals if d.lot_id == lot.lot_id)
-            if lot.split_factor != Decimal('1') and not lot.is_bonus:
-                disposed_qty_adjusted = disposed_qty * lot.split_factor
-            else:
-                disposed_qty_adjusted = disposed_qty
-            expected_remaining = lot.quantity - disposed_qty_adjusted
+            disposed_current = Decimal('0')
+            for d in disposals_by_lot.get(lot.lot_id, []):
+                disposed_current += d.quantity_in_basis(lot.split_factor)
+            expected_remaining = lot.quantity - disposed_current
             if abs(lot.remaining_quantity - expected_remaining) > Decimal('0.0001'):
-                errors.append(f"Lot {lot.lot_id}: Remaining quantity mismatch. "
-                               f"Expected {expected_remaining}, got {lot.remaining_quantity}")
+                errors.append(
+                    f"Lot {lot.lot_id}: Remaining quantity mismatch. "
+                    f"Expected {expected_remaining}, got {lot.remaining_quantity}")
+
+            if lot.total_acquisition_cost != lot.disposed_cost_basis + lot.total_cost_basis:
+                errors.append(f"Lot {lot.lot_id}: Monetary cost-basis invariant violated")
+
         return errors
