@@ -100,25 +100,22 @@ class TaxAwarePnLComputer:
                     price_per_share: Decimal) -> List[ClosedTradePnL]:
         sec_id = _symbol_to_uuid(symbol)
         try:
-            disposals = self.ledger.dispose(sec_id, trade_date, Decimal(quantity),
-                                            price_per_share)
+            disposals = self.ledger.dispose(
+                sec_id, trade_date, Decimal(quantity), price_per_share)
         except Exception:
             return []
-                        closed: List[ClosedTradePnL] = []
+        closed: List[ClosedTradePnL] = []
         for d in disposals:
             lot = self.ledger._lots.get(d.lot_id)
             if lot is None:
                 continue
-
             entry_price = lot.acquisition_price
             qty_int = int(d.quantity)
             gross = d.realized_gain_loss
             is_lt = (d.holding_period.value == "long_term")
             gain_type = GainType.LTCG if is_lt else GainType.STCG
-
             actual_cost = d.cost_basis
             proceeds = d.total_proceeds
-
             if is_lt and lot.acquisition_date < GRANDFATHERING_CUTOFF:
                 fmv = self._fmv_map.get((symbol, lot.acquisition_date))
                 statutory_cost = grandfathered_cost_of_acquisition(
@@ -126,10 +123,10 @@ class TaxAwarePnLComputer:
                 taxable_gain = max(Decimal("0"), proceeds - statutory_cost)
             else:
                 taxable_gain = max(Decimal("0"), gross)
-
             if is_lt:
                 rate = ltcg_rate_for(trade_date)
-                fy_year = trade_date.year if trade_date.month >= 4 else trade_date.year - 1
+                fy_year = (trade_date.year if trade_date.month >= 4
+                           else trade_date.year - 1)
                 threshold = ltcg_threshold_for_fy(fy_year)
                 cumulative = self._fy_ltcg_gains + taxable_gain
                 if cumulative <= threshold:
@@ -142,13 +139,13 @@ class TaxAwarePnLComputer:
             else:
                 rate = stcg_rate_for(trade_date)
                 taxed_gain = taxable_gain
-
             tax_before_surcharge = (taxed_gain * rate).quantize(Decimal("0.01"))
-            surcharge = (tax_before_surcharge * SURCHARGE_CAP_RATE).quantize(Decimal("0.01"))
-            cess = ((tax_before_surcharge + surcharge) * CESS_RATE).quantize(Decimal("0.01"))
+            surcharge = (tax_before_surcharge * SURCHARGE_CAP_RATE).quantize(
+                Decimal("0.01"))
+            cess = ((tax_before_surcharge + surcharge) * CESS_RATE).quantize(
+                Decimal("0.01"))
             total_tax = tax_before_surcharge + surcharge + cess
             net_after_tax = gross - total_tax
-
             tc = TaxComputation(
                 gain_type=gain_type,
                 gross_gain=gross,
@@ -158,34 +155,39 @@ class TaxAwarePnLComputer:
                 cess=cess,
                 total_tax=total_tax,
                 net_gain_after_tax=net_after_tax,
-                effective_tax_rate=(total_tax / gross).quantize(Decimal("0.0001"))
-                    if gross > 0 else Decimal("0"),
+                effective_tax_rate=(
+                    (total_tax / gross).quantize(Decimal("0.0001"))
+                    if gross > 0 else Decimal("0")),
             )
-
             trade = ClosedTradePnL(
-                symbol=symbol, quantity=qty_int,
-                entry_date=lot.acquisition_date, entry_price=entry_price,
-                exit_date=trade_date, exit_price=price_per_share,
-                gross_pnl=gross, gain_type=gain_type,
-                tax_computation=tc, net_pnl_after_tax=net_after_tax,
+                symbol=symbol,
+                quantity=qty_int,
+                entry_date=lot.acquisition_date,
+                entry_price=entry_price,
+                exit_date=trade_date,
+                exit_price=price_per_share,
+                gross_pnl=gross,
+                gain_type=gain_type,
+                tax_computation=tc,
+                net_pnl_after_tax=net_after_tax,
             )
             closed.append(trade)
             self._closed_trades.append(trade)
-
         return closed
 
     def get_portfolio_summary(self) -> PortfolioTaxSummary:
         total_gross = sum(t.gross_pnl for t in self._closed_trades)
-        stcg_trades = [t for t in self._closed_trades if t.gain_type == GainType.STCG]
-        ltcg_trades = [t for t in self._closed_trades if t.gain_type == GainType.LTCG]
+        stcg_trades = [t for t in self._closed_trades
+                       if t.gain_type == GainType.STCG]
+        ltcg_trades = [t for t in self._closed_trades
+                       if t.gain_type == GainType.LTCG]
         total_stcg_tax = sum(t.tax_computation.total_tax for t in stcg_trades)
         total_ltcg_tax = sum(t.tax_computation.total_tax for t in ltcg_trades)
         total_tax = total_stcg_tax + total_ltcg_tax
         total_net = total_gross - total_tax
-
         threshold = Decimal("125000")
-        utilized = min(sum(max(t.gross_pnl, 0) for t in ltcg_trades), threshold)
-
+        utilized = min(
+            sum(max(t.gross_pnl, 0) for t in ltcg_trades), threshold)
         return PortfolioTaxSummary(
             total_gross_pnl=total_gross,
             total_stcg_tax=total_stcg_tax,
