@@ -3,199 +3,184 @@
 Does NOT auto-download. Operator supplies files via load_from_path/load_from_bytes.
 Licence: NSE Market Data Sharing & Usage Policy applies.
 
-Stage 1 (D10): UDiFF FinInstrmId is an exchange instrument code, NOT an ISIN.
-It is never used as an ISIN. ISINs are structurally validated; a missing/invalid
-ISIN leaves identity UNRESOLVED (isin=None) and the raw row is retained for
-reconciliation rather than fabricating an identifier.
+Batch 1A correctness contract (defect D17):
+- ALL series retained as raw observations; eligibility applied DOWNSTREAM.
+- Missing/invalid REQUIRED numerics -> structured ParseErrorRecord, row excluded;
+  NEVER coerced to 0. Optional fields -> None.
+- ISIN validated structurally + ISO 6166 checksum. FinInstrmId is never an ISIN.
+  Missing/invalid ISIN -> identity UNRESOLVED (isin=None), raw row retained.
+- available_at tz-aware (IST UTC+05:30). EOD publication time is a CONSERVATIVE,
+  DOCUMENTED APPROXIMATION (default 19:00 IST), configurable, flagged by engine.
+- Internal trade date (TIMESTAMP / TradDt) labels observations when present; engine
+  quarantines files whose internal date differs from the requested date.
 """
-
-from datetime import date, datetime
+from datetime import date, datetime, time, timezone, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Tuple
 from pathlib import Path
-import csv
-import io
-import logging
-
+import csv, io, logging
 from quant_next.truth.providers.base import (
     MarketDataProvider, RawObservation, ProviderMetadata,
-    DataProvenance, ExchangeCode,
+    DataProvenance, ExchangeCode, ParseErrorRecord, ParseResult,
 )
-
+from quant_next.truth.identity_resolver import normalize_isin
 logger = logging.getLogger(__name__)
-
+IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+_NULL_MARKERS = {"", "-", "--", "N/A", "NA", "NULL", "NONE"}
 
 class NSEBhavcopyFormat:
     LEGACY_CSV = "legacy_csv"
     UDIFF = "udiff"
 
-
-def _valid_isin(value: Optional[str]) -> Optional[str]:
-    """Return a normalized ISIN only if structurally valid, else None.
-
-    Indian equity ISINs are 12 characters: 2-letter country prefix followed by
-    10 alphanumeric characters. A numeric exchange code (e.g. FinInstrmId) fails
-    this check and is rejected, so it can never masquerade as an ISIN.
-    """
-    if not value:
-        return None
-    v = value.strip().upper()
-    if len(v) != 12:
-        return None
-    if not v[:2].isalpha() or not v[2:].isalnum():
-        return None
+def _clean(val):
+    if val is None: return None
+    v = val.strip().replace(",", "")
+    if v.upper() in _NULL_MARKERS: return None
     return v
 
+def _req_decimal(val, field):
+    v = _clean(val)
+    if v is None: raise ValueError(f"missing required field {field}")
+    try: return Decimal(v)
+    except InvalidOperation: raise ValueError(f"invalid numeric {field}={val!r}")
 
-def _opt_decimal(val: Optional[str]) -> Optional[Decimal]:
-    if val is None:
-        return None
-    val = val.strip()
-    if not val or val in ("-", "--", ""):
-        return None
-    try:
-        return Decimal(val)
-    except InvalidOperation:
-        return None
+def _req_int(val, field):
+    v = _clean(val)
+    if v is None: raise ValueError(f"missing required field {field}")
+    try: return int(Decimal(v))
+    except (InvalidOperation, ValueError): raise ValueError(f"invalid integer {field}={val!r}")
 
+def _opt_decimal(val):
+    v = _clean(val)
+    if v is None: return None
+    try: return Decimal(v)
+    except InvalidOperation: return None
 
-def _opt_int(val: Optional[str]) -> Optional[int]:
-    if val is None:
-        return None
-    val = val.strip()
-    if not val or val in ("-", "--", ""):
-        return None
-    try:
-        return int(val)
-    except ValueError:
-        return None
+def _opt_int(val):
+    v = _clean(val)
+    if v is None: return None
+    try: return int(Decimal(v))
+    except (InvalidOperation, ValueError): return None
 
+def _valid_isin(value):
+    """Backward-compatible structural+checksum validation (delegates to canonical)."""
+    return normalize_isin(value)
+
+def _isin_status(raw):
+    if raw is None or not raw.strip(): return None, "missing"
+    norm = normalize_isin(raw)
+    if norm is None: return None, "invalid"
+    return norm, "ok"
+
+def _parse_internal_date(val):
+    v = _clean(val)
+    if v is None: return None
+    for fmt in ("%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+        try: return datetime.strptime(v, fmt).date()
+        except ValueError: continue
+    return None
 
 class NSEBhavcopyProvider(MarketDataProvider):
-    def __init__(self, licence_tag: str = "UNVERIFIED",
-                 redistribution_allowed: bool = False,
-                 default_format: str = NSEBhavcopyFormat.LEGACY_CSV):
+    def __init__(self, licence_tag="UNVERIFIED", redistribution_allowed=False,
+                 default_format=NSEBhavcopyFormat.LEGACY_CSV, eod_publication_time_ist=time(19, 0)):
         self._licence_tag = licence_tag
         self._redistribution_allowed = redistribution_allowed
         self._default_format = default_format
-
-    def metadata(self) -> ProviderMetadata:
-        return ProviderMetadata(
-            provider_name="nse_bhavcopy",
-            exchange=ExchangeCode.NSE,
-            licence_tag=self._licence_tag,
-            redistribution_allowed=self._redistribution_allowed,
-            supports_corporate_actions=False,
-            supports_listing_events=False,
-            notes="Reads local bhavcopy files; does not auto-download.",
-        )
-
-    def fetch_daily_observations(self, trade_date: date) -> List[RawObservation]:
-        raise NotImplementedError(
-            "Use load_from_path() or load_from_bytes() instead."
-        )
-
-    def load_from_path(self, path: Path, trade_date: date,
-                       fmt: Optional[str] = None,
-                       source_label: str = "") -> List[RawObservation]:
+        self._eod_time = eod_publication_time_ist
+    def metadata(self):
+        return ProviderMetadata(provider_name="nse_bhavcopy", exchange=ExchangeCode.NSE,
+            licence_tag=self._licence_tag, redistribution_allowed=self._redistribution_allowed,
+            supports_corporate_actions=False, supports_listing_events=False,
+            notes="Reads local bhavcopy files; does not auto-download. EOD availability is a conservative approximation.")
+    def fetch_daily_observations(self, trade_date):
+        raise NotImplementedError("Use load_from_path() or load_from_bytes() instead.")
+    def load_from_path(self, path, trade_date, fmt=None, source_label=""):
         text = path.read_text(encoding="utf-8", errors="replace")
-        return self.load_from_bytes(text, trade_date, fmt=fmt,
-                                    source_label=source_label or str(path))
-
-    def load_from_bytes(self, text: str, trade_date: date,
-                        fmt: Optional[str] = None,
-                        source_label: str = "<bytes>") -> List[RawObservation]:
-        if fmt is None:
-            fmt = self._detect_format(text)
+        return self.load_from_bytes(text, trade_date, fmt=fmt, source_label=source_label or str(path))
+    def load_from_bytes(self, text, trade_date, fmt=None, source_label="<bytes>"):
+        result = self.parse_with_errors(text, trade_date, fmt=fmt, source_label=source_label)
+        for err in result.parse_errors:
+            logger.warning("NSE parse %s row %s: %s", err.category, err.row_number, err.detail)
+        return result.observations
+    def parse_with_errors(self, text, trade_date, fmt=None, source_label="<bytes>"):
+        if fmt is None: fmt = self._detect_format(text)
         fmt = fmt or self._default_format
-        now = datetime.utcnow()
-        prov = DataProvenance(
-            provider_name="nse_bhavcopy",
-            source_file=source_label,
-            licence_tag=self._licence_tag,
-            ingested_at=now,
-            available_at=datetime.combine(trade_date, datetime.min.time().replace(hour=18)),
-        )
+        now = datetime.now(timezone.utc)
+        available_at = datetime.combine(trade_date, self._eod_time, tzinfo=IST)
+        prov = DataProvenance(provider_name="nse_bhavcopy", source_file=source_label,
+                              licence_tag=self._licence_tag, ingested_at=now, available_at=available_at)
         if fmt == NSEBhavcopyFormat.LEGACY_CSV:
-            return self._parse_legacy(text, trade_date, prov)
+            obs, errs, internal = self._parse_legacy(text, trade_date, prov)
         elif fmt == NSEBhavcopyFormat.UDIFF:
-            return self._parse_udiff(text, trade_date, prov)
-        raise ValueError(f"Unknown format: {fmt}")
-
+            obs, errs, internal = self._parse_udiff(text, trade_date, prov)
+        else:
+            raise ValueError(f"Unknown format: {fmt}")
+        return ParseResult(observations=obs, parse_errors=errs, internal_date=internal, format_used=fmt)
     @staticmethod
-    def _parse_legacy(text: str, trade_date: date,
-                      prov: DataProvenance) -> List[RawObservation]:
-        obs: List[RawObservation] = []
-        reader = csv.DictReader(io.StringIO(text))
-        for row in reader:
-            series = row.get("SERIES", "").strip()
-            if series not in ("EQ", "BE"):
-                continue
-            try:
-                obs.append(RawObservation(
-                    exchange=ExchangeCode.NSE,
-                    symbol=row["SYMBOL"].strip(),
-                    isin=_valid_isin(row.get("ISIN")),
-                    trade_date=trade_date,
-                    open=Decimal(row["OPEN"].strip()),
-                    high=Decimal(row["HIGH"].strip()),
-                    low=Decimal(row["LOW"].strip()),
-                    close=Decimal(row["CLOSE"].strip()),
-                    last=_opt_decimal(row.get("LAST")),
-                    prev_close=_opt_decimal(row.get("PREVCLOSE")),
-                    volume=int(row["TOTTRDQTY"].strip()),
-                    turnover=Decimal(row["TOTTRDVAL"].strip()),
-                    trades=_opt_int(row.get("TOTALTRADES")),
-                    series=series,
-                    provenance=prov,
-                ))
-            except (KeyError, InvalidOperation, ValueError) as e:
-                logger.warning("Skipping NSE legacy row %s: %s",
-                               row.get("SYMBOL", "?"), e)
-        return obs
-
-    @staticmethod
-    def _detect_format(text: str) -> str:
-        """Auto-detect legacy vs UDiFF from the CSV header line."""
+    def _detect_format(text):
         first_line = text.split("\n", 1)[0].upper()
         if "TCKRSYMB" in first_line or "OPNPRIC" in first_line or "FININSTRMNM" in first_line:
             return NSEBhavcopyFormat.UDIFF
         return NSEBhavcopyFormat.LEGACY_CSV
-
     @staticmethod
-    def _parse_udiff(text: str, trade_date: date,
-                     prov: DataProvenance) -> List[RawObservation]:
-        obs: List[RawObservation] = []
+    def _parse_legacy(text, trade_date, prov):
+        obs, errs, internal = [], [], None
         reader = csv.DictReader(io.StringIO(text))
-        for row in reader:
-            seg = (row.get("SERIES", "") or row.get("SEGMENT", "")
-                   or row.get("SctySrs", "") or row.get("Sgmt", "")).strip().upper()
-            # UDiFF CM files are already equity-scoped; if no series column
-            # exists, accept the row. Also accept FinInstrmTp=STK as equity.
-            instr_type = (row.get("FinInstrmTp", "") or "").strip().upper()
-            if seg and seg not in ("EQ", "BE", "CM"):
-                continue
-            if not seg and instr_type and instr_type not in ("STK", "EQ"):
-                continue
+        for idx, row in enumerate(reader, start=2):
+            raw_line = ",".join(str(v) for v in row.values() if v is not None)
+            symbol = (row.get("SYMBOL") or "").strip()
+            series = (row.get("SERIES") or "").strip()
+            if not symbol:
+                errs.append(ParseErrorRecord(idx, "missing_field", "missing SYMBOL", raw_line)); continue
+            row_date = _parse_internal_date(row.get("TIMESTAMP"))
+            if row_date is not None and internal is None: internal = row_date
+            isin, istatus = _isin_status(row.get("ISIN"))
+            if istatus == "invalid":
+                errs.append(ParseErrorRecord(idx, "invalid_isin", f"invalid ISIN {row.get('ISIN')!r}", raw_line, severity="warning"))
             try:
-                obs.append(RawObservation(
-                    exchange=ExchangeCode.NSE,
-                    symbol=(row.get("TckrSymb", "") or row.get("SYMBOL", "")
-                            or row.get("SECURITY", "")).strip(),
-                    isin=_valid_isin(row.get("ISIN")),
-                    trade_date=trade_date,
-                    open=Decimal((row.get("OpnPric") or row.get("OPEN_PRICE") or row.get("OPEN") or "0").strip()),
-                    high=Decimal((row.get("HghPric") or row.get("HIGH_PRICE") or row.get("HIGH") or "0").strip()),
-                    low=Decimal((row.get("LwPric") or row.get("LOW_PRICE") or row.get("LOW") or "0").strip()),
-                    close=Decimal((row.get("ClsPric") or row.get("CLOSE_PRICE") or row.get("CLOSE") or "0").strip()),
-                    last=_opt_decimal(row.get("LastPric") or row.get("LAST_PRICE") or row.get("LAST")),
-                    prev_close=_opt_decimal(row.get("PrvsClsgPric") or row.get("PREV_CLOSE") or row.get("PREVCLOSE")),
-                    volume=int((row.get("TtlTradgVol") or row.get("TOTAL_TRADED_QTY") or row.get("TOTTRDQTY") or "0").strip()),
-                    turnover=Decimal((row.get("TtlTrfVal") or row.get("TOTAL_TRADED_VAL") or row.get("TOTTRDVAL") or "0").strip()),
-                    trades=_opt_int(row.get("TtlNbOfTxsExctd") or row.get("TOTAL_TRADES") or row.get("NO_OF_TRADES")),
-                    series=seg,
-                    provenance=prov,
-                ))
-            except (KeyError, InvalidOperation, ValueError) as e:
-                logger.warning("Skipping NSE UDiFF row: %s", e)
-        return obs
+                o=_req_decimal(row.get("OPEN"),"OPEN"); h=_req_decimal(row.get("HIGH"),"HIGH")
+                l=_req_decimal(row.get("LOW"),"LOW"); c=_req_decimal(row.get("CLOSE"),"CLOSE")
+                vol=_req_int(row.get("TOTTRDQTY"),"TOTTRDQTY"); to=_req_decimal(row.get("TOTTRDVAL"),"TOTTRDVAL")
+            except ValueError as e:
+                errs.append(ParseErrorRecord(idx, "invalid_numeric", str(e), raw_line)); continue
+            obs.append(RawObservation(exchange=ExchangeCode.NSE, symbol=symbol, isin=isin,
+                trade_date=row_date or trade_date, open=o, high=h, low=l, close=c,
+                last=_opt_decimal(row.get("LAST")), prev_close=_opt_decimal(row.get("PREVCLOSE")),
+                volume=vol, turnover=to, trades=_opt_int(row.get("TOTALTRADES")),
+                series=series or "EQ", provenance=prov,
+                delivery_qty=_opt_int(row.get("DELIV_QTY")), delivery_pct=_opt_decimal(row.get("DELIV_PER"))))
+        return obs, errs, internal
+    @staticmethod
+    def _parse_udiff(text, trade_date, prov):
+        obs, errs, internal = [], [], None
+        reader = csv.DictReader(io.StringIO(text))
+        for idx, row in enumerate(reader, start=2):
+            raw_line = ",".join(str(v) for v in row.values() if v is not None)
+            symbol = (row.get("TckrSymb") or row.get("SYMBOL") or row.get("SECURITY") or "").strip()
+            seg = (row.get("SctySrs") or row.get("SERIES") or row.get("SEGMENT") or row.get("Sgmt") or "").strip().upper()
+            if not symbol:
+                errs.append(ParseErrorRecord(idx, "missing_field", "missing symbol", raw_line)); continue
+            row_date = _parse_internal_date(row.get("TradDt"))
+            if row_date is not None and internal is None: internal = row_date
+            isin, istatus = _isin_status(row.get("ISIN"))
+            if istatus == "invalid":
+                errs.append(ParseErrorRecord(idx, "invalid_isin", f"invalid ISIN {row.get('ISIN')!r}", raw_line, severity="warning"))
+            try:
+                o=_req_decimal(row.get("OpnPric") or row.get("OPEN_PRICE") or row.get("OPEN"),"OpnPric")
+                h=_req_decimal(row.get("HghPric") or row.get("HIGH_PRICE") or row.get("HIGH"),"HghPric")
+                l=_req_decimal(row.get("LwPric") or row.get("LOW_PRICE") or row.get("LOW"),"LwPric")
+                c=_req_decimal(row.get("ClsPric") or row.get("CLOSE_PRICE") or row.get("CLOSE"),"ClsPric")
+                vol=_req_int(row.get("TtlTradgVol") or row.get("TOTAL_TRADED_QTY") or row.get("TOTTRDQTY"),"TtlTradgVol")
+                to=_req_decimal(row.get("TtlTrfVal") or row.get("TOTAL_TRADED_VAL") or row.get("TOTTRDVAL"),"TtlTrfVal")
+            except ValueError as e:
+                errs.append(ParseErrorRecord(idx, "invalid_numeric", str(e), raw_line)); continue
+            obs.append(RawObservation(exchange=ExchangeCode.NSE, symbol=symbol, isin=isin,
+                trade_date=row_date or trade_date, open=o, high=h, low=l, close=c,
+                last=_opt_decimal(row.get("LastPric") or row.get("LAST_PRICE") or row.get("LAST")),
+                prev_close=_opt_decimal(row.get("PrvsClsgPric") or row.get("PREV_CLOSE") or row.get("PREVCLOSE")),
+                volume=vol, turnover=to,
+                trades=_opt_int(row.get("TtlNbOfTxsExctd") or row.get("TOTAL_TRADES") or row.get("NO_OF_TRADES")),
+                series=seg or "EQ", provenance=prov,
+                delivery_qty=_opt_int(row.get("DlvryQty") or row.get("DELIV_QTY")),
+                delivery_pct=_opt_decimal(row.get("DlvryPct") or row.get("DELIV_PER"))))
+        return obs, errs, internal
