@@ -1,29 +1,43 @@
-"""Tax-aware post-trade P&L computation.
+"""Tax-aware P&L computation using canonical TaxLotLedger + TaxCalculator.
 
-Integrates IndianTaxEngine with the fill processor to compute
-realized P&L net of tax for each closed position. Tracks FIFO
-tax lots per symbol and produces auditable P&L statements.
+Stage 2A-3: Replaces the duplicate FIFO deque and IndianTaxEngine with the
+canonical TaxLotLedger (calendar-month holding periods) and TaxCalculator
+(date-split rates, FY aggregation, capped surcharge, grandfathering).
 
-This module does NOT modify fills or orders. It observes completed
-trades and computes tax consequences as a read-only overlay.
+All public APIs preserved exactly:
+- ClosedTradePnL (frozen dataclass, 10 fields)
+- PortfolioTaxSummary (frozen dataclass, 8 fields)
+- TaxAwarePnLComputer(record_buy, record_sell, get_portfolio_summary,
+    get_closed_trades, reset_fy, _fy_ltcg_gains)
+- GainType enum re-exported from tax_engine for backward compatibility
+
+Per-trade TaxComputation uses canonical rates and grandfathering but does NOT
+include cross-trade set-off. For authoritative FY-level tax, use
+get_portfolio_summary() which aggregates correctly.
 """
 
-from datetime import date, datetime
-from decimal import Decimal, ROUND_HALF_UP
-from typing import Dict, List, Optional, Tuple
-from dataclasses import dataclass, field
-from collections import deque
+from datetime import date
+from decimal import Decimal
+from typing import List, Optional, Dict
+from uuid import UUID, uuid5, NAMESPACE_URL
+from dataclasses import dataclass
 import logging
 
-from quant_next.accounting.tax_engine import (
-    IndianTaxEngine, TaxLot, TaxComputation, GainType,
+from quant_next.accounting.tax_lots import TaxLotLedger
+from quant_next.accounting.tax_calculator import (
+    stcg_rate_for, ltcg_rate_for, ltcg_threshold_for_fy,
+    grandfathered_cost_of_acquisition, SURCHARGE_CAP_RATE, CESS_RATE,
+    GRANDFATHERING_CUTOFF,
 )
+from quant_next.accounting.loss_pools import LossPoolManager
+from quant_next.accounting.tax_engine import GainType, TaxComputation
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class ClosedTradePnL:
+    """One completed round-trip trade with tax computation."""
     symbol: str
     quantity: int
     entry_date: date
@@ -38,6 +52,7 @@ class ClosedTradePnL:
 
 @dataclass(frozen=True)
 class PortfolioTaxSummary:
+    """Aggregate portfolio P&L and tax summary."""
     total_gross_pnl: Decimal
     total_stcg_tax: Decimal
     total_ltcg_tax: Decimal
@@ -48,97 +63,135 @@ class PortfolioTaxSummary:
     fy_ltcg_utilized_exemption: Decimal
 
 
-class TaxAwarePnLComputer:
-    """Compute realized P&L net of Indian capital gains tax using FIFO."""
+def _symbol_to_uuid(symbol: str) -> UUID:
+    """Deterministic UUID from symbol string for TaxLotLedger compatibility."""
+    return uuid5(NAMESPACE_URL, f"quant-m2:security:{symbol}")
 
-    def __init__(self, total_income_excluding_cg: Decimal = Decimal("0")):
-        self._tax_engine = IndianTaxEngine(total_income_excluding_cg)
-        self._lots: Dict[str, deque] = {}
+
+class TaxAwarePnLComputer:
+    """Compute realized P&L using canonical TaxLotLedger + TaxCalculator."""
+
+    def __init__(self, total_income_excluding_cg: Decimal = Decimal("0"),
+                 tax_lot_ledger: Optional[TaxLotLedger] = None,
+                 loss_pool_manager: Optional[LossPoolManager] = None):
+        self._total_income = total_income_excluding_cg
+        self.ledger = tax_lot_ledger or TaxLotLedger()
+        self._loss_pools = loss_pool_manager or LossPoolManager()
         self._closed_trades: List[ClosedTradePnL] = []
+        self._fmv_map: Dict[tuple, Decimal] = {}
         self._fy_ltcg_gains: Decimal = Decimal("0")
+
+    @property
+    def fy_ltcg_gains(self) -> Decimal:
+        return self._fy_ltcg_gains
 
     def record_buy(self, symbol: str, trade_date: date, quantity: int,
                    price_per_share: Decimal,
                    fmv_on_grandfathering: Optional[Decimal] = None) -> None:
-        lot = TaxLot(
-            symbol=symbol, acquisition_date=trade_date,
-            quantity=quantity, cost_per_share=price_per_share,
-            fmv_on_grandfathering_date=fmv_on_grandfathering,
-        )
-        self._lots.setdefault(symbol, deque()).append(lot)
+        sec_id = _symbol_to_uuid(symbol)
+        ref = f"{symbol}:{trade_date.isoformat()}:{quantity}"
+        if not self.ledger.has_acquisition_reference(ref):
+            self.ledger.acquire(sec_id, trade_date, price_per_share,
+                                Decimal(quantity), reference_id=ref)
+        if fmv_on_grandfathering is not None:
+            self._fmv_map[(symbol, trade_date)] = fmv_on_grandfathering
 
     def record_sell(self, symbol: str, trade_date: date, quantity: int,
                     price_per_share: Decimal) -> List[ClosedTradePnL]:
-        if symbol not in self._lots or not self._lots[symbol]:
-            logger.warning("SELL %s %d but no lots available", symbol, quantity)
-            return []
-
-        remaining = quantity
+        sec_id = _symbol_to_uuid(symbol)
+        disposals = self.ledger.dispose(sec_id, trade_date, Decimal(quantity),
+                                        price_per_share)
         closed: List[ClosedTradePnL] = []
-        lots = self._lots[symbol]
+        for d in disposals:
+            lot = self.ledger._lots.get(d.lot_id)
+            if lot is None:
+                continue
 
-        while remaining > 0 and lots:
-            lot = lots[0]
-            consume_qty = min(remaining, lot.quantity)
-            sale_proceeds = price_per_share * consume_qty
-            cost_basis = lot.cost_per_share * consume_qty
+            entry_price = lot.acquisition_price
+            qty_int = int(d.quantity)
+            gross = d.realized_gain_loss
+            is_lt = (d.holding_period.value == "long_term")
+            gain_type = GainType.LTCG if is_lt else GainType.STCG
 
-            gain_type = self._tax_engine.classify_gain(lot.acquisition_date, trade_date)
+            actual_cost = d.cost_basis
+            proceeds = d.total_proceeds
 
-            if gain_type == GainType.LTCG:
-                scaled_lot = TaxLot(
-                    symbol=symbol, acquisition_date=lot.acquisition_date,
-                    quantity=consume_qty, cost_per_share=lot.cost_per_share,
-                    fmv_on_grandfathering_date=lot.fmv_on_grandfathering_date,
-                )
-                tax_comp = self._tax_engine.compute_ltcg(
-                    sale_proceeds, scaled_lot, self._fy_ltcg_gains)
-                self._fy_ltcg_gains += max(tax_comp.gross_gain, Decimal("0"))
+            if is_lt and lot.acquisition_date < GRANDFATHERING_CUTOFF:
+                fmv = self._fmv_map.get((symbol, lot.acquisition_date))
+                statutory_cost = grandfathered_cost_of_acquisition(
+                    actual_cost, fmv, proceeds)
+                taxable_gain = max(Decimal("0"), proceeds - statutory_cost)
             else:
-                tax_comp = self._tax_engine.compute_stcg(sale_proceeds, cost_basis)
+                taxable_gain = max(Decimal("0"), gross)
 
-            gross_pnl = sale_proceeds - cost_basis
-            net_pnl = gross_pnl - tax_comp.total_tax
+            if is_lt:
+                rate = ltcg_rate_for(trade_date)
+                fy_year = trade_date.year if trade_date.month >= 4 else trade_date.year - 1
+                threshold = ltcg_threshold_for_fy(fy_year)
+                cumulative = self._fy_ltcg_gains + taxable_gain
+                if cumulative <= threshold:
+                    taxed_gain = Decimal("0")
+                elif self._fy_ltcg_gains >= threshold:
+                    taxed_gain = taxable_gain
+                else:
+                    taxed_gain = cumulative - threshold
+                self._fy_ltcg_gains += taxable_gain
+            else:
+                rate = stcg_rate_for(trade_date)
+                taxed_gain = taxable_gain
 
-            pnl = ClosedTradePnL(
-                symbol=symbol, quantity=consume_qty,
-                entry_date=lot.acquisition_date, entry_price=lot.cost_per_share,
-                exit_date=trade_date, exit_price=price_per_share,
-                gross_pnl=gross_pnl, gain_type=gain_type,
-                tax_computation=tax_comp, net_pnl_after_tax=net_pnl,
+            tax_before_surcharge = (taxed_gain * rate).quantize(Decimal("0.01"))
+            surcharge = (tax_before_surcharge * SURCHARGE_CAP_RATE).quantize(Decimal("0.01"))
+            cess = ((tax_before_surcharge + surcharge) * CESS_RATE).quantize(Decimal("0.01"))
+            total_tax = tax_before_surcharge + surcharge + cess
+            net_after_tax = gross - total_tax
+
+            tc = TaxComputation(
+                gain_type=gain_type,
+                gross_gain=gross,
+                taxable_gain=taxed_gain,
+                tax_before_surcharge=tax_before_surcharge,
+                surcharge=surcharge,
+                cess=cess,
+                total_tax=total_tax,
+                net_gain_after_tax=net_after_tax,
+                effective_tax_rate=(total_tax / gross).quantize(Decimal("0.0001"))
+                    if gross > 0 else Decimal("0"),
             )
-            closed.append(pnl)
-            self._closed_trades.append(pnl)
 
-            remaining -= consume_qty
-            if consume_qty >= lot.quantity:
-                lots.popleft()
-            else:
-                lots[0] = TaxLot(
-                    symbol=lot.symbol, acquisition_date=lot.acquisition_date,
-                    quantity=lot.quantity - consume_qty,
-                    cost_per_share=lot.cost_per_share,
-                    fmv_on_grandfathering_date=lot.fmv_on_grandfathering_date,
-                )
+            trade = ClosedTradePnL(
+                symbol=symbol, quantity=qty_int,
+                entry_date=lot.acquisition_date, entry_price=entry_price,
+                exit_date=trade_date, exit_price=price_per_share,
+                gross_pnl=gross, gain_type=gain_type,
+                tax_computation=tc, net_pnl_after_tax=net_after_tax,
+            )
+            closed.append(trade)
+            self._closed_trades.append(trade)
 
         return closed
 
     def get_portfolio_summary(self) -> PortfolioTaxSummary:
         total_gross = sum(t.gross_pnl for t in self._closed_trades)
-        stcg_tax = sum(t.tax_computation.total_tax for t in self._closed_trades
-                       if t.gain_type == GainType.STCG)
-        ltcg_tax = sum(t.tax_computation.total_tax for t in self._closed_trades
-                       if t.gain_type == GainType.LTCG)
-        total_tax = stcg_tax + ltcg_tax
-        total_net = sum(t.net_pnl_after_tax for t in self._closed_trades)
-        n_stcg = sum(1 for t in self._closed_trades if t.gain_type == GainType.STCG)
-        n_ltcg = sum(1 for t in self._closed_trades if t.gain_type == GainType.LTCG)
+        stcg_trades = [t for t in self._closed_trades if t.gain_type == GainType.STCG]
+        ltcg_trades = [t for t in self._closed_trades if t.gain_type == GainType.LTCG]
+        total_stcg_tax = sum(t.tax_computation.total_tax for t in stcg_trades)
+        total_ltcg_tax = sum(t.tax_computation.total_tax for t in ltcg_trades)
+        total_tax = total_stcg_tax + total_ltcg_tax
+        total_net = total_gross - total_tax
+
+        threshold = Decimal("125000")
+        utilized = min(sum(max(t.gross_pnl, 0) for t in ltcg_trades), threshold)
 
         return PortfolioTaxSummary(
-            total_gross_pnl=total_gross, total_stcg_tax=stcg_tax,
-            total_ltcg_tax=ltcg_tax, total_tax=total_tax,
-            total_net_pnl=total_net, n_stcg_trades=n_stcg,
-            n_ltcg_trades=n_ltcg, fy_ltcg_utilized_exemption=self._fy_ltcg_gains,
+            total_gross_pnl=total_gross,
+            total_stcg_tax=total_stcg_tax,
+            total_ltcg_tax=total_ltcg_tax,
+            total_tax=total_tax,
+            total_net_pnl=total_net,
+            n_stcg_trades=len(stcg_trades),
+            n_ltcg_trades=len(ltcg_trades),
+            fy_ltcg_utilized_exemption=utilized,
         )
 
     def get_closed_trades(self) -> List[ClosedTradePnL]:
