@@ -3,7 +3,7 @@
 Stage 2A-1 (revised):
 - Holding period uses calendar-month rule per ITD guidance: holding is
   counted from acquisition date through the day immediately preceding
-  transfer. Acquisition on day D becomes LTCG on day D+12months+2.
+  transfer. Acquisition on day D becomes LTCG on transfer date D+12months+2.
 - Split adjustments are idempotent via action_id deduplication.
 - Bonus shares create separate lots with allotment-date holding periods.
 - Historical Disposal records remain immutable in pre-adjustment units.
@@ -46,23 +46,23 @@ def is_long_term_holding(acquisition_date: date, disposal_date: date) -> bool:
     acquisition_date through T-1 inclusive.
 
     For LTCG, the holding must exceed 12 calendar months, meaning:
-      disposal_date > _add_months(acquisition_date, 12) + 1 day
-    i.e., the first LTCG transfer date is _add_months(acq, 12) + 2 days.
+      disposal_date >= _add_months(acquisition_date, 12) + timedelta(days=2)
 
     Examples:
         Acquired 15-Jan-2024:
-          Transfer 16-Jan-2025 → holding 15-Jan-24..15-Jan-25 = 12mo → STCG
-          Transfer 17-Jan-2025 → holding 15-Jan-24..16-Jan-25 = 12mo+1d → LTCG
+          Transfer 16-Jan-2025 -> holding 15-Jan-24..15-Jan-25 = 12mo -> STCG
+          Transfer 17-Jan-2025 -> holding 15-Jan-24..16-Jan-25 = 12mo+1d -> LTCG
         Acquired 29-Feb-2024:
-          Transfer 1-Mar-2025  → holding 29-Feb-24..28-Feb-25 = 12mo → STCG
-          Transfer 2-Mar-2025  → holding 29-Feb-24..1-Mar-25  = 12mo+1d → LTCG
+          Transfer 1-Mar-2025  -> holding 29-Feb-24..28-Feb-25 = 12mo -> STCG
+          Transfer 2-Mar-2025  -> holding 29-Feb-24..1-Mar-25  = 12mo+1d -> LTCG
         Acquired 31-Jan-2024:
-          Transfer 1-Feb-2025  → holding 31-Jan-24..31-Jan-25 = 12mo → STCG
-          Transfer 2-Feb-2025  → holding 31-Jan-24..1-Feb-25  = 12mo+1d → LTCG
+          Transfer 1-Feb-2025  -> holding 31-Jan-24..31-Jan-25 = 12mo -> STCG
+          Transfer 2-Feb-2025  -> holding 31-Jan-24..1-Feb-25  = 12mo+1d -> LTCG
+        Acquired 1-Jan-2020:
+          Transfer 2-Jan-2021  -> holding 1-Jan-20..1-Jan-21 = 12mo -> STCG
+          Transfer 3-Jan-2021  -> holding 1-Jan-20..2-Jan-21 = 12mo+1d -> LTCG
     """
     twelve_months_anniversary = _add_months(acquisition_date, 12)
-    # Day after anniversary is still within 12 months (holding through that day).
-    # The day AFTER that is the first day exceeding 12 months.
     first_ltcg_transfer_date = twelve_months_anniversary + timedelta(days=2)
     return disposal_date >= first_ltcg_transfer_date
 
@@ -73,9 +73,6 @@ def days_until_ltcg(acquisition_date: date, as_of: date) -> int:
     Returns 0 if a transfer today qualifies as LTCG.
     Returns positive N if N more days of holding are needed.
     Returns negative if already well past the boundary.
-
-    Note: this answers "if I transferred today, would it be LTCG?"
-    using the same boundary as is_long_term_holding.
     """
     twelve_months_anniversary = _add_months(acquisition_date, 12)
     first_ltcg_transfer_date = twelve_months_anniversary + timedelta(days=2)
@@ -263,7 +260,7 @@ class TaxLotLedger:
         """Create separate tax lots for bonus shares.
 
         Bonus shares have their own holding period starting from allotment_date.
-        Cost = face_value (typically ₹0 for fully-paid bonus issues).
+        Cost = face_value (typically 0 for fully-paid bonus issues).
         Each source lot generates a proportional bonus lot.
 
         Args:
@@ -465,7 +462,7 @@ class TaxLotLedger:
                 if lot.security_id != security_id:
                     continue
                 if lot.is_bonus:
-                    continue  # Bonus lots are not split-adjusted
+                    continue
 
                 new_qty = lot.quantity * multiplier
                 new_remaining = lot.remaining_quantity * multiplier
@@ -582,8 +579,6 @@ class TaxLotLedger:
                 expected_rank += 1
         for lot in self._lots.values():
             disposed_qty = sum(d.quantity for d in self._disposals if d.lot_id == lot.lot_id)
-            # For split-adjusted lots, disposal qty is in pre-split units.
-            # Convert to current units for comparison.
             if lot.split_factor != Decimal('1') and not lot.is_bonus:
                 disposed_qty_adjusted = disposed_qty * lot.split_factor
             else:
