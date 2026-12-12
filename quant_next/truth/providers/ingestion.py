@@ -1,6 +1,6 @@
 """Ingestion pipeline: dedup, provenance stamping, store integration."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Set, Tuple
 from uuid import UUID, uuid5, NAMESPACE_URL
 import logging
@@ -12,6 +12,14 @@ from quant_next.truth.bi_temporal import BiTemporalStore, BiTemporalRecord
 from quant_next.core.types import MarketDataPoint, PITTimestamp
 
 logger = logging.getLogger(__name__)
+
+def _naive_utc(dt):
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
 
 
 class IngestionPipeline:
@@ -50,8 +58,8 @@ class IngestionPipeline:
             
             # Construct PIT timestamp from observation metadata
             event_time = datetime.combine(obs.trade_date, datetime.min.time().replace(hour=15, minute=30))
-            pub_time = obs.provenance.available_at if obs.provenance else None
-            ing_time = obs.provenance.ingested_at if obs.provenance else datetime.utcnow()
+            pub_time = _naive_utc(obs.provenance.available_at) if obs.provenance else None
+            ing_time = _naive_utc(obs.provenance.ingested_at) if obs.provenance else datetime.utcnow()
             
             ts = PITTimestamp(
                 event_time=event_time,
@@ -78,7 +86,7 @@ class IngestionPipeline:
                 record_type=self.RECORD_TYPE_DAILY,
                 valid_from=ts.event_time,
                 valid_to=None,
-                observed_at=ts.ingestion_time or datetime.utcnow(),
+                observed_at=_naive_utc(ts.ingestion_time) or datetime.utcnow(),
                 data=mdp,
                 source=source,
                 revision=1,
@@ -108,7 +116,7 @@ class IngestionPipeline:
                 record_type=self.RECORD_TYPE_CA,
                 valid_from=datetime.combine(ca.ex_date, datetime.min.time()),
                 valid_to=None,
-                observed_at=ca.provenance.ingested_at if ca.provenance else datetime.utcnow(),
+                observed_at=_naive_utc(ca.provenance.ingested_at) if ca.provenance else datetime.utcnow(),
                 data=ca,
                 source=source,
                 revision=1,
