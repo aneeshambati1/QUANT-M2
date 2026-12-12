@@ -45,10 +45,10 @@ class TestSurveillance:
     def test_multiple_categories_returned(self):
         store = SurveillanceStore()
         store.add(_rec("s1", "I1", SurveillanceCategory.ASM, date(2024,1,1), pub=dt(2024,1,1)))
-        store.add(_rec("s2", "I1", SurveillanceCategory.T2T, date(2024,1,1), pub=dt(2024,1,1)))
+        store.add(_rec("s2", "I1", SurveillanceCategory.TRADE_FOR_TRADE, date(2024,1,1), pub=dt(2024,1,1)))
         cats = store.get_all_categories("I1", date(2024,3,1))
         assert SurveillanceCategory.ASM in cats
-        assert SurveillanceCategory.T2T in cats
+        assert SurveillanceCategory.TRADE_FOR_TRADE in cats
 
     def test_idempotent_add(self):
         store = SurveillanceStore()
