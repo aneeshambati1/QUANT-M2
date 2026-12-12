@@ -14,8 +14,9 @@ NSE_HEADER = ("SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,"
 JAN_WEEKDAYS = [1, 2, 3, 4, 5, 8, 9, 10, 11, 12]
 
 
-def _row(sym, close):
-    return f"{sym},EQ,{close},{close},{close},{close},,{close},100000,10000000,01-JAN-2024,100,INE000A01018\n"
+def _row(sym, close, day=1):
+    # Batch 1A: internal TIMESTAMP must match the file's trade date (real bhavcopy behaviour).
+    return f"{sym},EQ,{close},{close},{close},{close},,{close},100000,10000000,{day:02d}-JAN-2024,100,INE000A01018\n"
 
 
 def _write_day(dirpath, day, rows):
@@ -34,7 +35,7 @@ class TestBasicIngestion:
     def test_ingest_builds_universe_and_prices(self, tmp_path):
         symbols = ["AAA", "BBB", "CCC"]
         for day in JAN_WEEKDAYS:
-            _write_day(tmp_path, day, [_row(s, 100 + day) for s in symbols])
+            _write_day(tmp_path, day, [_row(s, 100 + day, day) for s in symbols])
 
         pipe = HistoricalIngestionPipeline(licence_tag="TEST", universe_builder=_lenient_builder())
         summary = pipe.ingest_directory(tmp_path, date(2024, 1, 1), date(2024, 1, 12), ExchangeCode.NSE)
@@ -61,7 +62,7 @@ class TestBasicIngestion:
 
     def test_duplicate_reingest_counted(self, tmp_path):
         for day in JAN_WEEKDAYS:
-            _write_day(tmp_path, day, [_row("AAA", 100)])
+            _write_day(tmp_path, day, [_row("AAA", 100, day)])
         pipe = HistoricalIngestionPipeline(universe_builder=_lenient_builder())
         s1 = pipe.ingest_directory(tmp_path, date(2024, 1, 1), date(2024, 1, 12), ExchangeCode.NSE)
         s2 = pipe.ingest_directory(tmp_path, date(2024, 1, 1), date(2024, 1, 12), ExchangeCode.NSE)
@@ -73,9 +74,9 @@ class TestCorporateActions:
     def test_split_produces_continuous_adjusted_series(self, tmp_path):
         # Pre-split close 1000 (Jan 1-5); post-split close 500 (Jan 8-12)
         for day in [1, 2, 3, 4, 5]:
-            _write_day(tmp_path, day, [_row("SPL", 1000)])
+            _write_day(tmp_path, day, [_row("SPL", 1000, day)])
         for day in [8, 9, 10, 11, 12]:
-            _write_day(tmp_path, day, [_row("SPL", 500)])
+            _write_day(tmp_path, day, [_row("SPL", 500, day)])
 
         split = CorporateActionEvent(
             exchange=ExchangeCode.NSE, symbol="SPL", isin=None,
@@ -98,7 +99,7 @@ class TestCorporateActions:
 class TestDelistingAndPIT:
     def test_delisted_symbol_excluded_after_delisting(self, tmp_path):
         for day in JAN_WEEKDAYS:
-            _write_day(tmp_path, day, [_row("AAA", 100), _row("GONE", 100)])
+            _write_day(tmp_path, day, [_row("AAA", 100, day), _row("GONE", 100, day)])
 
         events = [
             ListingEvent(exchange=ExchangeCode.NSE, symbol="GONE", isin=None,
@@ -116,7 +117,7 @@ class TestDelistingAndPIT:
 
     def test_pit_query_never_returns_future_prices(self, tmp_path):
         for day in JAN_WEEKDAYS:
-            _write_day(tmp_path, day, [_row("AAA", 100 + day)])
+            _write_day(tmp_path, day, [_row("AAA", 100 + day, day)])
         pipe = HistoricalIngestionPipeline(universe_builder=_lenient_builder())
         pipe.ingest_directory(tmp_path, date(2024, 1, 1), date(2024, 1, 12), ExchangeCode.NSE)
 
@@ -129,7 +130,7 @@ class TestDelistingAndPIT:
 class TestSummaryStructure:
     def test_summary_frozen(self, tmp_path):
         for day in JAN_WEEKDAYS[:5]:
-            _write_day(tmp_path, day, [_row("AAA", 100)])
+            _write_day(tmp_path, day, [_row("AAA", 100, day)])
         pipe = HistoricalIngestionPipeline(universe_builder=_lenient_builder())
         summary = pipe.ingest_directory(tmp_path, date(2024, 1, 1), date(2024, 1, 5), ExchangeCode.NSE)
         assert isinstance(summary, IngestionSummary)
