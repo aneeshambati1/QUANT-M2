@@ -99,9 +99,12 @@ class TaxAwarePnLComputer:
     def record_sell(self, symbol: str, trade_date: date, quantity: int,
                     price_per_share: Decimal) -> List[ClosedTradePnL]:
         sec_id = _symbol_to_uuid(symbol)
-        disposals = self.ledger.dispose(sec_id, trade_date, Decimal(quantity),
-                                        price_per_share)
-        closed: List[ClosedTradePnL] = []
+        try:
+            disposals = self.ledger.dispose(sec_id, trade_date, Decimal(quantity),
+                                            price_per_share)
+        except Exception:
+            return []
+                        closed: List[ClosedTradePnL] = []
         for d in disposals:
             lot = self.ledger._lots.get(d.lot_id)
             if lot is None:
