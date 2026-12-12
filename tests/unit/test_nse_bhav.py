@@ -55,20 +55,19 @@ class TestNSELegacyCSVParser:
         assert reliance.series == "EQ"
         assert reliance.provenance.licence_tag == "TEST_LICENCE"
 
-    def test_skips_non_equity_series(self):
-        # FUT rows should be skipped
+    def test_non_equity_series_retained_as_raw(self):
+        # Batch 1A (D17): parser retains ALL series; eligibility applied downstream.
         text = LEGACY_CSV_HEADER + "NIFTY,FUT,22000,22100,21900,22050,,21980,50000,1100000000,01-JAN-2024,2000,\n"
         obs = self.provider.load_from_bytes(text, self.trade_date, fmt=NSEBhavcopyFormat.LEGACY_CSV)
-        assert len(obs) == 0
+        assert len(obs) == 1 and obs[0].series == "FUT"
 
     def test_handles_malformed_gracefully(self):
         text = LEGACY_CSV_HEADER + LEGACY_ROWS_MALFORMED
-        obs = self.provider.load_from_bytes(text, self.trade_date, fmt=NSEBhavcopyFormat.LEGACY_CSV)
-        # GOOD parses; BAD raises internally but is caught; SKIP filtered by series
-        symbols = {o.symbol for o in obs}
-        assert "GOOD" in symbols
-        assert "BAD" not in symbols
-        assert "SKIP" not in symbols
+        result = self.provider.parse_with_errors(text, self.trade_date, fmt=NSEBhavcopyFormat.LEGACY_CSV)
+        symbols = {o.symbol for o in result.observations}
+        # Batch 1A (D17): GOOD parses; BAD excluded with structured error; SKIP (FUT) retained as raw.
+        assert "GOOD" in symbols and "BAD" not in symbols and "SKIP" in symbols
+        assert any(e.category == "invalid_numeric" for e in result.parse_errors)
 
     def test_empty_dash_values(self):
         row = "X,EQ,100,110,90,105,-,-,1000,100000,01-JAN-2024,-,\n"
@@ -98,7 +97,7 @@ class TestNSEUDiffParser:
     def test_parse_udiff_rows(self):
         text = UDIFF_HEADER + UDIFF_ROWS
         obs = self.provider.load_from_bytes(text, self.trade_date, fmt=NSEBhavcopyFormat.UDIFF)
-        assert len(obs) == 2  # EQ and BE only; FUT skipped
+        assert len(obs) == 3  # Batch 1A (D17): all series retained as raw
         reliance = next(o for o in obs if o.symbol == "RELIANCE")
         assert reliance.close == Decimal("2540")
         assert reliance.isin == "INE002A01018"
