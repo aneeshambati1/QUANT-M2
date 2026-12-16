@@ -78,12 +78,14 @@ class RiskAuthority:
                        as_of: Optional[date] = None
                        ) -> RiskAuthorization:
         """Authorize an order for execution."""
-        if self._is_halted:
+        # A halt blocks new risk, not the reduction of existing risk. Sell
+        # orders are separately constrained to currently owned quantity below.
+        if self._is_halted and order_state.side != OrderSide.SELL:
             return self._create_rejection(
                 order_state, Decimal('0'),
                 f"System halted: {self._halt_reason}"
             )
-        
+
         if order_state.side == OrderSide.SELL:
             return self._authorize_sell(order_state)
         
@@ -162,12 +164,8 @@ class RiskAuthority:
         )
     
     def _authorize_sell(self, order_state: OrderState) -> RiskAuthorization:
-        if self._is_halted:
-            return self._create_rejection(
-                order_state, Decimal('0'),
-                f"System halted: {self._halt_reason}"
-            )
-        
+        # During a halt, this is the only permitted order direction. It cannot
+        # increase exposure because quantity is capped by the current position.
         current_position = self.tax_lots.get_total_position(order_state.security_id)
         if order_state.remaining_quantity > current_position:
             return self._create_rejection(
