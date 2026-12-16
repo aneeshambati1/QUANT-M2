@@ -130,6 +130,58 @@ class TestOrchestratorBasics:
         assert isinstance(result["cash_weight"], float)
 
 
+class TestMarketInputContract:
+    def test_unsorted_price_series_is_rejected_before_discovery(self):
+        prices, universe = _make_universe(5)
+        symbol = next(iter(universe))
+        prices[symbol] = list(reversed(prices[symbol]))
+        orch = TradingOrchestrator(
+            OrchestratorConfig(), families=[MomentumFamily()]
+        )
+        orch.initialize(PaperTradingEngine(initial_cash=Decimal("1000000")))
+
+        with pytest.raises(ValueError, match="strictly increasing"):
+            orch.run_day(
+                AS_OF,
+                prices,
+                universe,
+                {name: series[-1][1] for name, series in prices.items()},
+                instrument_ids=_instrument_ids(universe),
+            )
+
+    def test_duplicate_session_price_is_rejected(self):
+        prices, universe = _make_universe(5)
+        symbol = next(iter(universe))
+        prices[symbol] = prices[symbol] + [prices[symbol][-1]]
+        orch = TradingOrchestrator(
+            OrchestratorConfig(), families=[MomentumFamily()]
+        )
+        orch.initialize(PaperTradingEngine(initial_cash=Decimal("1000000")))
+
+        with pytest.raises(ValueError, match="strictly increasing"):
+            orch.run_day(
+                AS_OF,
+                prices,
+                universe,
+                {name: series[-1][1] for name, series in prices.items()},
+                instrument_ids=_instrument_ids(universe),
+            )
+
+    def test_non_decimal_or_non_positive_current_price_is_rejected(self):
+        prices, universe = _make_universe(2)
+        orch = TradingOrchestrator(OrchestratorConfig(), families=[])
+        orch.initialize(PaperTradingEngine(initial_cash=Decimal("1000000")))
+
+        with pytest.raises(ValueError, match="positive finite Decimal"):
+            orch.run_day(
+                AS_OF,
+                prices,
+                universe,
+                {"BAD": Decimal("NaN")},
+                instrument_ids=_instrument_ids(universe),
+            )
+
+
 class TestDiscoveryFailsClosed:
     def test_family_exception_aborts_before_optimization_or_orders(self):
         class BrokenFamily:
