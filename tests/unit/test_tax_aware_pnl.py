@@ -193,3 +193,17 @@ def test_retry_cannot_change_grandfathering_fmv_for_same_fill_reference():
             "REL", acquisition_day, 10, Decimal("100"),
             fmv_on_grandfathering=Decimal("130"), reference_id="old-fill",
         )
+
+
+def test_sale_fill_reference_cannot_be_reused_with_a_different_payload():
+    pnl = TaxAwarePnLComputer()
+    pnl.record_buy(
+        "REL", date(2024, 1, 1), 10, Decimal("100"), reference_id="buy-1"
+    )
+    pnl.record_sell(
+        "REL", date(2024, 7, 1), 10, Decimal("120"), reference_id="sell-1"
+    )
+    with pytest.raises(ValueError, match="different payload"):
+        pnl.record_sell(
+            "REL", date(2024, 7, 1), 10, Decimal("121"), reference_id="sell-1"
+        )

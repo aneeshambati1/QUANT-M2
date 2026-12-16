@@ -85,7 +85,7 @@ class TaxAwarePnLComputer:
         self.ledger = tax_lot_ledger or TaxLotLedger()
         self._loss_pools = loss_pool_manager or LossPoolManager()
         self._closed_trades: List[ClosedTradePnL] = []
-        self._sale_ref_cache: Dict[str, List[ClosedTradePnL]] = {}
+        self._sale_ref_cache: Dict[str, tuple] = {}
         self._fmv_map: Dict[UUID, Decimal] = {}
         self._fy_ltcg_gains: Decimal = Decimal("0")
 
@@ -125,8 +125,14 @@ class TaxAwarePnLComputer:
         Supplying a source fill reference makes retries idempotent. Unexpected
         accounting errors and reference/payload conflicts are allowed to raise.
         """
+        payload = (symbol, trade_date, quantity, price_per_share)
         if reference_id is not None and reference_id in self._sale_ref_cache:
-            return list(self._sale_ref_cache[reference_id])
+            previous_payload, previous_closed = self._sale_ref_cache[reference_id]
+            if previous_payload != payload:
+                raise ValueError(
+                    f"sale fill reference {reference_id!r} was reused with a different payload"
+                )
+            return list(previous_closed)
         sec_id = _symbol_to_uuid(symbol)
         try:
             disposals = self.ledger.dispose(
@@ -135,7 +141,7 @@ class TaxAwarePnLComputer:
             )
         except InsufficientFundsError:
             if reference_id is not None:
-                self._sale_ref_cache[reference_id] = []
+                self._sale_ref_cache[reference_id] = (payload, [])
             return []
         closed: List[ClosedTradePnL] = []
         for d in disposals:
@@ -207,7 +213,7 @@ class TaxAwarePnLComputer:
             closed.append(trade)
             self._closed_trades.append(trade)
         if reference_id is not None:
-            self._sale_ref_cache[reference_id] = list(closed)
+            self._sale_ref_cache[reference_id] = (payload, list(closed))
         return closed
 
     def get_portfolio_summary(self) -> PortfolioTaxSummary:
