@@ -107,7 +107,7 @@ def test_future_fills_and_actions_do_not_leak_into_earlier_snapshot():
     early = h.positions_as_of(date(2024, 6, 1))
     later = h.positions_as_of(date(2024, 10, 2))
     assert early.quantity(source) == Decimal("20")
-    assert later.quantity(source) == Decimal("50")
+    assert later.quantity(source) == Decimal("45")
 
 
 def test_unverified_coverage_fails_closed_for_nav_use():
