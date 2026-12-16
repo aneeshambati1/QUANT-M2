@@ -22,6 +22,32 @@ from quant_next.research.causal_dedup import CausalSourceType
 logger = logging.getLogger(__name__)
 
 
+def resolve_instrument_uuid(market_data: Dict[str, Any], symbol: str) -> Optional[UUID]:
+    """Resolve a symbol through an explicit canonical instrument-ID map.
+
+    Discovery data must carry instrument_ids={symbol: UUID|string} sourced
+    from the PIT security master. No ticker-derived or process-random IDs are
+    manufactured here. Missing identity returns None so the candidate is
+    excluded rather than assigned a false identity.
+    """
+    instrument_ids = market_data.get("instrument_ids")
+    if not isinstance(instrument_ids, dict):
+        return None
+    value = instrument_ids.get(symbol)
+    if isinstance(value, UUID):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return UUID(value.strip())
+    except (ValueError, AttributeError):
+        try:
+            return UUID(hex=value.strip())
+        except (ValueError, AttributeError):
+            logger.warning("Invalid canonical instrument ID for %s", symbol)
+            return None
+
+
 class SignalStrength(Enum):
     """Strength classification for discovery signals."""
     WEAK = "weak"
