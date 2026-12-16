@@ -46,6 +46,8 @@ class PITRawEODRecord:
     volume: Optional[int]
     turnover: Optional[Decimal]
     num_trades: Optional[int]
+    delivery_qty: Optional[int]
+    delivery_pct: Optional[Decimal]
     source_file_hash: str
     public_available_at: datetime
     system_ingested_at: datetime
@@ -368,8 +370,8 @@ class CanonicalHistoricalPipeline:
             WITH eligible AS (
                 SELECT instrument_id, exchange, symbol, trade_date, series, isin, issuer_id,
                        open, high, low, close, last_price, prev_close, volume, turnover,
-                       num_trades, source_file_hash, public_available_at,
-                       system_ingested_at, parser_version, identity_resolved,
+                       num_trades, deliverable_qty, delivery_pct, source_file_hash,
+                       public_available_at, system_ingested_at, parser_version, identity_resolved,
                        ROW_NUMBER() OVER (
                            PARTITION BY trade_date, COALESCE(series, '')
                            ORDER BY system_ingested_at DESC,
@@ -388,8 +390,8 @@ class CanonicalHistoricalPipeline:
             )
             SELECT instrument_id, exchange, symbol, trade_date, series, isin, issuer_id,
                    open, high, low, close, last_price, prev_close, volume, turnover,
-                   num_trades, source_file_hash, public_available_at,
-                   system_ingested_at, parser_version, identity_resolved
+                   num_trades, deliverable_qty, delivery_pct, source_file_hash,
+                   public_available_at, system_ingested_at, parser_version, identity_resolved
             FROM eligible
             WHERE revision_rank=1
             ORDER BY trade_date, series
@@ -417,11 +419,13 @@ class CanonicalHistoricalPipeline:
                 volume=int(row[13]) if row[13] is not None else None,
                 turnover=Decimal(row[14]) if row[14] is not None else None,
                 num_trades=int(row[15]) if row[15] is not None else None,
-                source_file_hash=row[16],
-                public_available_at=row[17].replace(tzinfo=timezone.utc),
-                system_ingested_at=row[18].replace(tzinfo=timezone.utc),
-                parser_version=row[19],
-                identity_resolved=bool(row[20]),
+                delivery_qty=int(row[16]) if row[16] is not None else None,
+                delivery_pct=Decimal(row[17]) if row[17] is not None else None,
+                source_file_hash=row[18],
+                public_available_at=row[19].replace(tzinfo=timezone.utc),
+                system_ingested_at=row[20].replace(tzinfo=timezone.utc),
+                parser_version=row[21],
+                identity_resolved=bool(row[22]),
             ))
         return result
 
