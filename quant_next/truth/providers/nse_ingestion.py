@@ -12,6 +12,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from dataclasses import dataclass
+from uuid import uuid4
 import logging
 from quant_next.truth.providers.base import RawObservation, ExchangeCode, ParseErrorRecord
 from quant_next.truth.providers.nse_bhav import NSEBhavcopyProvider, NSEBhavcopyFormat
@@ -118,13 +119,43 @@ class NSEIngestionEngine:
             "public_available_at": o.provenance.available_at if o.provenance else None, "system_ingested_at": now}
     def ingest_directory(self, directory, start_date, end_date, source_id="nse_bhavcopy"):
         results = []
-        for f in sorted(directory.glob("*.csv")):
-            d = self._parse_date_from_filename(f.stem)
-            if d is None or d < start_date or d > end_date: continue
-            results.append(self.ingest_file(f, d, source_id=source_id))
-        logger.info("Ingested %d files from %s (%d ok, %d errors, %d duplicates)", len(results), directory,
-            sum(1 for r in results if r.observations > 0 and not r.skipped_duplicate),
-            sum(1 for r in results if r.parse_errors > 0 or r.date_mismatch),
+        run_id = uuid4().hex
+        started_at = datetime.now(timezone.utc)
+        if self.pit_store is not None:
+            self.pit_store.record_ingestion_run(
+                run_id=run_id, source_id=source_id, started_at=started_at,
+                parser_version=PARSER_VERSION, notes=f"Started directory ingestion: {directory}",
+            )
+        run_error = None
+        try:
+            for f in sorted(directory.glob("*.csv")):
+                d = self._parse_date_from_filename(f.stem)
+                if d is None or d < start_date or d > end_date:
+                    continue
+                results.append(self.ingest_file(f, d, source_id=source_id))
+        except Exception as exc:
+            run_error = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            if self.pit_store is not None:
+                self.pit_store.record_ingestion_run(
+                    run_id=run_id,
+                    source_id=source_id,
+                    started_at=started_at,
+                    finished_at=datetime.now(timezone.utc),
+                    parser_version=PARSER_VERSION,
+                    files_seen=len(results),
+                    rows_ok=sum(r.rows_persisted for r in results),
+                    rows_error=sum(r.parse_errors for r in results) +
+                               sum(1 for r in results if r.date_mismatch),
+                    notes=run_error or (
+                        f"directory={directory}; duplicate_files="
+                        f"{sum(1 for r in results if r.skipped_duplicate)}"
+                    ),
+                )
+        logger.info("Ingested %d files from %s (%d rows persisted, %d errors, %d duplicates)",
+            len(results), directory, sum(r.rows_persisted for r in results),
+            sum(r.parse_errors for r in results) + sum(1 for r in results if r.date_mismatch),
             sum(1 for r in results if r.skipped_duplicate))
         return results
     @staticmethod
