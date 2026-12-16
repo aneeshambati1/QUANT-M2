@@ -2,48 +2,77 @@
 
 Last reviewed: 2026-12-16  
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
-Base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
-Working branch: `build/institutional-readiness`
+Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
+Working branch: `build/institutional-readiness`  
+Reviewed branch head: `1909b319ca4bba58597cc3d9d8b1a1abbaadd1a7`
 
-## Evidence rules
+## Evidence policy
 
-- A code path is not considered verified because it exists or has a docstring.
-- A test is evidence only after it is executed against the exact commit being discussed.
-- Synthetic simulations prove structural behavior only; they do not prove profitability, live execution quality, or future returns.
-- Missing, stale, or incomplete data must fail closed rather than be replaced with plausible defaults.
-- No real-money execution is authorized by this repository review.
+- A code path is not verified because it exists or has a docstring.
+- Test evidence applies only to the exact commit run by CI.
+- Synthetic tests prove structural behavior, not profitability, live market impact, or prospective performance.
+- Source grade, data availability, and uncertainty are carried explicitly. Unknown data is not assigned plausible defaults.
+- No live broker adapter or real-money execution is enabled by this branch.
 
-## Implemented on the working branch (not yet merged)
+## Exact CI evidence
 
-| Area | Change | Verification status |
+<badge color="success">Full suite passed</badge>
+
+At reviewed head `1909b319ca4bba58597cc3d9d8b1a1abbaadd1a7`, GitHub Actions run `49793986603` completed successfully:
+
+- Full regression suite: **1,096 passed, 1 skipped**.
+- Critical risk/execution regression job: **passed**.
+- The full suite includes the clipped-order, pending-buy, NAV-mark, halt-exit, deterministic-paper-simulation, PIT, BSE-ingestion, universe, market-state, and forecast-contract tests present at that SHA.
+
+The preceding completed run at the repaired aggregate-state head `8bc0c5f20adfac7e7c611fbb6488cb270c2ee885` also passed: 1,095 passed, 1 skipped. The later reviewed head adds the BSE raw-history delivery-field read contract and BSE identity-source attribution.
+
+CI has not exercised real NSE/BSE exchange files, a real brokerage account, a production holiday calendar, or a prospective paper-trading period.
+
+## Implemented and CI-verified on the working branch
+
+| Area | Implementation | Evidence / remaining boundary |
 |---|---|---|
-| Risk sizing | Exact whole-share quantity ceilings for per-security and pending-buy exposure limits | Code committed; CI pending |
-| Pending orders | Pending buy aggregation now excludes the order currently being checked, avoiding self double-counting | Code committed; CI pending |
-| NAV for risk | Risk valuation uses a supplied per-security price map; missing marks return invalid NAV instead of applying one quote to every holding or falling back to cash | Code committed; CI pending |
-| Order lifecycle | Risk authorization occurs before the order is submitted; clipped requests are cancelled and recreated at the approved quantity, then re-authorized | Code committed; CI pending |
-| Fill boundary | Paper fills require a risk-authorized, submitted order and cannot exceed its approved original quantity | Code committed; CI pending |
-| Paper timing | Paper orders are eligible for fills only on a later supplied trading date; missing volume or volatility prevents a simulated fill | Code committed; CI pending |
-| Paper order terms | The paper engine now forwards the submitted limit price to the fill simulator | Code committed; CI pending |
-| Reproducibility | Paper broker random seed defaults to a deterministic value | Code committed; CI pending |
-| CI | Added separate critical-safety regression and full-suite GitHub Actions jobs | Workflow added; run result pending |
+| Order-risk supremacy | Exact whole-share clip capacity; original clipped order cancelled and recreated at authorised quantity; replacement re-authorised; fill requires an authorised submitted order and cannot exceed approved quantity | Critical risk/execution CI passed. Live concurrent broker semantics are not implemented. |
+| Risk revalidation | Each paper fill revalidates current mark map, exposure, pending orders, and risk limits immediately before accepting the fill | Regression test covers a post-submit limit tightening. |
+| Pending-buy exposure | Active pending buys are aggregated while excluding the order under review | Unit/integration tests passed. |
+| NAV for risk | Risk NAV uses an explicit per-instrument mark map; missing marks invalidate NAV rather than being replaced by cash-only NAV or the candidate's price | Risk tests passed. |
+| Halt behavior | Halt blocks new buys; sell quantity is limited to owned inventory, allowing risk-reducing exits | Unit/adversarial safety tests passed. |
+| Paper timing and terms | Orders can fill only on a later supplied session; supplied volume/volatility are required; stored limit price is enforced after modeled spread/impact/slippage | Structural tests passed. This is not an exchange opening-auction/VWAP simulator. |
+| Reproducibility | Paper broker uses a deterministic default random seed | Tests passed. |
+| Heuristic execution quarantine | Legacy `estimated_edge` ranker is diagnostic only by default; no new BUY order is submitted unless explicit legacy/research opt-in is configured | Orchestrator test verifies zero default BUY submissions. |
+| Legacy fixed-bucket loop | Legacy `LiveTradingLoop` no longer manufactures ticker hash IDs and does not submit bucket allocations by default | It remains a quarantined compatibility path, not the canonical allocator. |
+| PIT security master | Issuer/instrument separation; ISIN checksum identity; PIT symbol changes, delisting, explicit predecessor/successor lineage, active-security lookup | Synthetic DuckDB integration tests passed. Real-world corporate lineage fixtures remain needed. |
+| Exchange calendar | Trading-session windows, explicit grade, source-ID retention, CSV holiday loader with SHA-256 content hash | Synthetic calendar tests passed. No real official holiday file is currently installed/configured. |
+| PIT universe | Instrument-keyed universe from PIT security master; explicit series policy; 20/63-session history windows; full-session listing seasoning; unknown listing date excluded | Synthetic PIT tests passed. Production source grade requires verified security master and holiday data. |
+| Ingestion run registry | Persistent start/finish timestamps, row/file counts, parser version, error counts, duplicate notes | DuckDB integration tests passed. |
+| BSE adapter | Retains all groups/series; structured parse errors; no fabricated missing-price zeros; invalid ISIN stays unresolved; IST-aware conservative availability estimate; deliverable quantity/percentage mapped | Parser unit tests passed. Actual BSE sample files are still needed. |
+| Canonical local BSE ingestion | Raw archive before parsing, duplicate detection, internal-date mismatch quarantine, quality issues, persistent run counts, canonical instrument identity and BSE-attributed identity revisions | Local fixture integration is covered. Actual exchange sample/licence review remains open. |
+| Canonical raw EOD query | Latest eligible correction per instrument/session/series; both public availability and system-ingestion clocks must be within cutoff; carries raw values and provenance | PIT correction/future-revision and BSE readback tests passed. Returns raw prices only; no unverified adjusted prices. |
+| Coverage report | Per-table record counts, date bounds, source grades, explicit grade overrides | DuckDB coverage tests passed. Grades are not automatically promoted. |
+| Historical positions | Immutable fill/action replay with split/bonus quantity transforms and explicit merger/demerger-like share transformations; requires attested source coverage | Unit tests passed. This is a quantity reconstruction layer, not a full accounting-cost-basis corporate-action engine. |
+| Historical NAV interface | NAV calculator accepts reconstructed as-of quantities and explicit as-of price marks | NAV unit test passed. Not yet wired through every NAV consumer/portfolio reporting path. |
+| Forecast contract | Versioned multi-horizon forecast, ordered quantiles, ES, duration, OOD, generic costs, calibration metrics and a fail-closed allocation eligibility check | Contract tests passed. No trained/calibrated forecasting model or feature store is wired yet. Calibration evidence must end before its forecast cutoff. |
+| Market state | Four continuous axes, missingness/uncertainty, aligned-date dispersion/correlation, historical liquidity inputs, diagnostic hysteresis/smoothing/novelty; categorical aggregate percentile no longer hard-coded | Synthetic tests passed. Axes are not yet a production decision input and require real PIT feeders. |
+| CI and hygiene | Separate safety and full-suite GitHub Actions jobs; repaired reported committed indentation artifact; zero-trade runner and ResourceWarning regression tests corrected | Reviewed CI green. Further package/config/legacy cleanup remains. |
 
-## Not yet verified in this environment
+## Known limitations and unproven claims
 
-The repository could not be cloned in the current execution environment because outbound DNS/network access to GitHub was unavailable. GitHub API writes succeeded, but Python tests have not been run locally. The newly added workflow must execute against this branch before these changes are called tested.
+- **No profitability or forecast calibration claim.** The forecast package is a contract only; no per-stock model is yet trained, calibrated, or connected to allocations.
+- **No canonical joint portfolio brain yet.** The existing greedy ranker remains a labelled benchmark. It does not yet do shared-capital expected-log-wealth/CVaR optimization, shrunk covariance scenarios, incumbent/challenger competition, tax-lot switching option value, capital occupation, or dynamic breadth.
+- **No fully realistic paper execution yet.** Paper fills use supplied next-session reference/bar prices with simplified cost assumptions. Opening-auction/VWAP, realistic participation/impact, circuits/bands, ASM/GSM/ESM/T2T, exchange suspensions, and contract-note reconciliation remain outstanding.
+- **Fee schedule is not legally/broker verified.** Existing statutory charge code has source notes but the current rates and applicability have not been independently verified against primary legal/exchange schedules and broker contract notes. The paper broker still has a simplified fee path.
+- **Tax regime and holding-period interpretations still need legal evidence review.** Effective-dated tax helpers exist, but source verification and comprehensive FY-wide tax/loss-setoff integration remain open.
+- **Corporate-action adjusted price convention is not promoted.** The canonical raw history path intentionally returns raw prices only until CA-v2 factors and ratio direction are verified against real samples.
+- **Data licences and operational sources are not cleared.** NSE/BSE downloaders remain disabled; there is no official holiday feed, delivery feed, surveillance feed, filing capture, constituent history, or PIT fundamental-vintage feed in production.
+- **Legacy historical data paths remain.** The old symbol-keyed/BiTemporal pipeline is marked compatibility-only, but callers are not fully migrated or retired.
+- **Market-state integration is incomplete.** The continuous axes are not yet connected to forecasts/orchestration; missing inputs correctly remain unavailable.
+- **Research laboratory is incomplete.** No canonical nested-selection backtester, trial ledger, DSR/PBO/SPA, sealed unseen holdout, or Ex-Top-k attribution evidence is delivered.
+- **AI hardening is incomplete.** Gemini URL credential handling, prompt/model provenance, quote verification, provider breakers/cost caps, and QUANT_ONLY fallback still need work.
+- **No prospective paper period has been run.** CI simulation is not paper-trading evidence.
+- **No live broker adapter is present or enabled.** Real-money execution is out of scope until every release gate and operational authorization is separately satisfied.
 
-The project-owner-supplied prior test report states that Batch 1B targeted tests passed and that six legacy failures remain on pristine `main`. Those figures are recorded as externally reported evidence, not independently reproduced here.
+## Release decision
 
-## Known remaining blockers
+**Status: engineering branch / structural research validation only. Not approved for real-money trading.**
 
-- Batch 1B files described in the build handoff are absent from the verified `main` tree. The original Colab cell/source was not attached to this repository session, so those files have not been recreated or committed here.
-- Historical positions-as-of and historical NAV reconstruction remain incomplete.
-- The paper broker still uses simplified fee assumptions; it is not a statutory contract-note simulator.
-- Next-session paper fills currently use supplied bar/reference prices, not a guaranteed exchange opening-auction or broker VWAP execution.
-- Corporate-action v2, surveillance, delivery, filings, and calendar feeders still need production wiring and real-file verification.
-- Forecast calibration, the joint incumbent/challenger/cash optimizer, nested validation, sealed holdout, and prospective paper evidence remain unbuilt.
-- AI provider hardening and QUANT_ONLY fallback remain outstanding.
-- This branch does not add or enable any live broker connection.
-
-## Release gates
-
-A paper-to-live progression requires passing the risk, accounting, execution, PIT, calibration, portfolio, robustness, holdout, licensing, and operational gates documented in the project build plan. Until then, the system remains research/paper-only.
+A paper-to-live progression requires, in order, complete PIT and licensing coverage, correct accounting and tax reconciliation, realistic deterministic execution, calibrated forecasts, the joint optimizer, robust out-of-sample evidence, sealed-holdout discipline, and a monitored prospective paper period.
