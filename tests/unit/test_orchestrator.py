@@ -130,6 +130,58 @@ class TestOrchestratorBasics:
         assert isinstance(result["cash_weight"], float)
 
 
+class TestExistingPositionIdentity:
+    def test_string_uuid_position_keys_are_normalized_from_pit_map(self):
+        from quant_next.integration.orchestrator import _normalize_existing_positions
+
+        security_id = uuid5(TEST_INSTRUMENT_NAMESPACE, "held-security")
+        positions = {
+            str(security_id): {
+                "quantity": Decimal("10"),
+                "cost_basis": Decimal("950"),
+                "lots": [],
+            }
+        }
+        result = _normalize_existing_positions(
+            positions,
+            {"HELD": security_id},
+            {"HELD": Decimal("100")},
+        )
+
+        assert list(result) == [security_id]
+        assert result[security_id]["symbol"] == "HELD"
+        assert result[security_id]["quantity"] == Decimal("10")
+
+    def test_dual_listing_ambiguity_requires_explicit_position_symbol(self):
+        from quant_next.integration.orchestrator import _normalize_existing_positions
+
+        security_id = uuid5(TEST_INSTRUMENT_NAMESPACE, "dual-listed-security")
+        positions = {
+            security_id: {"quantity": Decimal("10"), "lots": []}
+        }
+
+        with pytest.raises(ValueError, match="unique current PIT symbol/mark"):
+            _normalize_existing_positions(
+                positions,
+                {"NSE_SYMBOL": security_id, "BSE_SYMBOL": security_id},
+                {
+                    "NSE_SYMBOL": Decimal("100"),
+                    "BSE_SYMBOL": Decimal("101"),
+                },
+            )
+
+    def test_missing_holding_mark_fails_closed(self):
+        from quant_next.integration.orchestrator import _normalize_existing_positions
+
+        security_id = uuid5(TEST_INSTRUMENT_NAMESPACE, "unmarked-security")
+        with pytest.raises(ValueError, match="no valid current mark"):
+            _normalize_existing_positions(
+                {security_id: {"quantity": Decimal("10")}},
+                {"UNMARKED": security_id},
+                {"UNMARKED": Decimal("NaN")},
+            )
+
+
 class TestMarketInputContract:
     def test_unsorted_price_series_is_rejected_before_discovery(self):
         prices, universe = _make_universe(5)
