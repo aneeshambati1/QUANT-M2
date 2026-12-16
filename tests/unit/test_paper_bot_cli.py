@@ -194,3 +194,38 @@ def test_calendar_requires_explicit_operator_attestation(tmp_path):
 
     with pytest.raises(ValueError, match="provenance is not verified"):
         _validate_calendar(bundle, calendar_path, "date")
+
+
+def test_status_reports_account_health_and_missing_mark_boundary(tmp_path, capsys):
+    from argparse import Namespace
+
+    from quant_next.bot.cli import _manifest_paths, _write_json_atomic, show_status
+    from quant_next.paper.trading_engine import PaperTradingEngine
+
+    initial_cash = Decimal("1000000")
+    journal_path, manifest_path = _manifest_paths(tmp_path)
+    PaperTradingEngine(
+        initial_cash=initial_cash,
+        execution_journal_path=str(journal_path),
+    )
+    _write_json_atomic(
+        manifest_path,
+        {
+            "schema_version": 1,
+            "initial_cash": str(initial_cash),
+            "last_completed_session": "2025-01-03",
+            "last_report": "reports/paper-session-2025-01-03.json",
+        },
+    )
+
+    rc = show_status(Namespace(state_dir=tmp_path, initial_cash=initial_cash))
+    payload = json.loads(capsys.readouterr().out)
+
+    assert rc == 0
+    assert payload["execution_mode"] == "PAPER"
+    assert payload["account_health"]["status"] == "HEALTHY"
+    assert payload["account_health"]["accounting_reconciliation"] == "passed"
+    assert payload["cash_inr"]["settled"] == "1000000"
+    assert payload["valuation"]["status"] == "NOT_RECONSTRUCTED"
+    assert "do not treat cash-only valuation" in payload["valuation"]["reason"]
+    assert payload["last_report"] == "reports/paper-session-2025-01-03.json"

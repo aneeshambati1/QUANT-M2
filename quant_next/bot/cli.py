@@ -292,9 +292,21 @@ def show_status(args: argparse.Namespace) -> int:
         execution_journal_path=str(journal_path),
     )
     positions = engine.portfolio.get_positions()
+    cash = engine.portfolio.cash_ledger.get_position()
+    reconciliation_errors = engine.portfolio.reconcile_accounting()
+    integrity_errors = engine.validate_state()
+    critical_delivery_failures = engine.portfolio.event_store.get_failed_deliveries()
+    risk_halted = engine.portfolio.risk_authority.is_halted
+    health_critical = bool(
+        reconciliation_errors or integrity_errors or critical_delivery_failures
+    )
+    account_health = (
+        "CRITICAL" if health_critical else ("HALTED" if risk_halted else "HEALTHY")
+    )
     status = {
         "execution_mode": "PAPER",
         "last_completed_session": manifest.get("last_completed_session"),
+        "last_report": manifest.get("last_report"),
         "journal_events": len(engine.portfolio.event_store.get_all_events()),
         "active_orders": [
             {
@@ -313,13 +325,38 @@ def show_status(args: argparse.Namespace) -> int:
             }
             for security_id, position in positions.items()
         },
-        "settled_cash_inr": str(engine.portfolio.cash_ledger.get_position().settled_cash),
-        "available_cash_inr": str(engine.portfolio.available_cash),
-        "risk_halted": engine.portfolio.risk_authority.is_halted,
-        "accounting_reconciliation": engine.portfolio.reconcile_accounting(),
+        "cash_inr": {
+            "settled": str(cash.settled_cash),
+            "unsettled_receivables": str(cash.unsettled_receivables),
+            "unsettled_payables": str(cash.unsettled_payables),
+            "restricted": str(cash.restricted_cash),
+            "available": str(engine.portfolio.available_cash),
+        },
+        "valuation": {
+            "status": "NOT_RECONSTRUCTED",
+            "reason": (
+                "The local execution journal does not persist a complete point-in-time "
+                "price-mark snapshot. Use the last session report or a fresh validated "
+                "session bundle; do not treat cash-only valuation as portfolio NAV."
+            ),
+        },
+        "risk": {
+            "halted": risk_halted,
+            "halt_reason": engine.portfolio.risk_authority.halt_reason,
+        },
+        "account_health": {
+            "status": account_health,
+            "accounting_reconciliation": (
+                "passed" if not reconciliation_errors else "failed"
+            ),
+            "reconciliation_errors": reconciliation_errors,
+            "portfolio_integrity": "passed" if not integrity_errors else "failed",
+            "integrity_errors": integrity_errors,
+            "critical_delivery_failures": critical_delivery_failures,
+        },
     }
     print(json.dumps(status, indent=2))
-    return 0
+    return 2 if health_critical else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
