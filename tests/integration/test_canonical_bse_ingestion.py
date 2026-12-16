@@ -19,11 +19,11 @@ from quant_next.truth.universe_instrument import PITInstrumentUniverseBuilder
 
 BSE_HEADER = (
     "SC_CODE,SC_NAME,SC_GROUP,SC_ID,DATE,OPEN,HIGH,LOW,CLOSE,LAST,"
-    "PREVCLOSE,NO_SH_SHD,NET_TRDVAL,NO_TRADES,DELIV_PER,ISIN_CODE\n"
+    "PREVCLOSE,NO_SH_SHD,NET_TRDVAL,NO_TRADES,DELIV_QTY,DELIV_PER,ISIN_CODE\n"
 )
 BSE_ROW = (
     "500325,RELIANCE,A,500325,01-Jan-2024,2500,2550,2480,2540,2538,"
-    "2495,1000000,2500000000,5000,60.5,INE002A01018\n"
+    "2495,1000000,2500000000,5000,605000,60.5,INE002A01018\n"
 )
 
 
@@ -84,6 +84,9 @@ def test_bse_file_is_raw_archived_and_persisted_under_canonical_identity(tmp_pat
     assert history[0].exchange == "BSE"
     assert history[0].close == Decimal("2540")
     assert history[0].series == "A"
+    assert history[0].volume == 1000000
+    assert history[0].delivery_qty == 605000
+    assert history[0].delivery_pct == Decimal("60.5")
 
 
 def test_bse_duplicate_file_is_skipped_and_not_double_counted(tmp_path, service):
