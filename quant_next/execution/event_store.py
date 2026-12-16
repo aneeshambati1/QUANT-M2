@@ -14,6 +14,10 @@ from quant_next.execution.events import (
     OrderCancelledEvent, OrderRejectedEvent, OrderSide, OrderType
 )
 from quant_next.core.exceptions import DuplicateEventError, ExecutionError
+from quant_next.execution.event_journal import (
+    SQLiteExecutionEventJournal, deserialize_execution_event,
+    serialize_execution_event,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +39,7 @@ class EventStore:
     - Complete history enables deterministic replay
     """
     
-    def __init__(self):
+    def __init__(self, journal_path: Optional[str] = None):
         self._lock = threading.RLock()
         self._events: List[ExecutionEvent] = []
         self._event_ids: Set[UUID] = set()
@@ -48,6 +52,17 @@ class EventStore:
         self._handler_critical: Dict[Tuple[EventType, int], bool] = {}
         self._delivery_status: Dict[Tuple[UUID, int], DeliveryState] = {}
         self._delivery_errors: Dict[Tuple[UUID, int], str] = {}
+        self._journal = SQLiteExecutionEventJournal(journal_path) if journal_path else None
+        if self._journal is not None:
+            for sequence_number, event_id, content_hash, payload_json in self._journal.load():
+                event = deserialize_execution_event(payload_json)
+                if event.event_id != UUID(event_id) or event.sequence_number != sequence_number:
+                    raise ExecutionError("Execution journal row does not match its event payload")
+                self._events.append(event)
+                self._event_ids.add(event.event_id)
+                self._content_hashes.add(content_hash)
+                self._sequence_counter = max(self._sequence_counter, sequence_number)
+                self._update_order_state(event)
     
     def register_handler(self, event_type: EventType, 
                         handler: Callable[[ExecutionEvent], None],
@@ -103,13 +118,17 @@ class EventStore:
         # Validate event
         self._validate_event(event)
         
-        # Assign sequence number if not set
+        # Preserve duplicate-content semantics by hashing the caller's event
+        # before assigning its monotonic sequence number.
         if event.sequence_number == 0:
-            self._sequence_counter += 1
-            event = self._assign_sequence(event, self._sequence_counter)
-        
-        # Append to store
+            event = self._assign_sequence(event, self._sequence_counter + 1)
+        if self._journal is not None:
+            self._journal.append(
+                event.sequence_number, str(event.event_id), content_hash,
+                serialize_execution_event(event),
+            )
         self._events.append(event)
+        self._sequence_counter = max(self._sequence_counter, event.sequence_number)
         self._event_ids.add(event.event_id)
         self._content_hashes.add(content_hash)
         
@@ -353,6 +372,11 @@ class EventStore:
                     self._delivery_errors[(eid, idx)] = f"{type(e).__name__}: {e}"
         return {'retried': retried, 'succeeded': succeeded}
     
+    def close(self) -> None:
+        """Close the optional durable journal connection."""
+        if self._journal is not None:
+            self._journal.close()
+
     def get_order_state(self, order_id: UUID) -> Optional[OrderState]:
         """Get current state of an order."""
         return self._order_states.get(order_id)

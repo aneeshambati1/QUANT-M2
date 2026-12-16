@@ -120,98 +120,107 @@ class TaxAwarePnLComputer:
     def record_sell(self, symbol: str, trade_date: date, quantity: int,
                     price_per_share: Decimal,
                     reference_id: Optional[str] = None) -> List[ClosedTradePnL]:
-        """Record a sell; expected no-position attempts return an empty list.
-
-        Supplying a source fill reference makes retries idempotent. Unexpected
-        accounting errors and reference/payload conflicts are allowed to raise.
-        """
+        """Record a sell against the ledger; compatibility API for direct callers."""
         payload = (symbol, trade_date, quantity, price_per_share)
         if reference_id is not None and reference_id in self._sale_ref_cache:
-            previous_payload, previous_closed = self._sale_ref_cache[reference_id]
-            if previous_payload != payload:
-                raise ValueError(
-                    f"sale fill reference {reference_id!r} was reused with a different payload"
-                )
-            return list(previous_closed)
-        sec_id = _symbol_to_uuid(symbol)
+            old_payload, old_closed = self._sale_ref_cache[reference_id]
+            if old_payload != payload:
+                raise ValueError(f"sale fill reference {reference_id!r} was reused with a different payload")
+            return list(old_closed)
         try:
             disposals = self.ledger.dispose(
-                sec_id, trade_date, Decimal(quantity), price_per_share,
-                reference_id=reference_id,
+                _symbol_to_uuid(symbol), trade_date, Decimal(quantity),
+                price_per_share, reference_id=reference_id,
             )
         except InsufficientFundsError:
             if reference_id is not None:
                 self._sale_ref_cache[reference_id] = (payload, [])
             return []
+        return self.record_accepted_disposals(
+            symbol, trade_date, Decimal(quantity), price_per_share,
+            disposals, reference_id=reference_id,
+        )
+
+    def record_accepted_disposals(
+        self, symbol: str, trade_date: date, quantity: Decimal,
+        price_per_share: Decimal, disposals,
+        reference_id: Optional[str] = None,
+    ) -> List[ClosedTradePnL]:
+        """Project accepted ledger disposals without booking them a second time."""
+        payload = (symbol, trade_date, quantity, price_per_share)
+        if reference_id is not None:
+            if not reference_id.strip():
+                raise ValueError("reference_id must be non-empty when supplied")
+            previous = self._sale_ref_cache.get(reference_id)
+            if previous is not None:
+                if previous[0] != payload:
+                    raise ValueError(f"sale fill reference {reference_id!r} was reused with a different payload")
+                return list(previous[1])
+        expected = Decimal(quantity)
+        if expected <= 0:
+            raise ValueError("accepted disposal quantity must be positive")
+        disposals = list(disposals)
+        actual = sum((d.quantity for d in disposals), Decimal("0"))
+        if not disposals or actual != expected:
+            raise ValueError(f"accepted disposal quantity {actual} does not match fill {expected}")
+        for disposal in disposals:
+            if disposal.disposal_date != trade_date or disposal.proceeds_per_unit != price_per_share:
+                raise ValueError("accepted disposal payload does not match fill")
+            if reference_id is not None and disposal.reference_id != reference_id:
+                raise ValueError("accepted disposal reference does not match fill reference")
+
         closed: List[ClosedTradePnL] = []
-        for d in disposals:
-            lot = self.ledger._lots.get(d.lot_id)
+        for disposal in disposals:
+            lot = self.ledger._lots.get(disposal.lot_id)
             if lot is None:
-                continue
-            entry_price = lot.acquisition_price
-            qty_int = int(d.quantity)
-            gross = d.realized_gain_loss
-            is_lt = (d.holding_period.value == "long_term")
+                raise ValueError(f"accepted disposal references unknown tax lot {disposal.lot_id}")
+            gross = disposal.realized_gain_loss
+            is_lt = disposal.holding_period.value == "long_term"
             gain_type = GainType.LTCG if is_lt else GainType.STCG
-            actual_cost = d.cost_basis
-            proceeds = d.total_proceeds
+            proceeds = disposal.total_proceeds
             if is_lt and lot.acquisition_date < GRANDFATHERING_CUTOFF:
-                fmv = self._fmv_map.get(lot.lot_id)
                 statutory_cost = grandfathered_cost_of_acquisition(
-                    actual_cost, fmv, proceeds)
+                    disposal.cost_basis, self._fmv_map.get(lot.lot_id), proceeds
+                )
                 taxable_gain = max(Decimal("0"), proceeds - statutory_cost)
             else:
                 taxable_gain = max(Decimal("0"), gross)
             if is_lt:
                 rate = ltcg_rate_for(trade_date)
-                fy_year = (trade_date.year if trade_date.month >= 4
-                           else trade_date.year - 1)
+                fy_year = trade_date.year if trade_date.month >= 4 else trade_date.year - 1
                 threshold = ltcg_threshold_for_fy(fy_year)
                 cumulative = self._fy_ltcg_gains + taxable_gain
-                if cumulative <= threshold:
-                    taxed_gain = Decimal("0")
-                elif self._fy_ltcg_gains >= threshold:
-                    taxed_gain = taxable_gain
-                else:
-                    taxed_gain = cumulative - threshold
+                taxed_gain = (
+                    Decimal("0") if cumulative <= threshold else
+                    taxable_gain if self._fy_ltcg_gains >= threshold else
+                    cumulative - threshold
+                )
                 self._fy_ltcg_gains += taxable_gain
             else:
                 rate = stcg_rate_for(trade_date)
                 taxed_gain = taxable_gain
             tax_before_surcharge = (taxed_gain * rate).quantize(Decimal("0.01"))
-            surcharge = (tax_before_surcharge * self._surcharge_rate).quantize(
-                Decimal("0.01"))
-            cess = ((tax_before_surcharge + surcharge) * CESS_RATE).quantize(
-                Decimal("0.01"))
+            surcharge = (tax_before_surcharge * self._surcharge_rate).quantize(Decimal("0.01"))
+            cess = ((tax_before_surcharge + surcharge) * CESS_RATE).quantize(Decimal("0.01"))
             total_tax = tax_before_surcharge + surcharge + cess
             net_after_tax = gross - total_tax
             tc = TaxComputation(
-                gain_type=gain_type,
-                gross_gain=gross,
-                taxable_gain=taxed_gain,
-                tax_before_surcharge=tax_before_surcharge,
-                surcharge=surcharge,
-                cess=cess,
-                total_tax=total_tax,
-                net_gain_after_tax=net_after_tax,
+                gain_type=gain_type, gross_gain=gross, taxable_gain=taxed_gain,
+                tax_before_surcharge=tax_before_surcharge, surcharge=surcharge,
+                cess=cess, total_tax=total_tax, net_gain_after_tax=net_after_tax,
                 effective_tax_rate=(
                     (total_tax / gross).quantize(Decimal("0.0001"))
-                    if gross > 0 else Decimal("0")),
+                    if gross > 0 else Decimal("0")
+                ),
             )
-            trade = ClosedTradePnL(
-                symbol=symbol,
-                quantity=qty_int,
-                entry_date=lot.acquisition_date,
-                entry_price=entry_price,
-                exit_date=trade_date,
-                exit_price=price_per_share,
-                gross_pnl=gross,
-                gain_type=gain_type,
-                tax_computation=tc,
-                net_pnl_after_tax=net_after_tax,
-            )
-            closed.append(trade)
-            self._closed_trades.append(trade)
+            closed.append(ClosedTradePnL(
+                symbol=symbol, quantity=int(disposal.quantity),
+                entry_date=lot.acquisition_date, entry_price=lot.acquisition_price,
+                exit_date=trade_date, exit_price=price_per_share,
+                gross_pnl=gross, gain_type=gain_type,
+                tax_computation=tc, net_pnl_after_tax=net_after_tax,
+            ))
+        self._closed_trades.extend(closed)
         if reference_id is not None:
             self._sale_ref_cache[reference_id] = (payload, list(closed))
         return closed

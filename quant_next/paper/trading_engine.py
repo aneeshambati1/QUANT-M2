@@ -59,10 +59,20 @@ class PaperTradingEngine:
     This is the ONLY trading mode permitted. No live execution.
     """
     
-    def __init__(self, initial_cash: Decimal = Decimal('1000000'),
-                broker_config: Optional[PaperBrokerConfig] = None):
-        # Core components
-        self.portfolio = PaperPortfolio(initial_cash=initial_cash)
+    def __init__(
+        self,
+        initial_cash: Decimal = Decimal('1000000'),
+        broker_config: Optional[PaperBrokerConfig] = None,
+        execution_journal_path: Optional[str] = None,
+        security_symbol_resolver: Optional[Callable[[UUID], str]] = None,
+    ):
+        self._execution_journal_path = execution_journal_path
+        self._security_symbol_resolver = security_symbol_resolver
+        self.portfolio = PaperPortfolio(
+            initial_cash=initial_cash,
+            execution_journal_path=execution_journal_path,
+            security_symbol_resolver=security_symbol_resolver,
+        )
         self.broker = PaperBroker(config=broker_config)
         self.mtm_calculator = DailyMTMCalculator(
             self.portfolio.tax_lots,
@@ -430,7 +440,11 @@ class PaperTradingEngine:
         """Reset engine to initial state."""
         initial_cash = self.portfolio._initial_nav
         
-        self.portfolio = PaperPortfolio(initial_cash=initial_cash)
+        self.portfolio = PaperPortfolio(
+            initial_cash=initial_cash,
+            execution_journal_path=self._execution_journal_path,
+            security_symbol_resolver=self._security_symbol_resolver,
+        )
         self.mtm_calculator = DailyMTMCalculator(
             self.portfolio.tax_lots,
             self.portfolio.cash_ledger,

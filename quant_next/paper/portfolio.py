@@ -2,12 +2,13 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Tuple, Any, Callable
 from uuid import UUID
 from dataclasses import dataclass, field
 import logging
 
 from quant_next.accounting.tax_lots import TaxLotLedger
+from quant_next.accounting.tax_aware_pnl import TaxAwarePnLComputer
 from quant_next.accounting.loss_pools import LossPoolManager
 from quant_next.accounting.cash_ledger import CashLedger
 from quant_next.accounting.nav import NAVCalculator, NAVSnapshot
@@ -69,21 +70,28 @@ class PaperPortfolio:
     - NAV always reconciles to components
     """
     
-    def __init__(self, initial_cash: Decimal = Decimal('1000000')):
+    def __init__(
+        self,
+        initial_cash: Decimal = Decimal('1000000'),
+        execution_journal_path: Optional[str] = None,
+        security_symbol_resolver: Optional[Callable[[UUID], str]] = None,
+    ):
         # Initialize accounting layers
         self.tax_lots = TaxLotLedger()
         self.loss_pools = LossPoolManager()
         self.cash_ledger = CashLedger(initial_balance=initial_cash)
         self.nav_calculator = NAVCalculator(self.cash_ledger, self.tax_lots)
         
-        # Initialize execution layer
-        self.event_store = EventStore()
+        self.tax_aware_pnl = (
+            TaxAwarePnLComputer(tax_lot_ledger=self.tax_lots)
+            if security_symbol_resolver is not None else None
+        )
+        self.event_store = EventStore(journal_path=execution_journal_path)
         self.order_manager = OrderManager(self.event_store)
-        # D5: wire accounting into the actual fill event flow. Every
-        # FILL_RECEIVED event drives cash + tax-lot accounting through
-        # ledger-boundary idempotent references.
         self.fill_processor = FillProcessor(
-            self.event_store, self.tax_lots, self.cash_ledger
+            self.event_store, self.tax_lots, self.cash_ledger,
+            tax_aware_pnl=self.tax_aware_pnl,
+            symbol_resolver=security_symbol_resolver,
         )
         
         # Initialize risk authority

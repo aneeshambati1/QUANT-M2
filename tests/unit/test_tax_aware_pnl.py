@@ -207,3 +207,32 @@ def test_sale_fill_reference_cannot_be_reused_with_a_different_payload():
         pnl.record_sell(
             "REL", date(2024, 7, 1), 10, Decimal("121"), reference_id="sell-1"
         )
+
+
+def test_accepted_disposals_project_pnl_without_disposing_again():
+    from uuid import uuid4
+    from quant_next.accounting.tax_lots import TaxLotLedger
+
+    ledger = TaxLotLedger()
+    security_id = uuid4()
+    ledger.acquire(
+        security_id, date(2024, 1, 1), Decimal("100"), Decimal("10"),
+        reference_id="accepted-buy",
+    )
+    disposals = ledger.dispose(
+        security_id, date(2024, 7, 1), Decimal("10"), Decimal("120"),
+        reference_id="accepted-sell",
+    )
+    pnl = TaxAwarePnLComputer(tax_lot_ledger=ledger)
+    first = pnl.record_accepted_disposals(
+        "REL", date(2024, 7, 1), Decimal("10"), Decimal("120"),
+        disposals, reference_id="accepted-sell",
+    )
+    second = pnl.record_accepted_disposals(
+        "REL", date(2024, 7, 1), Decimal("10"), Decimal("120"),
+        disposals, reference_id="accepted-sell",
+    )
+    assert first == second
+    assert ledger.get_total_position(security_id) == Decimal("0")
+    assert len(ledger._disposals) == 1
+    assert len(pnl.get_closed_trades()) == 1

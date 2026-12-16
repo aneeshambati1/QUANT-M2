@@ -30,6 +30,7 @@ from quant_next.execution.accounting_guard import (
 )
 from quant_next.accounting.tax_lots import TaxLotLedger
 from quant_next.accounting.cash_ledger import CashLedger
+from quant_next.accounting.tax_aware_pnl import TaxAwarePnLComputer
 from quant_next.core.exceptions import ExecutionError, InsufficientFundsError
 
 logger = logging.getLogger(__name__)
@@ -54,19 +55,30 @@ class FillProcessor:
     def __init__(self, event_store: EventStore,
                 tax_lot_ledger: TaxLotLedger,
                 cash_ledger: CashLedger,
-                settlement_cycle: Optional[Callable[[date], int]] = None):
+                settlement_cycle: Optional[Callable[[date], int]] = None,
+                tax_aware_pnl: Optional[TaxAwarePnLComputer] = None,
+                symbol_resolver: Optional[Callable[[UUID], str]] = None):
+        if tax_aware_pnl is not None and tax_aware_pnl.ledger is not tax_lot_ledger:
+            raise ValueError("tax_aware_pnl must use the same TaxLotLedger as FillProcessor")
+        if tax_aware_pnl is not None and symbol_resolver is None:
+            raise ValueError("symbol_resolver is required when tax_aware_pnl is enabled")
+        if tax_aware_pnl is None and symbol_resolver is not None:
+            raise ValueError("symbol_resolver requires tax_aware_pnl")
         self.event_store = event_store
         self.tax_lots = tax_lot_ledger
         self.cash = cash_ledger
         self._cash_guard = CashAccountingGuard(cash_ledger)
         # Configurable so Batch 2B can substitute a real exchange calendar.
         self._settlement_cycle = settlement_cycle or self._default_settlement_cycle
-        
+        self.tax_aware_pnl = tax_aware_pnl
+        self._symbol_resolver = symbol_resolver
+        self._processed_fills: Set[Tuple[UUID, UUID]] = set()
         self.event_store.register_handler(
             EventType.FILL_RECEIVED, self._on_fill_received, critical=True
         )
-        
-        self._processed_fills: Set[Tuple[UUID, UUID]] = set()
+        for stored_event in self.event_store.replay():
+            if stored_event.event_type == EventType.FILL_RECEIVED:
+                self._on_fill_received(stored_event)
     
     @staticmethod
     def _default_settlement_cycle(trade_date: date) -> int:
@@ -187,7 +199,7 @@ class FillProcessor:
             )
         
         # D4: GROSS proceeds per unit + explicit disposal costs; trade date.
-        self.tax_lots.dispose(
+        disposals = self.tax_lots.dispose(
             security_id=event.security_id,
             disposal_date=trade_date,
             quantity=event.fill_quantity,
@@ -195,6 +207,15 @@ class FillProcessor:
             disposal_costs=event.fees,
             reference_id=disp_ref
         )
+        if self.tax_aware_pnl is not None:
+            symbol = self._symbol_resolver(event.security_id)
+            if not isinstance(symbol, str) or not symbol.strip():
+                raise ValueError("symbol_resolver returned an invalid security symbol")
+            self.tax_aware_pnl.record_accepted_disposals(
+                symbol=symbol, trade_date=trade_date,
+                quantity=event.fill_quantity, price_per_share=event.fill_price,
+                disposals=disposals, reference_id=disp_ref,
+            )
     
     def _calculate_settlement_date(self, trade_timestamp: datetime) -> date:
         """Settlement date from trade timestamp using configured cycle.
