@@ -10,13 +10,18 @@ are never destroyed.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Dict, List, Set, Optional, FrozenSet, Tuple
+from enum import Enum
+from uuid import UUID
 from dataclasses import dataclass
 import logging
 
 from quant_next.truth.providers.base import RawObservation, ListingEvent, ExchangeCode
+from quant_next.truth.exchange_calendar import CalendarGrade, ExchangeCalendar
+from quant_next.truth.pit_model import TemporalMode
+from quant_next.truth.pit_security_master import PITSecurityMaster
 
 logger = logging.getLogger(__name__)
 
@@ -103,3 +108,150 @@ class InstrumentUniverseBuilder:
         if not active:
             return None
         return sorted(active, key=lambda l: l.listing_date, reverse=True)[0].symbol
+
+
+class PITUniverseDataGrade(str, Enum):
+    VERIFIED_EXCHANGE = "verified_exchange"
+    RECONSTRUCTED = "reconstructed"
+    CONSERVATIVE_LAG = "conservative_lag"
+    UNVERIFIED = "unverified"
+
+
+@dataclass(frozen=True)
+class PITUniverseMember:
+    instrument_id: UUID
+    exchange: str
+    symbol: str
+    isin: Optional[str]
+    issuer_id: Optional[str]
+    series: Optional[str]
+    listing_date: date
+    sessions_since_listing: int
+    history_window_20: Tuple[date, ...]
+    history_window_63: Tuple[date, ...]
+    security_revision_id: str
+    source_id: str
+
+
+@dataclass(frozen=True)
+class PITUniverseSnapshot:
+    exchange: str
+    as_of: date
+    knowledge_cutoff: datetime
+    members: Tuple[PITUniverseMember, ...]
+    session_window_20: Tuple[date, ...]
+    session_window_63: Tuple[date, ...]
+    data_grade: PITUniverseDataGrade
+    calendar_grade: CalendarGrade
+    excluded_unknown_listing_date: int
+    excluded_below_minimum_seasoning: int
+
+    @property
+    def instrument_ids(self) -> Tuple[UUID, ...]:
+        return tuple(member.instrument_id for member in self.members)
+
+    @property
+    def is_production_grade(self) -> bool:
+        return (
+            self.data_grade is PITUniverseDataGrade.VERIFIED_EXCHANGE
+            and self.calendar_grade is CalendarGrade.VERIFIED_OFFICIAL
+        )
+
+
+class PITInstrumentUniverseBuilder:
+    """Security-master-backed universe; no ticker IDs or synthetic listing dates."""
+
+    def __init__(
+        self,
+        security_master: PITSecurityMaster,
+        calendar: ExchangeCalendar,
+        data_grade: PITUniverseDataGrade = PITUniverseDataGrade.UNVERIFIED,
+    ) -> None:
+        if not isinstance(security_master, PITSecurityMaster):
+            raise TypeError("security_master must be a PITSecurityMaster")
+        if not isinstance(calendar, ExchangeCalendar):
+            raise TypeError("calendar must be an ExchangeCalendar")
+        self.security_master = security_master
+        self.calendar = calendar
+        self.data_grade = PITUniverseDataGrade(data_grade)
+
+    def build(
+        self,
+        exchange: str,
+        as_of: date,
+        knowledge_cutoff: datetime,
+        allowed_series: FrozenSet[str],
+        minimum_listing_sessions: int = 1,
+        mode: TemporalMode = TemporalMode.HISTORICAL_PUBLIC,
+    ) -> PITUniverseSnapshot:
+        ex = exchange.strip().upper()
+        if not ex or ex != self.calendar.exchange:
+            raise ValueError("exchange must match the configured exchange calendar")
+        if knowledge_cutoff.tzinfo is None or knowledge_cutoff.utcoffset() is None:
+            raise ValueError("knowledge_cutoff must be timezone-aware")
+        if knowledge_cutoff.date() > as_of:
+            raise ValueError("knowledge_cutoff cannot be after as_of")
+        if minimum_listing_sessions < 0:
+            raise ValueError("minimum_listing_sessions cannot be negative")
+        series_policy = frozenset(value.strip().upper() for value in allowed_series)
+        if not series_policy:
+            raise ValueError("allowed_series must be an explicit non-empty policy")
+
+        # Trading sessions are built independently of prices and never inferred
+        # from first observed trade dates.
+        window_63 = tuple(self.calendar.last_n_trading_days(as_of, 63))
+        window_20 = window_63[-20:]
+        records = self.security_master.list_securities(
+            exchange=ex,
+            knowledge_cutoff=knowledge_cutoff,
+            effective_at=as_of,
+            mode=mode,
+            allowed_series=set(series_policy),
+        )
+
+        members: List[PITUniverseMember] = []
+        excluded_unknown_listing = 0
+        excluded_below_seasoning = 0
+        for record in records:
+            if record.listing_date is None:
+                excluded_unknown_listing += 1
+                continue
+            active_sessions = tuple(day for day in window_63 if day >= record.listing_date)
+            listing_age = len(active_sessions)
+            if listing_age < minimum_listing_sessions:
+                excluded_below_seasoning += 1
+                continue
+            try:
+                instrument_id = UUID(record.instrument_id)
+            except ValueError as exc:
+                raise ValueError(
+                    f"non-canonical instrument ID from PIT master: {record.instrument_id}"
+                ) from exc
+            members.append(PITUniverseMember(
+                instrument_id=instrument_id,
+                exchange=record.exchange,
+                symbol=record.symbol,
+                isin=record.isin,
+                issuer_id=record.issuer_id,
+                series=record.series,
+                listing_date=record.listing_date,
+                sessions_since_listing=listing_age,
+                history_window_20=tuple(day for day in window_20 if day >= record.listing_date),
+                history_window_63=active_sessions,
+                security_revision_id=record.revision_id,
+                source_id=record.source_id,
+            ))
+
+        members.sort(key=lambda member: str(member.instrument_id))
+        return PITUniverseSnapshot(
+            exchange=ex,
+            as_of=as_of,
+            knowledge_cutoff=knowledge_cutoff,
+            members=tuple(members),
+            session_window_20=window_20,
+            session_window_63=window_63,
+            data_grade=self.data_grade,
+            calendar_grade=self.calendar.grade,
+            excluded_unknown_listing_date=excluded_unknown_listing,
+            excluded_below_minimum_seasoning=excluded_below_seasoning,
+        )
