@@ -144,7 +144,7 @@ class TestPaperTradingEngine:
             trade_date=date(2020, 1, 1),
             prices={security_id: Decimal('100')}
         )
-        engine.submit_order(security_id, 'buy', Decimal('100'), Decimal('100'))
+        engine.submit_order(security_id, 'buy', Decimal('10'), Decimal('100'))
         
         # Reset
         engine.reset()
