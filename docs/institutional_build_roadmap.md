@@ -23,7 +23,7 @@ Latest code-tested head: `eef2985bb7092755c58c15d7de56ea443fc30a7f`. GitHub Acti
 | 2 — accounting/risk/execution | **Partial, risk-critical order protections and an opt-in policy-tax path delivered.** Clipping, pending buys, per-security mark map, fill-time revalidation, emergency sell exits, position-history reconstruction, NAV quantity override, bitemporal tax-policy registry, and full-FY policy-driven tax with residual-only loss carry-forward. No statutory tax schedule is loaded or professionally reviewed. Full corporate-action cost-basis transforms, statutory tax/fee verification, exchange-accurate fill simulation and broker-note reconciliation remain open. |
 | 3 — market state | **Contract/foundation delivered.** Four continuous axes, uncertainty/missingness, smoothing, diagnostic hysteresis and novelty tests. Not wired to the canonical orchestrator or validated on real exchange feeds. |
 | 4 — forecasts | **Contract only.** `DistributionalForecast` and fail-closed calibration/data/OOD contract. No trained forecasting models, feature store or real OOF calibration evidence. |
-| 5 — joint optimizer | **Not delivered.** Greedy ranker retained as benchmark and blocked from default new BUY submission. Shared-capital expected-log-wealth/CVaR engine remains to build. |
+| 5 — joint optimizer | **Scenario-optimizer prototype delivered; not production-integrated.** New opt-in engine consumes calibrated PIT forecasts plus externally generated aligned joint scenarios; jointly scores incumbents, challengers and cash using expected log wealth, CVaR, transaction costs, tax-on-sale and capital-occupation drag, with long-only, sector, position and cash constraints. No verified production scenario generator/forecast feed exists, and the orchestrator remains quarantined from this path. |
 | 6 — lab | **Partial / not canonical.** Legacy zero-trade and dated-tax defects improved, PIT-oriented WF wrappers require explicit identities, but no canonical full engine, DSR/PBO/SPA, sealed holdout or complete trial ledger. |
 | 7 — AI | **Not delivered.** Existing ensemble still needs credential redaction, schemas, quote verification, provider governance and QUANT_ONLY proof. |
 | 8 — prospective paper/shadow | **Not delivered.** CI simulations are not prospective paper trading; no live broker adapter. |
@@ -113,7 +113,7 @@ The handoff says this work was written in a Colab cell, but the files were absen
 - Make breadth an output, not a fixed holding count; cash wins when no candidate clears the hurdle.
 - Produce immutable targets/actions and proposed orders only. Independent risk authority remains the final gate.
 
-**Gate:** synthetic fixtures prove cash can win, correlations matter, challengers can replace incumbents after true switching costs, uncertainty reduces size, and a risk veto yields zero fills.
+**Gate:** the research prototype tests cash competition, joint-scenario diversification, tax-aware turnover, and concentration constraints. Production promotion still requires a verified correlated scenario generator, calibrated forecast feed, reconciled tax-lot switching costs, robust optimizer stability tests, orchestration integration, and independent Risk Kernel authorization before any order.
 
 ### Stage 6 — Research laboratory and promotion evidence
 - Establish one canonical portfolio backtester using PIT data and Stage-2 execution.

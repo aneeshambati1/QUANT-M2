@@ -1,0 +1,436 @@
+"""Scenario-based shared-capital portfolio optimization (research-only).
+
+Consumes calibrated point-in-time forecasts plus an externally generated,
+aligned joint-return scenario set. It does not generate forecasts or scenarios,
+submit orders, or bypass the independent risk authority.
+
+The optimizer jointly considers incumbents, challengers and cash. It maximizes
+expected log terminal wealth less a CVaR penalty, after supplied turnover costs,
+tax-on-sale estimates and capital-occupation drag. Missing or stale evidence
+fails closed.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from math import log
+from types import MappingProxyType
+from typing import Dict, Mapping, Optional, Tuple
+from uuid import UUID
+
+from quant_next.discovery.forecast import DistributionalForecast
+
+
+_ZERO = Decimal("0")
+_EPSILON = Decimal("0.0000000001")
+
+
+class ScenarioOptimizationRejected(RuntimeError):
+    """Raised when forecast, scenario or portfolio inputs fail closed."""
+
+
+@dataclass(frozen=True)
+class JointReturnScenario:
+    """One aligned scenario across cash and stable PIT instrument IDs."""
+
+    scenario_id: str
+    probability: Decimal
+    cash_return: Decimal
+    instrument_returns: Mapping[UUID, Decimal]
+
+    def __post_init__(self) -> None:
+        if not self.scenario_id.strip():
+            raise ValueError("scenario_id is required")
+        if self.probability <= 0:
+            raise ValueError("scenario probability must be positive")
+        if self.cash_return <= Decimal("-1"):
+            raise ValueError("cash return must be greater than -100%")
+        returns = dict(self.instrument_returns)
+        if not returns:
+            raise ValueError("scenario must contain instrument returns")
+        for instrument_id, value in returns.items():
+            if not isinstance(instrument_id, UUID):
+                raise TypeError("scenario return keys must be instrument UUIDs")
+            if value <= Decimal("-1"):
+                raise ValueError("instrument return must be greater than -100%")
+        object.__setattr__(self, "instrument_returns", MappingProxyType(returns))
+
+
+@dataclass(frozen=True)
+class JointScenarioSet:
+    """Versioned, point-in-time joint return distribution for one horizon."""
+
+    scenario_set_id: UUID
+    cutoff_at: datetime
+    horizon_sessions: int
+    generator_version: str
+    provenance_ref: str
+    scenarios: Tuple[JointReturnScenario, ...]
+
+    def __post_init__(self) -> None:
+        if self.cutoff_at.tzinfo is None or self.cutoff_at.utcoffset() is None:
+            raise ValueError("scenario cutoff_at must be timezone-aware")
+        if self.horizon_sessions <= 0:
+            raise ValueError("scenario horizon_sessions must be positive")
+        if not self.generator_version.strip() or not self.provenance_ref.strip():
+            raise ValueError("scenario generator version and provenance are required")
+        if not self.scenarios:
+            raise ValueError("at least one joint return scenario is required")
+        ids = [scenario.scenario_id for scenario in self.scenarios]
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate scenario IDs are not allowed")
+        probability_sum = sum((item.probability for item in self.scenarios), _ZERO)
+        if abs(probability_sum - Decimal("1")) > _EPSILON:
+            raise ValueError("scenario probabilities must sum to one")
+
+
+@dataclass(frozen=True)
+class PortfolioCandidate:
+    """An incumbent or challenger represented by a calibrated forecast."""
+
+    forecast: DistributionalForecast
+    sector: str
+    current_weight: Decimal = Decimal("0")
+    max_weight: Decimal = Decimal("0.10")
+    tax_cost_rate_on_sales: Decimal = Decimal("0")
+    annual_occupation_drag_rate: Decimal = Decimal("0")
+
+    def __post_init__(self) -> None:
+        if not self.sector.strip():
+            raise ValueError("sector is required; use an explicit UNKNOWN label if needed")
+        if not Decimal("0") <= self.current_weight <= Decimal("1"):
+            raise ValueError("current_weight must be in [0, 1]")
+        if not Decimal("0") < self.max_weight <= Decimal("1"):
+            raise ValueError("max_weight must be in (0, 1]")
+        if not Decimal("0") <= self.tax_cost_rate_on_sales <= Decimal("1"):
+            raise ValueError("tax_cost_rate_on_sales must be in [0, 1]")
+        if not Decimal("0") <= self.annual_occupation_drag_rate <= Decimal("1"):
+            raise ValueError("annual_occupation_drag_rate must be in [0, 1]")
+
+    @property
+    def instrument_id(self) -> UUID:
+        return self.forecast.instrument_id
+
+
+@dataclass(frozen=True)
+class ScenarioAllocation:
+    instrument_id: UUID
+    sector: str
+    current_weight: Decimal
+    target_weight: Decimal
+    action: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ScenarioOptimizationResult:
+    decision_cutoff: datetime
+    scenario_set_id: UUID
+    horizon_sessions: int
+    allocations: Tuple[ScenarioAllocation, ...]
+    cash_weight: Decimal
+    expected_terminal_wealth: Decimal
+    expected_log_wealth: Decimal
+    cvar_loss: Decimal
+    objective_value: Decimal
+    turnover_weight: Decimal
+    transaction_cost_weight: Decimal
+    estimated_tax_cost_weight: Decimal
+    occupation_drag_weight: Decimal
+    iterations: int
+
+
+class ScenarioPortfolioOptimizer:
+    """Deterministic long-only joint optimizer using supplied scenarios.
+
+    The caller must provide every incumbent and challenger, calibrated PIT
+    forecasts, tax-on-sale estimates from accounting, and one common joint
+    scenario distribution. This class is not wired into the orchestrator until
+    a verified scenario generator and production forecast feed are available.
+    """
+
+    def __init__(
+        self,
+        *,
+        min_cash_reserve: Decimal = Decimal("0.05"),
+        max_sector_weight: Decimal = Decimal("0.30"),
+        max_position_weight: Decimal = Decimal("0.10"),
+        max_positions: int = 20,
+        risk_aversion: Decimal = Decimal("1.0"),
+        cvar_level: Decimal = Decimal("0.05"),
+        minimum_calibration_samples: int = 100,
+        maximum_ood_score: Decimal = Decimal("0.20"),
+        step_sizes: Tuple[Decimal, ...] = (
+            Decimal("0.10"), Decimal("0.05"), Decimal("0.02"),
+            Decimal("0.01"), Decimal("0.0025"),
+        ),
+        iterations_per_step: int = 2,
+    ) -> None:
+        if not Decimal("0") <= min_cash_reserve < Decimal("1"):
+            raise ValueError("min_cash_reserve must be in [0, 1)")
+        if not Decimal("0") < max_sector_weight <= Decimal("1"):
+            raise ValueError("max_sector_weight must be in (0, 1]")
+        if not Decimal("0") < max_position_weight <= Decimal("1"):
+            raise ValueError("max_position_weight must be in (0, 1]")
+        if isinstance(max_positions, bool) or max_positions < 1:
+            raise ValueError("max_positions must be a positive integer")
+        if risk_aversion < 0:
+            raise ValueError("risk_aversion cannot be negative")
+        if not Decimal("0") < cvar_level <= Decimal("1"):
+            raise ValueError("cvar_level must be in (0, 1]")
+        if minimum_calibration_samples < 1:
+            raise ValueError("minimum_calibration_samples must be positive")
+        if not Decimal("0") <= maximum_ood_score <= Decimal("1"):
+            raise ValueError("maximum_ood_score must be in [0, 1]")
+        if not step_sizes or any(step <= 0 for step in step_sizes):
+            raise ValueError("step_sizes must contain positive values")
+        if tuple(sorted(step_sizes, reverse=True)) != step_sizes:
+            raise ValueError("step_sizes must be sorted largest-to-smallest")
+        if isinstance(iterations_per_step, bool) or iterations_per_step < 1:
+            raise ValueError("iterations_per_step must be positive")
+
+        self.min_cash_reserve = min_cash_reserve
+        self.max_sector_weight = max_sector_weight
+        self.max_position_weight = max_position_weight
+        self.max_positions = max_positions
+        self.risk_aversion = risk_aversion
+        self.cvar_level = cvar_level
+        self.minimum_calibration_samples = minimum_calibration_samples
+        self.maximum_ood_score = maximum_ood_score
+        self.step_sizes = step_sizes
+        self.iterations_per_step = iterations_per_step
+
+    def optimize(
+        self,
+        candidates: Tuple[PortfolioCandidate, ...],
+        scenarios: JointScenarioSet,
+    ) -> ScenarioOptimizationResult:
+        """Optimize all candidates and incumbents together against cash."""
+        items = tuple(sorted(candidates, key=lambda item: str(item.instrument_id)))
+        if len({item.instrument_id for item in items}) != len(items):
+            raise ValueError("duplicate instrument IDs in portfolio candidates")
+
+        required_ids = {item.instrument_id for item in items}
+        for candidate in items:
+            forecast = candidate.forecast
+            if forecast.cutoff_at > scenarios.cutoff_at:
+                raise ScenarioOptimizationRejected(
+                    f"forecast for {candidate.instrument_id} is newer than scenario cutoff"
+                )
+            try:
+                forecast.horizon(scenarios.horizon_sessions)
+            except KeyError as exc:
+                raise ScenarioOptimizationRejected(
+                    f"forecast for {candidate.instrument_id} lacks the scenario horizon"
+                ) from exc
+            eligible, reason = forecast.allocation_eligibility(
+                scenarios.horizon_sessions,
+                minimum_calibration_samples=self.minimum_calibration_samples,
+                maximum_ood_score=self.maximum_ood_score,
+            )
+            if not eligible:
+                raise ScenarioOptimizationRejected(
+                    f"forecast for {candidate.instrument_id} is not allocation eligible: {reason}"
+                )
+
+        for scenario in scenarios.scenarios:
+            missing = required_ids - set(scenario.instrument_returns)
+            if missing:
+                raise ScenarioOptimizationRejected(
+                    f"scenario {scenario.scenario_id} is missing returns for {len(missing)} candidates"
+                )
+
+        weights = self._initial_weights(items)
+        metrics = self._evaluate(items, scenarios, weights)
+        if metrics is None:
+            raise ScenarioOptimizationRejected(
+                "initial feasible portfolio has non-positive terminal wealth in a scenario"
+            )
+
+        iterations = 0
+        for step in self.step_sizes:
+            for _ in range(self.iterations_per_step):
+                for index, candidate in enumerate(items):
+                    iterations += 1
+                    current = weights[index]
+                    best_weight = current
+                    best_metrics = metrics
+                    options = {
+                        current,
+                        max(_ZERO, current - step),
+                        min(candidate.max_weight, self.max_position_weight, current + step),
+                    }
+                    for proposed in sorted(options):
+                        if proposed == current:
+                            continue
+                        trial = list(weights)
+                        trial[index] = proposed
+                        if not self._is_feasible(items, trial):
+                            continue
+                        trial_metrics = self._evaluate(items, scenarios, trial)
+                        if trial_metrics is not None and (
+                            trial_metrics["objective"]
+                            > best_metrics["objective"] + Decimal("0.000000000001")
+                        ):
+                            best_weight = proposed
+                            best_metrics = trial_metrics
+                    if best_weight != current:
+                        weights[index] = best_weight
+                        metrics = best_metrics
+
+        allocations = []
+        for candidate, target in zip(items, weights):
+            current = candidate.current_weight
+            if abs(target - current) <= _EPSILON:
+                action, reason = "HOLD", "target unchanged by joint optimization"
+            elif target > current:
+                action = "ADD" if current > 0 else "BUY"
+                reason = "positive marginal contribution under joint scenario objective"
+            elif target == 0:
+                action = "EXIT"
+                reason = "cash improves risk-adjusted terminal wealth after switching costs"
+            else:
+                action = "TRIM"
+                reason = "lower target improves risk-adjusted terminal wealth after costs"
+            allocations.append(ScenarioAllocation(
+                instrument_id=candidate.instrument_id,
+                sector=candidate.sector,
+                current_weight=current,
+                target_weight=target,
+                action=action,
+                reason=reason,
+            ))
+
+        return ScenarioOptimizationResult(
+            decision_cutoff=scenarios.cutoff_at,
+            scenario_set_id=scenarios.scenario_set_id,
+            horizon_sessions=scenarios.horizon_sessions,
+            allocations=tuple(allocations),
+            cash_weight=Decimal("1") - sum(weights, _ZERO),
+            expected_terminal_wealth=metrics["expected_terminal_wealth"],
+            expected_log_wealth=metrics["expected_log_wealth"],
+            cvar_loss=metrics["cvar_loss"],
+            objective_value=metrics["objective"],
+            turnover_weight=metrics["turnover_weight"],
+            transaction_cost_weight=metrics["transaction_cost_weight"],
+            estimated_tax_cost_weight=metrics["estimated_tax_cost_weight"],
+            occupation_drag_weight=metrics["occupation_drag_weight"],
+            iterations=iterations,
+        )
+
+    def _initial_weights(self, candidates: Tuple[PortfolioCandidate, ...]) -> list[Decimal]:
+        weights = [
+            min(item.current_weight, item.max_weight, self.max_position_weight)
+            for item in candidates
+        ]
+        active = [index for index, weight in enumerate(weights) if weight > 0]
+        if len(active) > self.max_positions:
+            keep = set(sorted(
+                active,
+                key=lambda index: (-weights[index], str(candidates[index].instrument_id)),
+            )[:self.max_positions])
+            weights = [weight if index in keep else _ZERO for index, weight in enumerate(weights)]
+
+        sector_totals: Dict[str, Decimal] = {}
+        for candidate, weight in zip(candidates, weights):
+            sector_totals[candidate.sector] = sector_totals.get(candidate.sector, _ZERO) + weight
+        for sector, total in sector_totals.items():
+            if total > self.max_sector_weight:
+                factor = self.max_sector_weight / total
+                weights = [
+                    weight * factor if candidate.sector == sector else weight
+                    for candidate, weight in zip(candidates, weights)
+                ]
+
+        invested = sum(weights, _ZERO)
+        maximum_invested = Decimal("1") - self.min_cash_reserve
+        if invested > maximum_invested:
+            factor = maximum_invested / invested
+            weights = [weight * factor for weight in weights]
+        return weights
+
+    def _is_feasible(
+        self, candidates: Tuple[PortfolioCandidate, ...], weights: list[Decimal]
+    ) -> bool:
+        if len(weights) != len(candidates):
+            return False
+        if any(
+            weight < 0 or weight > min(candidate.max_weight, self.max_position_weight)
+            for candidate, weight in zip(candidates, weights)
+        ):
+            return False
+        if sum(weights, _ZERO) > Decimal("1") - self.min_cash_reserve + _EPSILON:
+            return False
+        if sum(1 for weight in weights if weight > _EPSILON) > self.max_positions:
+            return False
+        sectors: Dict[str, Decimal] = {}
+        for candidate, weight in zip(candidates, weights):
+            sectors[candidate.sector] = sectors.get(candidate.sector, _ZERO) + weight
+        return all(
+            total <= self.max_sector_weight + _EPSILON
+            for total in sectors.values()
+        )
+
+    def _evaluate(
+        self,
+        candidates: Tuple[PortfolioCandidate, ...],
+        scenarios: JointScenarioSet,
+        weights: list[Decimal],
+    ) -> Optional[Dict[str, Decimal]]:
+        cash_weight = Decimal("1") - sum(weights, _ZERO)
+        transaction_cost = _ZERO
+        tax_cost = _ZERO
+        occupation_drag = _ZERO
+        turnover = _ZERO
+        for candidate, target in zip(candidates, weights):
+            change = abs(target - candidate.current_weight)
+            sold = max(_ZERO, candidate.current_weight - target)
+            duration = candidate.forecast.horizon(scenarios.horizon_sessions).duration.expected_sessions
+            transaction_cost += change * candidate.forecast.estimated_round_trip_cost
+            tax_cost += sold * candidate.tax_cost_rate_on_sales
+            occupation_drag += (
+                target * candidate.annual_occupation_drag_rate
+                * duration / Decimal("252")
+            )
+            turnover += change
+
+        wealths = []
+        expected_log = 0.0
+        expected_terminal = _ZERO
+        for scenario in scenarios.scenarios:
+            wealth = cash_weight * (Decimal("1") + scenario.cash_return)
+            for candidate, weight in zip(candidates, weights):
+                wealth += weight * (
+                    Decimal("1") + scenario.instrument_returns[candidate.instrument_id]
+                )
+            wealth -= transaction_cost + tax_cost + occupation_drag
+            if wealth <= 0:
+                return None
+            wealths.append((Decimal("1") - wealth, scenario.probability))
+            expected_terminal += scenario.probability * wealth
+            expected_log += float(scenario.probability) * log(float(wealth))
+
+        tail_remaining = self.cvar_level
+        tail_sum = _ZERO
+        for loss, probability in sorted(wealths, key=lambda item: item[0], reverse=True):
+            included = min(probability, tail_remaining)
+            tail_sum += loss * included
+            tail_remaining -= included
+            if tail_remaining <= 0:
+                break
+        if tail_remaining > _EPSILON:
+            return None
+        cvar_loss = max(_ZERO, tail_sum / self.cvar_level)
+        expected_log_decimal = Decimal(str(expected_log))
+        objective = expected_log_decimal - self.risk_aversion * cvar_loss
+        return {
+            "expected_terminal_wealth": expected_terminal,
+            "expected_log_wealth": expected_log_decimal,
+            "cvar_loss": cvar_loss,
+            "objective": objective,
+            "turnover_weight": turnover,
+            "transaction_cost_weight": transaction_cost,
+            "estimated_tax_cost_weight": tax_cost,
+            "occupation_drag_weight": occupation_drag,
+        }

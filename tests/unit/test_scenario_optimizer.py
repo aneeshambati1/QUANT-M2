@@ -1,0 +1,282 @@
+"""Tests for the scenario-based shared-capital optimizer."""
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+import pytest
+
+from quant_next.discovery.forecast import (
+    CalibrationMetrics,
+    DistributionalForecast,
+    DurationDistribution,
+    ForecastDataGrade,
+    HorizonForecast,
+    QuantileEstimate,
+)
+from quant_next.portfolio.scenario_optimizer import (
+    JointReturnScenario,
+    JointScenarioSet,
+    PortfolioCandidate,
+    ScenarioOptimizationRejected,
+    ScenarioPortfolioOptimizer,
+)
+
+
+UTC = timezone.utc
+CUTOFF = datetime(2025, 1, 2, 10, tzinfo=UTC)
+SCENARIO_CUTOFF = datetime(2025, 1, 2, 15, tzinfo=UTC)
+
+
+def make_forecast(instrument_id, expected_return=Decimal("0.05"), *, calibrated=True):
+    calibration = CalibrationMetrics(
+        sample_count=250,
+        calibrated=calibrated,
+        method="chronological_oof_isotonic_plus_conformal",
+        training_cutoff=date(2023, 12, 31),
+        evaluation_start=date(2024, 1, 1),
+        evaluation_end=date(2024, 12, 31),
+        conformal_interval_coverage=Decimal("0.90"),
+        nominal_interval_coverage=Decimal("0.90"),
+    )
+    horizon = HorizonForecast(
+        horizon_sessions=63,
+        expected_return=expected_return,
+        median_return=expected_return,
+        quantiles=(
+            QuantileEstimate(Decimal("0.05"), Decimal("-0.20")),
+            QuantileEstimate(Decimal("0.25"), Decimal("-0.05")),
+            QuantileEstimate(Decimal("0.50"), expected_return),
+            QuantileEstimate(Decimal("0.75"), expected_return + Decimal("0.05")),
+            QuantileEstimate(Decimal("0.95"), expected_return + Decimal("0.15")),
+        ),
+        expected_shortfall_05=Decimal("-0.25"),
+        probability_positive=Decimal("0.60"),
+        duration=DurationDistribution(
+            expected_sessions=Decimal("63"),
+            q10_sessions=Decimal("21"),
+            q50_sessions=Decimal("63"),
+            q90_sessions=Decimal("126"),
+        ),
+        calibration=calibration,
+    )
+    return DistributionalForecast(
+        instrument_id=instrument_id,
+        cutoff_at=CUTOFF,
+        model_version="test-model-v1",
+        feature_version="pit-features-v1",
+        snapshot_id=uuid4(),
+        data_grade=ForecastDataGrade.VERIFIED_PIT,
+        out_of_distribution_score=Decimal("0.05"),
+        estimated_round_trip_cost=Decimal("0.001"),
+        horizons=(horizon,),
+    )
+
+
+def make_scenario_set(
+    return_rows, cash_returns=None, probabilities=None, *, cutoff=SCENARIO_CUTOFF
+):
+    n = len(next(iter(return_rows.values()))) if return_rows else 1
+    cash_returns = cash_returns or [Decimal("0")] * n
+    probabilities = probabilities or [Decimal("1") / Decimal(n)] * n
+    scenarios = []
+    for index in range(n):
+        scenarios.append(JointReturnScenario(
+            scenario_id=f"scenario-{index}",
+            probability=probabilities[index],
+            cash_return=cash_returns[index],
+            instrument_returns={
+                instrument_id: values[index]
+                for instrument_id, values in return_rows.items()
+            } or {UUID(int=999): Decimal("0")},
+        ))
+    return JointScenarioSet(
+        scenario_set_id=uuid4(),
+        cutoff_at=cutoff,
+        horizon_sessions=63,
+        generator_version="test-joint-scenarios-v1",
+        provenance_ref="fixture:scenario-test",
+        scenarios=tuple(scenarios),
+    )
+
+
+def candidate(
+    instrument_id, *, expected_return=Decimal("0.05"), current=Decimal("0"),
+    sector="TECH", tax=Decimal("0"), max_weight=Decimal("0.30"),
+    occupation=Decimal("0"), calibrated=True,
+):
+    return PortfolioCandidate(
+        forecast=make_forecast(instrument_id, expected_return, calibrated=calibrated),
+        sector=sector,
+        current_weight=current,
+        max_weight=max_weight,
+        tax_cost_rate_on_sales=tax,
+        annual_occupation_drag_rate=occupation,
+    )
+
+
+def test_cash_wins_when_every_investment_has_negative_joint_scenarios():
+    security = UUID(int=1)
+    optimizer = ScenarioPortfolioOptimizer(
+        min_cash_reserve=Decimal("0.05"),
+        risk_aversion=Decimal("1"),
+        cvar_level=Decimal("0.25"),
+    )
+    result = optimizer.optimize(
+        (candidate(security, expected_return=Decimal("-0.15")),),
+        make_scenario_set(
+            {security: [Decimal("-0.10"), Decimal("-0.20"), Decimal("-0.15")]},
+            cash_returns=[Decimal("0.005")] * 3,
+        ),
+    )
+    assert result.allocations[0].target_weight == Decimal("0")
+    assert result.allocations[0].action == "HOLD"
+    assert result.cash_weight == Decimal("1")
+
+
+def test_positive_calibrated_candidate_competes_successfully_with_cash():
+    security = UUID(int=1)
+    optimizer = ScenarioPortfolioOptimizer(
+        min_cash_reserve=Decimal("0.05"),
+        max_position_weight=Decimal("0.20"),
+        max_sector_weight=Decimal("0.30"),
+        cvar_level=Decimal("0.25"),
+    )
+    result = optimizer.optimize(
+        (candidate(security, expected_return=Decimal("0.10"), max_weight=Decimal("0.20")),),
+        make_scenario_set(
+            {security: [Decimal("0.08"), Decimal("0.10"), Decimal("0.12")]},
+            cash_returns=[Decimal("0.005")] * 3,
+        ),
+    )
+    assert result.allocations[0].target_weight > 0
+    assert result.cash_weight >= Decimal("0.05")
+    assert result.expected_terminal_wealth > Decimal("1")
+
+
+def test_joint_scenarios_reward_diversification_when_assets_are_not_correlated():
+    a, b = UUID(int=1), UUID(int=2)
+    optimizer = ScenarioPortfolioOptimizer(
+        min_cash_reserve=Decimal("0"),
+        max_position_weight=Decimal("0.30"),
+        max_sector_weight=Decimal("0.50"),
+        risk_aversion=Decimal("1"),
+        cvar_level=Decimal("0.50"),
+    )
+    candidates = (
+        candidate(a, sector="TECH", max_weight=Decimal("0.30")),
+        candidate(b, sector="HEALTH", max_weight=Decimal("0.30")),
+    )
+    correlated = make_scenario_set({
+        a: [Decimal("0.20"), Decimal("-0.10")],
+        b: [Decimal("0.20"), Decimal("-0.10")],
+    })
+    diversified = make_scenario_set({
+        a: [Decimal("0.20"), Decimal("-0.10")],
+        b: [Decimal("-0.10"), Decimal("0.20")],
+    })
+    correlated_result = optimizer.optimize(candidates, correlated)
+    diversified_result = optimizer.optimize(candidates, diversified)
+    assert sum(x.target_weight for x in diversified_result.allocations) > sum(
+        x.target_weight for x in correlated_result.allocations
+    )
+
+
+def test_realized_tax_cost_discourages_unnecessary_incumbent_turnover():
+    security = UUID(int=1)
+    scenarios = make_scenario_set(
+        {security: [Decimal("0.015"), Decimal("0.015")]},
+        cash_returns=[Decimal("0.02"), Decimal("0.02")],
+    )
+    optimizer = ScenarioPortfolioOptimizer(
+        min_cash_reserve=Decimal("0"),
+        max_position_weight=Decimal("0.30"),
+        max_sector_weight=Decimal("1"),
+        risk_aversion=Decimal("0"),
+        cvar_level=Decimal("0.50"),
+    )
+    no_tax = optimizer.optimize(
+        (candidate(security, expected_return=Decimal("0.015"), current=Decimal("0.20")),),
+        scenarios,
+    )
+    with_tax = optimizer.optimize(
+        (candidate(
+            security, expected_return=Decimal("0.015"), current=Decimal("0.20"),
+            tax=Decimal("0.30"),
+        ),),
+        scenarios,
+    )
+    assert with_tax.allocations[0].target_weight >= no_tax.allocations[0].target_weight
+    assert with_tax.estimated_tax_cost_weight >= Decimal("0")
+
+
+def test_uncalibrated_forecast_is_blocked_from_sizing():
+    security = UUID(int=1)
+    optimizer = ScenarioPortfolioOptimizer()
+    with pytest.raises(ScenarioOptimizationRejected, match="not allocation eligible"):
+        optimizer.optimize(
+            (candidate(security, calibrated=False),),
+            make_scenario_set({security: [Decimal("0.10"), Decimal("0.10")]}),
+        )
+
+
+def test_scenario_coverage_must_include_every_candidate():
+    a, b = UUID(int=1), UUID(int=2)
+    optimizer = ScenarioPortfolioOptimizer()
+    with pytest.raises(ScenarioOptimizationRejected, match="missing returns"):
+        optimizer.optimize(
+            (candidate(a), candidate(b)),
+            make_scenario_set({a: [Decimal("0.10"), Decimal("0.10")]}),
+        )
+
+
+def test_future_forecast_is_rejected():
+    from quant_next.discovery.forecast import DistributionalForecast
+    security = UUID(int=1)
+    item = candidate(security)
+
+    late = DistributionalForecast(
+        instrument_id=item.forecast.instrument_id,
+        cutoff_at=datetime(2025, 1, 3, tzinfo=UTC),
+        model_version=item.forecast.model_version,
+        feature_version=item.forecast.feature_version,
+        snapshot_id=item.forecast.snapshot_id,
+        data_grade=item.forecast.data_grade,
+        out_of_distribution_score=item.forecast.out_of_distribution_score,
+        estimated_round_trip_cost=item.forecast.estimated_round_trip_cost,
+        horizons=item.forecast.horizons,
+        invalidation_triggers=item.forecast.invalidation_triggers,
+    )
+    with pytest.raises(ScenarioOptimizationRejected, match="newer than scenario cutoff"):
+        ScenarioPortfolioOptimizer().optimize(
+            (PortfolioCandidate(forecast=late, sector="TECH"),),
+            make_scenario_set({security: [Decimal("0.10"), Decimal("0.10")]}),
+        )
+
+
+def test_sector_cash_and_position_limits_are_enforced():
+    a, b, c = UUID(int=1), UUID(int=2), UUID(int=3)
+    optimizer = ScenarioPortfolioOptimizer(
+        min_cash_reserve=Decimal("0.10"),
+        max_position_weight=Decimal("0.20"),
+        max_sector_weight=Decimal("0.25"),
+        max_positions=2,
+    )
+    result = optimizer.optimize(
+        (
+            candidate(a, sector="TECH", max_weight=Decimal("0.20")),
+            candidate(b, sector="TECH", max_weight=Decimal("0.20")),
+            candidate(c, sector="HEALTH", max_weight=Decimal("0.20")),
+        ),
+        make_scenario_set({
+            a: [Decimal("0.10"), Decimal("0.11")],
+            b: [Decimal("0.10"), Decimal("0.11")],
+            c: [Decimal("0.10"), Decimal("0.11")],
+        }),
+    )
+    assert result.cash_weight >= Decimal("0.10")
+    assert sum(item.target_weight for item in result.allocations) <= Decimal("0.90")
+    sector_tech = sum(
+        item.target_weight for item in result.allocations if item.sector == "TECH"
+    )
+    assert sector_tech <= Decimal("0.25")
+    assert sum(1 for item in result.allocations if item.target_weight > 0) <= 2
