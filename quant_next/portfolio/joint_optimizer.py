@@ -94,7 +94,11 @@ class JointPortfolioOptimizer:
                  existing_positions: Dict[UUID, Dict],
                  sector_map: Optional[Dict[str, str]] = None,
                  instrument_vols: Optional[Dict[str, float]] = None,
-                 min_cash_reserve: Decimal = Decimal("0.05")):
+                 min_cash_reserve: Decimal = Decimal("0.05"),
+                 max_positions: int = MAX_POSITIONS):
+        if isinstance(max_positions, bool) or not isinstance(max_positions, int) or max_positions < 1:
+            raise ValueError("max_positions must be a positive integer")
+        self.max_positions = max_positions
         self.nav = nav
         self.available_cash = available_cash
         self.existing_positions = existing_positions
@@ -260,8 +264,8 @@ class JointPortfolioOptimizer:
             if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
                 skip("No valid current price available")
                 continue
-            if n_positions >= self.MAX_POSITIONS:
-                skip(f"Max positions ({self.MAX_POSITIONS})")
+            if n_positions >= self.max_positions:
+                skip(f"Max positions ({self.max_positions})")
                 continue
 
             score_ratio = (
