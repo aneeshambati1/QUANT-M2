@@ -16,7 +16,7 @@ from typing import List, Dict, Any, Tuple
 from uuid import UUID, uuid4
 import logging
 
-from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength
+from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismHorizon, DataRequirement, FailureCondition,
 )
@@ -113,9 +113,13 @@ class RotationFamily(DiscoveryFamily):
             sec_rank_pctile = next(i/n_sec for i, (s, _) in enumerate(ranked_sectors) if s == sec)
             strength = SignalStrength.STRONG if sec_rank_pctile < self.STRONG_THRESHOLD else SignalStrength.MODERATE
 
+            instrument_uuid = resolve_instrument_uuid(market_data, sym)
+            if instrument_uuid is None:
+                logger.warning("Skipping %s rotation signal: no canonical PIT instrument ID", sym)
+                continue
             signals.append(DiscoverySignal(
                 signal_id=uuid4(),
-                security_id=UUID(int=hash(sym) % (2**128)),
+                security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
                 signal_strength=strength,
