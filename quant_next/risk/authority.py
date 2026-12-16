@@ -1,6 +1,6 @@
 """Independent risk authority with non-overridable veto."""
 
-from datetime import datetime
+from datetime import datetime, date
 from decimal import Decimal
 from typing import Optional, List, Dict, Tuple
 from uuid import UUID, uuid4
@@ -73,7 +73,9 @@ class RiskAuthority:
     
     def authorize_order(self, order_state: OrderState,
                        current_price: Decimal,
-                       stressed_adv: Optional[Decimal] = None
+                       stressed_adv: Optional[Decimal] = None,
+                       security_prices: Optional[Dict[UUID, Decimal]] = None,
+                       as_of: Optional[date] = None
                        ) -> RiskAuthorization:
         """Authorize an order for execution."""
         if self._is_halted:
@@ -90,8 +92,13 @@ class RiskAuthority:
             if limit.is_active_at(datetime.utcnow())
         ]
         
-        nav = self._estimate_nav(current_price, order_state.security_id)
-        pending_qty = self._get_pending_buy_quantity(order_state.security_id)
+        nav = self._estimate_nav(
+            current_price, order_state.security_id,
+            security_prices=security_prices, as_of=as_of
+        )
+        pending_qty = self._get_pending_buy_quantity(
+            order_state.security_id, exclude_order_id=order_state.order_id
+        )
         
         check_results = self.checker.run_all_pre_trade_checks(
             security_id=order_state.security_id,
@@ -260,32 +267,34 @@ class RiskAuthority:
         self._halt_reason = reason
         logger.critical(f"RISK AUTHORITY HALT: {reason}")
     
-    def _get_pending_buy_quantity(self, security_id: UUID) -> Decimal:
-        return Decimal('0')
-    
+    def _get_pending_buy_quantity(self, security_id: UUID,
+                                 exclude_order_id: Optional[UUID] = None) -> Decimal:
+        """Aggregate active pending buys, excluding the order under review."""
+        manager = getattr(self, "order_manager", None)
+        if manager is None:
+            return Decimal('0')
+        return manager.get_pending_buy_quantity(
+            security_id, exclude_order_id=exclude_order_id
+        )
+
     def _estimate_nav(self, current_price: Decimal,
-                     security_id: Optional[UUID] = None) -> Decimal:
-        """Estimate current NAV including securities positions.
-        
-        Uses the NAV calculator with available position data.
-        Falls back to cash-only if no positions exist.
+                     security_id: Optional[UUID] = None,
+                     security_prices: Optional[Dict[UUID, Decimal]] = None,
+                     as_of: Optional[date] = None) -> Decimal:
+        """Return fully marked NAV; missing marks fail closed.
+
+        Never apply the candidate's quote to unrelated holdings. If any
+        existing position lacks a current mark, NAV is invalid for new risk.
         """
-        from datetime import date as _date
-        prices: Dict[UUID, Decimal] = {}
-        for lot in self.tax_lots._lots.values():
-            if lot.remaining_quantity > 0:
-                prices[lot.security_id] = current_price
-        if security_id is not None and security_id not in prices:
-            prices[security_id] = current_price
-        
+        prices = dict(security_prices or {})
         try:
-            snap = self.nav_calc.calculate_nav(
-                _date.today(), prices, allow_incomplete=True
+            snapshot = self.nav_calc.calculate_nav(
+                as_of or date.today(), prices, allow_incomplete=False
             )
-            return max(snap.nav, Decimal('1'))
-        except Exception:
-            cash = self.cash.get_position().settled_cash
-            return max(cash, Decimal('1'))
+        except Exception as exc:
+            logger.error("Risk NAV unavailable; rejecting new risk: %s", exc)
+            return Decimal('0')
+        return snapshot.nav if snapshot.nav > 0 else Decimal('0')
     
     def _get_limit(self, limit_type: LimitType) -> Optional[RiskLimit]:
         now = datetime.utcnow()
@@ -296,9 +305,19 @@ class RiskAuthority:
     
     def _calculate_reduced_quantity(self, original: Decimal,
                                    failures: List[CheckResult]) -> Decimal:
+        # Prefer exact whole-share capacity computed from position and pending
+        # exposure. The legacy proportional fallback is retained for other
+        # soft checks that do not yet expose a quantity recommendation.
+        recommended = [
+            result.max_approved_quantity
+            for result in failures
+            if result.max_approved_quantity is not None
+        ]
+        if recommended:
+            return max(Decimal('0'), min([original, *recommended]).quantize(Decimal('1')))
         max_reduction_ratio = Decimal('1')
         for result in failures:
-            if result.threshold > 0:
+            if result.threshold > 0 and result.current_value > 0:
                 ratio = result.threshold / result.current_value
                 max_reduction_ratio = min(max_reduction_ratio, ratio)
         reduced = original * max_reduction_ratio
