@@ -7,6 +7,9 @@ from uuid import uuid4
 
 from quant_next.paper.trading_engine import PaperTradingEngine
 from quant_next.paper.broker import PaperBrokerConfig
+from quant_next.accounting.fee_schedule import (
+    FeeBasis, FeeRate, FeeSchedule, FeeScheduleGrade, FeeSide,
+)
 
 
 class TestPaperTradingEngine:
@@ -153,6 +156,86 @@ class TestPaperTradingEngine:
         state = engine.get_portfolio_state()
         assert state['portfolio_summary']['num_positions'] == 0
 
+
+    
+    def test_reconciled_fee_schedule_flows_through_fill_event_and_accounting(self):
+        schedule = FeeSchedule(
+            schedule_id="broker-reconciled-test-v1",
+            exchange="NSE",
+            product_type="cash_delivery",
+            grade=FeeScheduleGrade.BROKER_RECONCILED,
+            rates=(
+                FeeRate(
+                    "brokerage", FeeSide.BOTH, date(2020, 1, 1),
+                    Decimal("0.0003"), FeeBasis.NOTIONAL_PERCENT,
+                    "broker-contract-note-fixture",
+                ),
+                FeeRate(
+                    "stt", FeeSide.BOTH, date(2020, 1, 1),
+                    Decimal("0.001"), FeeBasis.NOTIONAL_PERCENT,
+                    "primary-source-fixture",
+                ),
+            ),
+            required_codes_buy=("brokerage", "stt"),
+            required_codes_sell=("brokerage", "stt"),
+        )
+        config = PaperBrokerConfig(
+            market_fill_probability=Decimal("1"),
+            partial_fill_probability=Decimal("0"),
+            random_seed=17,
+            fee_schedule=schedule,
+            require_reconciled_fee_schedule=True,
+            minimum_fee_schedule_grade=FeeScheduleGrade.BROKER_RECONCILED,
+        )
+        engine = PaperTradingEngine(
+            initial_cash=Decimal("1000000"),
+            broker_config=config,
+        )
+        security_id = uuid4()
+
+        engine.update_market_data(
+            trade_date=date(2024, 6, 3),
+            prices={security_id: Decimal("100")},
+            volumes={security_id: 500000},
+            volatilities={security_id: Decimal("0.02")},
+        )
+        order_id = engine.submit_order(
+            security_id,
+            "buy",
+            Decimal("10"),
+            Decimal("100"),
+            order_type="market",
+        )
+        assert order_id is not None
+        same_session = engine.process_day()
+        assert same_session.orders_filled == 0
+
+        engine.update_market_data(
+            trade_date=date(2024, 6, 4),
+            prices={security_id: Decimal("100")},
+            volumes={security_id: 500000},
+            volatilities={security_id: Decimal("0.02")},
+        )
+        next_session = engine.process_day()
+        assert next_session.orders_filled == 1
+
+        fills = [
+            event for event in engine.portfolio.event_store.get_all_events()
+            if event.event_type.value == "FILL_RECEIVED"
+        ]
+        assert len(fills) == 1
+        fill = fills[0]
+        assert fill.timestamp.date() == date(2024, 6, 4)
+        assert fill.timestamp.hour == 15 and fill.timestamp.minute == 30
+        assert fill.timestamp.utcoffset().total_seconds() == 19800
+        assert fill.metadata["execution_timestamp_basis"] == "daily_bar_eod_proxy"
+        assert fill.metadata["fee_model"] == "effective_dated_schedule"
+        breakdown = fill.metadata["fee_breakdown"]
+        assert breakdown["trade_date"] == "2024-06-04"
+        assert breakdown["schedule_grade"] == "broker_reconciled"
+        assert Decimal(breakdown["total"]) == fill.fees
+        assert engine.portfolio.tax_lots.get_lots_for_security(security_id)[0].acquisition_date == date(2024, 6, 4)
+        assert engine.portfolio.reconcile_accounting() == []
 
     def test_orders_fill_only_from_next_supplied_session(self):
         """A submitted order is not filled using the same session's signal bar."""
