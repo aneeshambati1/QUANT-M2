@@ -74,6 +74,19 @@ class TestOrchestratorBasics:
         assert result["n_signals"] == 0
         assert result["n_orders_submitted"] == 0
 
+    def test_invalid_universe_symbol_is_rejected(self):
+        orch = TradingOrchestrator(OrchestratorConfig(), families=[])
+        orch.initialize(PaperTradingEngine(initial_cash=Decimal("1000000")))
+
+        with pytest.raises(ValueError, match="invalid symbol"):
+            orch.run_day(
+                AS_OF,
+                {},
+                {""},
+                {},
+                instrument_ids={},
+            )
+
     def test_nonempty_universe_requires_explicit_instrument_ids(self):
         prices, universe = _make_universe(2)
         current_prices = {sym: series[-1][1] for sym, series in prices.items()}
@@ -295,6 +308,7 @@ class TestDiscoveryFailsClosed:
             families=[MomentumFamily(), BrokenFamily()],
         )
         orch.initialize(engine)
+        orch._last_optimization = object()  # stale prior-day output must be cleared
 
         with pytest.raises(DiscoveryScanError, match="broken_family"):
             orch.run_day(
