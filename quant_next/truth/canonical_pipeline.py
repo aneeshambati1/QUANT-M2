@@ -10,13 +10,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+import hashlib
+import re
 from decimal import Decimal
 from typing import Optional, Sequence
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from quant_next.truth.pit_model import to_utc
+from quant_next.truth.identity_resolver import resolve_identity
 from quant_next.truth.pit_store import PersistentPITStore
 from quant_next.truth.providers.nse_ingestion import NSEIngestionEngine
+from quant_next.truth.providers.bse_bhav import BSEBhavcopyProvider
 from quant_next.truth.pit_security_master import PITSecurityMaster
 from quant_next.truth.universe_instrument import (
     PITInstrumentUniverseBuilder,
@@ -49,6 +53,18 @@ class PITRawEODRecord:
     identity_resolved: bool
 
 
+
+@dataclass(frozen=True)
+class BSEFileIngestResult:
+    file_hash: str
+    requested_date: date
+    internal_date: Optional[date]
+    observations: int
+    rows_persisted: int
+    parse_errors: int
+    skipped_duplicate: bool
+    quarantined: bool
+
 class CanonicalHistoricalPipeline:
     """Availability-aware raw EOD history and PIT universe service."""
 
@@ -58,6 +74,7 @@ class CanonicalHistoricalPipeline:
         ingestion_engine: NSEIngestionEngine,
         security_master: PITSecurityMaster,
         universe_builder: PITInstrumentUniverseBuilder,
+        bse_provider: Optional[BSEBhavcopyProvider] = None,
     ) -> None:
         if ingestion_engine.pit_store is not store:
             raise ValueError("NSE ingestion engine must write to the same PIT store")
@@ -69,6 +86,7 @@ class CanonicalHistoricalPipeline:
         self.ingestion_engine = ingestion_engine
         self.security_master = security_master
         self.universe_builder = universe_builder
+        self.bse_provider = bse_provider or BSEBhavcopyProvider()
 
     def ingest_nse_directory(
         self,
@@ -104,6 +122,213 @@ class CanonicalHistoricalPipeline:
             return UUID(str(instrument_id)).hex
         except (ValueError, TypeError, AttributeError) as exc:
             raise ValueError("instrument_id must be a canonical UUID or UUID string") from exc
+
+
+    @staticmethod
+    def _bse_date_from_filename(filename: str) -> Optional[date]:
+        """Extract an explicit YYYYMMDD/ISO date from a local BSE filename."""
+        match = re.search(r"(?<!\\d)(20\\d{6})(?!\\d)", filename)
+        if match:
+            try:
+                return datetime.strptime(match.group(1), "%Y%m%d").date()
+            except ValueError:
+                return None
+        match = re.search(r"(?<!\\d)(20\\d{2}-\\d{2}-\\d{2})(?!\\d)", filename)
+        if match:
+            try:
+                return date.fromisoformat(match.group(1))
+            except ValueError:
+                return None
+        return None
+
+    def ingest_bse_directory(
+        self,
+        directory,
+        start_date: date,
+        end_date: date,
+        source_id: str = "bse_bhavcopy",
+    ) -> tuple[BSEFileIngestResult, ...]:
+        """Ingest operator-supplied BSE files into the same canonical PIT store.
+
+        Files with mixed internal dates or an internal date different from the
+        requested/filename date are raw-archived and quarantined. No downloader
+        is invoked. Licence tags remain those configured on the BSE provider.
+        """
+        from pathlib import Path
+
+        root = Path(directory)
+        if not root.exists() or not root.is_dir():
+            raise FileNotFoundError(f"BSE input directory does not exist: {root}")
+        if end_date < start_date:
+            raise ValueError("end_date must be on or after start_date")
+        run_id = uuid4().hex
+        started_at = datetime.now(timezone.utc)
+        parser_version = "bse-csv-v1"
+        self.store.record_ingestion_run(
+            run_id=run_id,
+            source_id=source_id,
+            started_at=started_at,
+            parser_version=parser_version,
+            notes=f"Started local BSE directory ingestion: {root}",
+        )
+
+        results: list[BSEFileIngestResult] = []
+        rows_persisted = 0
+        rows_error = 0
+        duplicate_count = 0
+        run_error: Optional[str] = None
+        try:
+            for file_path in sorted(root.iterdir()):
+                if not file_path.is_file():
+                    continue
+                requested_date = self._bse_date_from_filename(file_path.name)
+                if requested_date is None or not start_date <= requested_date <= end_date:
+                    continue
+                raw = file_path.read_bytes()
+                file_hash = hashlib.sha256(raw).hexdigest()
+                prior = self.store.con.execute(
+                    "SELECT 1 FROM fact_source_files WHERE file_hash=?",
+                    [file_hash],
+                ).fetchone()
+                if prior is not None:
+                    duplicate_count += 1
+                    results.append(BSEFileIngestResult(
+                        file_hash=file_hash,
+                        requested_date=requested_date,
+                        internal_date=None,
+                        observations=0,
+                        rows_persisted=0,
+                        parse_errors=0,
+                        skipped_duplicate=True,
+                        quarantined=False,
+                    ))
+                    continue
+
+                self.store.store_raw_file(
+                    raw,
+                    source_id=source_id,
+                    original_name=file_path.name,
+                    requested_date=requested_date,
+                    parser_version=parser_version,
+                    license_tag=self.bse_provider.metadata().licence_tag,
+                    acquired_method="local",
+                )
+                parsed = self.bse_provider.parse_with_errors(
+                    raw.decode("utf-8-sig", errors="replace"),
+                    requested_date=requested_date,
+                    source_label=str(file_path),
+                )
+                mixed_dates = any(
+                    issue.category == "mixed_internal_dates"
+                    for issue in parsed.parse_errors
+                )
+                mismatch = mixed_dates or (
+                    parsed.internal_date is not None
+                    and parsed.internal_date != requested_date
+                )
+                for issue in parsed.parse_errors:
+                    self.store.record_quality_issue(
+                        entity_key=f"bse_parse:{file_hash[:16]}:{issue.row_number}",
+                        severity=issue.severity,
+                        category=issue.category,
+                        detail=issue.detail,
+                        source_file_hash=file_hash,
+                        raw_row=issue.raw_row,
+                    )
+                if mismatch:
+                    detail = (
+                        f"BSE internal date {parsed.internal_date} != requested "
+                        f"{requested_date}; file quarantined"
+                        if not mixed_dates else
+                        "BSE file contains multiple internal trade dates; file quarantined"
+                    )
+                    self.store.record_quality_issue(
+                        entity_key=f"bse_date_mismatch:{file_hash[:16]}",
+                        severity="error",
+                        category="date_mismatch",
+                        detail=detail,
+                        source_file_hash=file_hash,
+                    )
+                    persisted_this_file = 0
+                else:
+                    now = datetime.now(timezone.utc)
+                    persisted_this_file = 0
+                    for observation in parsed.observations:
+                        identity = resolve_identity(
+                            observation.exchange.value,
+                            observation.isin,
+                            observation.symbol,
+                        )
+                        self.ingestion_engine.identity_resolver.register(
+                            identity,
+                            observation.trade_date,
+                            source_file_hash=file_hash,
+                        )
+                        provenance = observation.provenance
+                        inserted = self.store.insert_eod({
+                            "instrument_id": identity.instrument_id,
+                            "issuer_id": identity.issuer_id,
+                            "isin": identity.isin,
+                            "exchange": observation.exchange.value,
+                            "symbol": observation.symbol,
+                            "trade_date": observation.trade_date,
+                            "series": observation.series,
+                            "prev_close": observation.prev_close,
+                            "open": observation.open,
+                            "high": observation.high,
+                            "low": observation.low,
+                            "close": observation.close,
+                            "last_price": observation.last,
+                            "volume": observation.volume,
+                            "turnover": observation.turnover,
+                            "num_trades": observation.trades,
+                            "deliverable_qty": observation.delivery_qty,
+                            "delivery_pct": observation.delivery_pct,
+                            "trading_status": None,
+                            "identity_resolved": identity.identity_resolved,
+                            "source_file_hash": file_hash,
+                            "parser_version": parser_version,
+                            "public_available_at": provenance.available_at if provenance else None,
+                            "system_ingested_at": now,
+                        })
+                        if inserted:
+                            persisted_this_file += 1
+                        if not identity.identity_resolved:
+                            self.store.record_quality_issue(
+                                entity_key=f"bse_identity_unresolved:{file_hash[:16]}:{observation.symbol}",
+                                severity="warning",
+                                category="identity_unresolved",
+                                detail="BSE row has no checksum-valid ISIN; raw observation retained without instrument identity",
+                                source_file_hash=file_hash,
+                            )
+                rows_persisted += persisted_this_file
+                rows_error += len(parsed.parse_errors) + (1 if mismatch else 0)
+                results.append(BSEFileIngestResult(
+                    file_hash=file_hash,
+                    requested_date=requested_date,
+                    internal_date=parsed.internal_date,
+                    observations=len(parsed.observations),
+                    rows_persisted=persisted_this_file,
+                    parse_errors=len(parsed.parse_errors),
+                    skipped_duplicate=False,
+                    quarantined=mismatch,
+                ))
+        except Exception as exc:
+            run_error = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            self.store.record_ingestion_run(
+                run_id=run_id,
+                source_id=source_id,
+                started_at=started_at,
+                finished_at=datetime.now(timezone.utc),
+                parser_version=parser_version,
+                files_seen=len(results),
+                rows_ok=rows_persisted,
+                rows_error=rows_error,
+                notes=run_error or f"duplicate_files={duplicate_count}; root={root}",
+            )
+        return tuple(results)
 
     def raw_eod_history(
         self,
