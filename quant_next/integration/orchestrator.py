@@ -284,7 +284,11 @@ class TradingOrchestrator:
             exit_signals if self.config.allow_legacy_adaptive_exit_execution else []
         )
         opt_result = optimizer.optimize(
-            all_signals, optimization_exit_signals, market_state, current_prices
+            all_signals,
+            optimization_exit_signals,
+            market_state,
+            current_prices,
+            as_of=as_of,
         )
         self._last_optimization = opt_result
 
