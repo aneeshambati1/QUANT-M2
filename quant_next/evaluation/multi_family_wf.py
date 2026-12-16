@@ -130,7 +130,7 @@ class MultiFamilyWalkForwardValidator:
         for i, (train_start, train_end, test_start, test_end) in enumerate(splits):
             result = self._run_split(
                 self.families, adjusted_prices, universe,
-                test_start, test_end, initial_cash)
+                test_start, test_end, initial_cash, instrument_ids, volumes, volatilities)
             combined_results.append(WFSplitResult(
                 split_id=i, train_start=train_start, train_end=train_end,
                 test_start=test_start, test_end=test_end, **result))
