@@ -263,3 +263,34 @@ class TestDemergerCostBasisAllocation:
         retry = restored.apply_demerger(**kwargs)
         assert [lot.lot_id for lot in retry] == [lot.lot_id for lot in created]
         assert restored.has_corporate_action("demerger-restore")
+
+
+    def test_partial_sales_after_demerger_use_remaining_allocated_unit_basis(self):
+        ledger = TaxLotLedger()
+        parent, child = uuid4(), uuid4()
+        source = ledger.acquire(parent, date(2020, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.dispose(parent, date(2024, 1, 2), Decimal("4"), Decimal("120"))
+
+        child_lots = ledger.apply_demerger(
+            action_id="demerger-subsequent-sale",
+            source_security_id=parent,
+            successor_security_id=child,
+            effective_date=date(2024, 6, 1),
+            ratio_numerator=1,
+            ratio_denominator=1,
+            child_cost_allocation_pct=Decimal("0.40"),
+            child_acquisition_date=date(2024, 6, 1),
+            child_stt_paid=True,
+            eligible_source_lot_ids=[source.lot_id],
+            source_id="official-circular",
+            source_sha256="9" * 64,
+        )
+
+        parent_sale = ledger.dispose(parent, date(2024, 7, 1), Decimal("3"), Decimal("100"))
+        child_sale = ledger.dispose(child, date(2024, 7, 1), Decimal("3"), Decimal("100"))
+
+        assert parent_sale[0].cost_basis == Decimal("180.00")
+        assert child_sale[0].cost_basis == Decimal("120.00")
+        assert ledger.get_cost_basis(parent) == Decimal("180")
+        assert ledger.get_cost_basis(child) == Decimal("120")
+        assert ledger.validate_fifo_integrity() == []

@@ -111,11 +111,12 @@ class TaxLot:
 
     @property
     def cost_basis_per_unit(self) -> Decimal:
-        """Display-only rounded cost basis per unit (not used for disposals)."""
-        if self.quantity == 0:
+        """Display-only rounded cost basis per remaining unit."""
+        if self.remaining_quantity <= 0:
             return Decimal('0')
-        total_cost = (self.acquisition_price * self.quantity) + self.acquisition_costs
-        return (total_cost / self.quantity).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        return (self.total_cost_basis / self.remaining_quantity).quantize(
+            Decimal('0.01'), rounding=ROUND_HALF_UP
+        )
 
     @property
     def total_cost_basis(self) -> Decimal:
@@ -752,7 +753,12 @@ class TaxLotLedger:
                 if dispose_from_lot == lot.remaining_quantity:
                     cost_basis = lot.total_cost_basis
                 else:
-                    cost_basis = (exact_unit_cost * dispose_from_lot).quantize(
+                    # Use the remaining lot basis, not the original blended
+                    # acquisition unit cost. This matters after an explicit
+                    # corporate-action allocation reassigns basis while keeping
+                    # historical disposal basis immutable.
+                    remaining_unit_cost = lot.total_cost_basis / lot.remaining_quantity
+                    cost_basis = (remaining_unit_cost * dispose_from_lot).quantize(
                         Decimal('0.01'), rounding=ROUND_HALF_UP)
 
                 proceeds = proceeds_per_unit * dispose_from_lot
