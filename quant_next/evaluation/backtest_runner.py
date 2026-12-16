@@ -25,6 +25,11 @@ from quant_next.intelligence.real_data_adapter import RealDataAdapter
 from quant_next.intelligence.opportunity_hunter import OpportunityHunter, StockData
 from quant_next.intelligence.capital_buckets import CapitalBucketAllocator
 from quant_next.intelligence.news_engine import NewsEngine
+from quant_next.accounting.tax_calculator import (
+    STCG_RATE_NEW, LTCG_RATE_NEW, LTCG_THRESHOLD_NEW,
+    stcg_rate_for, ltcg_rate_for,
+)
+from quant_next.accounting.tax_lots import is_long_term_holding, days_until_ltcg
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +43,13 @@ BROKERAGE_RATE = 0.0002           # 0.02%
 GST_RATE = 0.18                   # 18% on brokerage + exchange
 SEBI_CHARGE_RATE = 0.000001       # SEBI turnover fee
 
-STCG_RATE = 0.15
-LTCG_RATE = 0.10
-LTCG_EXEMPTION = 100_000.0
+# Compatibility constants: current post-23-Jul-2024 schedule. The dated
+# helper functions below are authoritative for actual sale-date calculation.
+STCG_RATE = float(STCG_RATE_NEW)
+LTCG_RATE = float(LTCG_RATE_NEW)
+# Annual aggregate s.112A threshold; this legacy per-trade runner does not
+# allocate it per disposal. It intentionally does NOT divide it across trades.
+LTCG_EXEMPTION = float(LTCG_THRESHOLD_NEW)
 
 
 def _clamp(x: float, lo: float, hi: float) -> float:
@@ -211,14 +220,13 @@ class BacktestRunner:
         if gross_gain <= 0:
             return 0.0
 
-        holding_days = (exit_date - entry_date).days
-
-        if holding_days >= self.LTCG_BOUNDARY_DAYS:
-            exempt = LTCG_EXEMPTION / 250.0
-            taxable = max(0.0, gross_gain - exempt)
-            return taxable * LTCG_RATE
-
-        return gross_gain * STCG_RATE
+        # Use the central calendar-month/+2-day classification and transfer-date
+        # rates. This legacy diagnostic has no FY-wide loss/set-off ledger, so it
+        # deliberately does not prorate the annual s.112A exemption per trade.
+        # It therefore applies tax conservatively to each positive LTCG disposal.
+        if is_long_term_holding(entry_date, exit_date):
+            return gross_gain * float(ltcg_rate_for(exit_date))
+        return gross_gain * float(stcg_rate_for(exit_date))
 
     # ------------------------------------------------------------------
     # Exit logic
@@ -237,7 +245,7 @@ class BacktestRunner:
 
             change = (pos.current_price - pos.entry_price) / pos.entry_price
             holding_days = (as_of - pos.entry_date).days
-            days_to_ltcg = self.LTCG_BOUNDARY_DAYS - holding_days
+            days_to_ltcg = days_until_ltcg(pos.entry_date, as_of)
 
             # Hard stop always fires, even during tax extension window.
             if change <= -self.STOP_LOSS_PCT:
@@ -698,8 +706,9 @@ class BacktestRunner:
             trades=trades,
             bucket_breakdown=bucket_breakdown,
             disclaimer=(
-                "IN-SAMPLE DIAGNOSTIC ONLY. Does not prove edge. "
-                "Real validation requires out-of-sample data."
+                "LEGACY IN-SAMPLE DIAGNOSTIC ONLY. Simplified tax path; "
+                "does not allocate the annual s.112A exemption or perform "
+                "complete loss set-off. Not canonical tax/backtest evidence."
             ),
         )
 
