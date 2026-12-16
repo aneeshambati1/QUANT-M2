@@ -264,6 +264,11 @@ class FillProcessor:
                                 problems.append(
                                     f"Fill {fid}: effective-dated fee breakdown missing {required_key}"
                                 )
+                        if breakdown.get("trade_date") != trade_date.isoformat():
+                            problems.append(
+                                f"Fill {fid}: fee schedule trade date "
+                                f"{breakdown.get('trade_date')} != fill date {trade_date}"
+                            )
                 except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
                     problems.append(f"Fill {fid}: malformed fee breakdown metadata ({exc})")
 
