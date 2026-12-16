@@ -171,7 +171,7 @@ class PortfolioCandidate:
     forecast: DistributionalForecast
     sector: str
     current_weight: Decimal = Decimal("0")
-    max_weight: Decimal = Decimal("0.10")
+    max_weight: Decimal = Decimal("1")
     tax_cost_rate_on_sales: Decimal = Decimal("0")
     annual_occupation_drag_rate: Decimal = Decimal("0")
 
@@ -233,9 +233,9 @@ class ScenarioPortfolioOptimizer:
         self,
         *,
         min_cash_reserve: Decimal = Decimal("0.05"),
-        max_sector_weight: Decimal = Decimal("0.30"),
-        max_position_weight: Decimal = Decimal("0.10"),
-        max_positions: int = 20,
+        max_sector_weight: Optional[Decimal] = None,
+        max_position_weight: Optional[Decimal] = None,
+        max_positions: Optional[int] = None,
         risk_aversion: Decimal = Decimal("1.0"),
         cvar_level: Decimal = Decimal("0.05"),
         minimum_calibration_samples: int = 100,
@@ -248,12 +248,16 @@ class ScenarioPortfolioOptimizer:
     ) -> None:
         if not Decimal("0") <= min_cash_reserve < Decimal("1"):
             raise ValueError("min_cash_reserve must be in [0, 1)")
-        if not Decimal("0") < max_sector_weight <= Decimal("1"):
-            raise ValueError("max_sector_weight must be in (0, 1]")
-        if not Decimal("0") < max_position_weight <= Decimal("1"):
-            raise ValueError("max_position_weight must be in (0, 1]")
-        if isinstance(max_positions, bool) or max_positions < 1:
-            raise ValueError("max_positions must be a positive integer")
+        if max_sector_weight is not None and not Decimal("0") < max_sector_weight <= Decimal("1"):
+            raise ValueError("max_sector_weight must be None or in (0, 1]")
+        if max_position_weight is not None and not Decimal("0") < max_position_weight <= Decimal("1"):
+            raise ValueError("max_position_weight must be None or in (0, 1]")
+        if max_positions is not None and (
+            isinstance(max_positions, bool)
+            or not isinstance(max_positions, int)
+            or max_positions < 1
+        ):
+            raise ValueError("max_positions must be None or a positive integer")
         if risk_aversion < 0:
             raise ValueError("risk_aversion cannot be negative")
         if not Decimal("0") < cvar_level <= Decimal("1"):
@@ -477,27 +481,32 @@ class ScenarioPortfolioOptimizer:
 
     def _initial_weights(self, candidates: Tuple[PortfolioCandidate, ...]) -> list[Decimal]:
         weights = [
-            min(item.current_weight, item.max_weight, self.max_position_weight)
+            min(
+                item.current_weight,
+                item.max_weight,
+                self.max_position_weight if self.max_position_weight is not None else Decimal("1"),
+            )
             for item in candidates
         ]
         active = [index for index, weight in enumerate(weights) if weight > 0]
-        if len(active) > self.max_positions:
+        if self.max_positions is not None and len(active) > self.max_positions:
             keep = set(sorted(
                 active,
                 key=lambda index: (-weights[index], str(candidates[index].instrument_id)),
             )[:self.max_positions])
             weights = [weight if index in keep else _ZERO for index, weight in enumerate(weights)]
 
-        sector_totals: Dict[str, Decimal] = {}
-        for candidate, weight in zip(candidates, weights):
-            sector_totals[candidate.sector] = sector_totals.get(candidate.sector, _ZERO) + weight
-        for sector, total in sector_totals.items():
-            if total > self.max_sector_weight:
-                factor = self.max_sector_weight / total
-                weights = [
-                    weight * factor if candidate.sector == sector else weight
-                    for candidate, weight in zip(candidates, weights)
-                ]
+        if self.max_sector_weight is not None:
+            sector_totals: Dict[str, Decimal] = {}
+            for candidate, weight in zip(candidates, weights):
+                sector_totals[candidate.sector] = sector_totals.get(candidate.sector, _ZERO) + weight
+            for sector, total in sector_totals.items():
+                if total > self.max_sector_weight:
+                    factor = self.max_sector_weight / total
+                    weights = [
+                        weight * factor if candidate.sector == sector else weight
+                        for candidate, weight in zip(candidates, weights)
+                    ]
 
         invested = sum(weights, _ZERO)
         maximum_invested = Decimal("1") - self.min_cash_reserve
@@ -512,21 +521,28 @@ class ScenarioPortfolioOptimizer:
         if len(weights) != len(candidates):
             return False
         if any(
-            weight < 0 or weight > min(candidate.max_weight, self.max_position_weight)
+            weight < 0
+            or weight > min(
+                candidate.max_weight,
+                self.max_position_weight if self.max_position_weight is not None else Decimal("1"),
+            )
             for candidate, weight in zip(candidates, weights)
         ):
             return False
         if sum(weights, _ZERO) > Decimal("1") - self.min_cash_reserve + _EPSILON:
             return False
-        if sum(1 for weight in weights if weight > _EPSILON) > self.max_positions:
+        if (
+            self.max_positions is not None
+            and sum(1 for weight in weights if weight > _EPSILON) > self.max_positions
+        ):
             return False
-        sectors: Dict[str, Decimal] = {}
-        for candidate, weight in zip(candidates, weights):
-            sectors[candidate.sector] = sectors.get(candidate.sector, _ZERO) + weight
-        return all(
-            total <= self.max_sector_weight + _EPSILON
-            for total in sectors.values()
-        )
+        if self.max_sector_weight is not None:
+            sectors: Dict[str, Decimal] = {}
+            for candidate, weight in zip(candidates, weights):
+                sectors[candidate.sector] = sectors.get(candidate.sector, _ZERO) + weight
+            if any(total > self.max_sector_weight + _EPSILON for total in sectors.values()):
+                return False
+        return True
 
     def _evaluate(
         self,

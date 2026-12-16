@@ -100,10 +100,6 @@ class PaperBotConfig:
     max_quote_age: timedelta = timedelta(seconds=90)
     max_forecast_age: timedelta = timedelta(days=1)
     max_panel_age: timedelta = timedelta(days=7)
-    min_cash_reserve: Decimal = Decimal("0.05")
-    max_sector_weight: Decimal = Decimal("0.30")
-    max_position_weight: Decimal = Decimal("0.10")
-    max_positions: int = 20
     risk_aversion: Decimal = Decimal("1")
     cvar_level: Decimal = Decimal("0.05")
     minimum_calibration_samples: int = 100
@@ -126,14 +122,6 @@ class PaperBotConfig:
         ):
             if value <= timedelta(0):
                 raise ValueError(f"{name} must be positive")
-        if not Decimal("0") <= self.min_cash_reserve < _ONE:
-            raise ValueError("min_cash_reserve must be in [0, 1)")
-        if not Decimal("0") < self.max_sector_weight <= _ONE:
-            raise ValueError("max_sector_weight must be in (0, 1]")
-        if not Decimal("0") < self.max_position_weight <= _ONE:
-            raise ValueError("max_position_weight must be in (0, 1]")
-        if isinstance(self.max_positions, bool) or self.max_positions < 1:
-            raise ValueError("max_positions must be positive")
         if self.risk_aversion < 0:
             raise ValueError("risk_aversion cannot be negative")
         if not Decimal("0") < self.cvar_level <= _ONE:
@@ -203,48 +191,44 @@ class PaperTradingBot:
         self._last_cycle_date: Optional[date] = getattr(engine, "_current_date", None)
 
     def _build_optimizer_from_risk_limits(self) -> ScenarioPortfolioOptimizer:
-        """Constrain target weights to the currently active independent hard limits.
+        """Derive all concentration limits from independent active hard risk policy.
 
-        RiskChecker uses strict position/sector/gross inequalities. Applying a
-        1% buffer makes whole-share target conversion land safely below each
-        hard boundary rather than asking RiskAuthority to reject boundary-sized
-        orders. This does not edit or relax RiskAuthority limits.
+        No fixed stock count or bot-local position/sector caps are applied.
+        RiskAuthority is the only source of hard exposure boundaries. A 1%
+        buffer keeps discrete whole-share targets inside strict risk checks.
         """
-        now = datetime.utcnow()
         active_hard = [
-            limit for limit in self.engine.portfolio.risk_authority._limits.values()
-            if limit.severity is LimitSeverity.HARD and limit.is_active_at(now)
+            limit
+            for limit in self.engine.portfolio.risk_authority.get_active_limits()
+            if limit.severity is LimitSeverity.HARD
         ]
-
         position_caps = [
-            self.config.max_position_weight,
-            *(
-                limit.threshold * Decimal("0.99")
-                for limit in active_hard
-                if limit.limit_type is LimitType.POSITION_SIZE
-                and limit.scope in {"security", "portfolio"}
-            ),
+            limit.threshold * Decimal("0.99")
+            for limit in active_hard
+            if limit.limit_type is LimitType.POSITION_SIZE
+            and limit.scope in {"security", "portfolio"}
         ]
         sector_caps = [
-            self.config.max_sector_weight,
-            *(
-                limit.threshold * Decimal("0.99")
-                for limit in active_hard
-                if limit.limit_type is LimitType.SECTOR_CONCENTRATION
-            ),
+            limit.threshold * Decimal("0.99")
+            for limit in active_hard
+            if limit.limit_type is LimitType.SECTOR_CONCENTRATION
         ]
-        reserve_floors = [self.config.min_cash_reserve]
-        reserve_floors.extend(
+        reserve_floors = [
             limit.threshold
             for limit in active_hard
             if limit.limit_type is LimitType.CASH_RESERVE
-        )
+        ]
         reserve_floors.extend(
-            _ONE - (limit.threshold * Decimal("0.99"))
+            _ONE - limit.threshold * Decimal("0.99")
             for limit in active_hard
             if limit.limit_type is LimitType.GROSS_EXPOSURE
         )
 
+        if not position_caps or not sector_caps or not reserve_floors:
+            raise PaperBotCycleRejected(
+                "active RiskAuthority policy must define position, sector, "
+                "gross-exposure and/or cash-reserve hard limits"
+            )
         max_position = min(position_caps)
         max_sector = min(sector_caps)
         min_cash = max(reserve_floors)
@@ -257,7 +241,7 @@ class PaperTradingBot:
             min_cash_reserve=min_cash,
             max_sector_weight=max_sector,
             max_position_weight=max_position,
-            max_positions=self.config.max_positions,
+            max_positions=None,
             risk_aversion=self.config.risk_aversion,
             cvar_level=self.config.cvar_level,
             minimum_calibration_samples=self.config.minimum_calibration_samples,
@@ -389,7 +373,6 @@ class PaperTradingBot:
                     forecast=forecast_by_id[security_id],
                     sector=sector.strip().upper(),
                     current_weight=current_weight,
-                    max_weight=self.config.max_position_weight,
                     tax_cost_rate_on_sales=sale_tax.get(security_id, _ZERO),
                 )
             )

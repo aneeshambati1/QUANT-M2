@@ -309,3 +309,14 @@ def test_cash_only_scenario_set_is_valid_when_there_are_no_candidates():
     assert result.allocations == ()
     assert result.cash_weight == Decimal("1")
     assert result.expected_terminal_wealth == Decimal("1.005")
+
+
+def test_default_optimizer_has_no_artificial_stock_count_or_concentration_caps():
+    optimizer = ScenarioPortfolioOptimizer()
+    candidates = tuple(candidate(UUID(int=i + 1), max_weight=Decimal("1")) for i in range(25))
+    weights = [Decimal("0.01")] * len(candidates)
+
+    assert optimizer.max_positions is None
+    assert optimizer.max_position_weight is None
+    assert optimizer.max_sector_weight is None
+    assert optimizer._is_feasible(candidates, weights)

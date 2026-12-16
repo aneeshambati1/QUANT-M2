@@ -234,3 +234,14 @@ def test_duplicate_same_session_cycle_is_rejected():
             forecasts=(forecast,),
             return_panel=panel,
         )
+
+
+def test_paper_bot_derives_exposure_limits_only_from_independent_risk_authority():
+    security_id, _, _, _, _, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+    optimizer = bot._build_optimizer_from_risk_limits()
+
+    assert optimizer.max_positions is None
+    assert optimizer.max_position_weight == Decimal("0.0495")
+    assert optimizer.max_sector_weight == Decimal("0.2475")
+    assert optimizer.min_cash_reserve >= Decimal("0.05")

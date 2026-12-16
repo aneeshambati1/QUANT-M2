@@ -9,10 +9,6 @@ paper_bot:
   max_quote_age_seconds: 90
   max_forecast_age_seconds: 86400
   max_panel_age_seconds: 604800
-  min_cash_reserve: "0.05"
-  max_sector_weight: "0.25"
-  max_position_weight: "0.05"
-  max_positions: 20
   risk_aversion: "1.0"
   cvar_level: "0.05"
   minimum_calibration_samples: 100

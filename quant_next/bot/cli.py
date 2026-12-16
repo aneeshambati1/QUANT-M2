@@ -50,8 +50,7 @@ def _load_config(path: Path | None) -> PaperBotConfig:
         "horizon_sessions", "scenario_count", "block_length",
         "minimum_history_sessions", "scenario_seed",
         "max_quote_age_seconds", "max_forecast_age_seconds", "max_panel_age_seconds",
-        "min_cash_reserve", "max_sector_weight", "max_position_weight",
-        "max_positions", "risk_aversion", "cvar_level",
+        "risk_aversion", "cvar_level",
         "minimum_calibration_samples", "maximum_ood_score", "minimum_order_value",
     }
     unknown = sorted(set(values) - allowed)
@@ -68,7 +67,6 @@ def _load_config(path: Path | None) -> PaperBotConfig:
                 "max_panel_age_seconds": "max_panel_age",
             }[key]] = timedelta(seconds=float(value))
         elif key in {
-            "min_cash_reserve", "max_sector_weight", "max_position_weight",
             "risk_aversion", "cvar_level", "maximum_ood_score", "minimum_order_value",
         }:
             kwargs[key] = Decimal(str(value))
