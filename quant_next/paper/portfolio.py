@@ -289,6 +289,29 @@ class PaperPortfolio:
             logger.error("Fill quantity exceeds risk-authorized remainder for order %s", order_id)
             return False
 
+        # Revalidate immediately before the execution boundary. Limits, cash,
+        # pending orders, marks, and holdings may have changed since submission.
+        current_marks = dict(self._valuation_prices)
+        current_marks[state.security_id] = fill_price
+        revalidation = self.risk_authority.authorize_order(
+            order_state=state,
+            current_price=fill_price,
+            security_prices=current_marks,
+            as_of=self._valuation_date or date.today(),
+        )
+        if (not revalidation.authorized or
+                revalidation.approved_quantity < state.remaining_quantity):
+            reason = (
+                f"Pre-fill risk revalidation failed: {revalidation.reason}"
+                if not revalidation.authorized
+                else "Pre-fill risk revalidation reduced the remaining quantity"
+            )
+            logger.warning("Cancelling order %s: %s", order_id, reason)
+            self.order_manager.cancel_order(order_id, reason=reason)
+            self._authorized_order_quantities.pop(order_id, None)
+            self._order_limit_prices.pop(order_id, None)
+            return False
+
         # Fail-stop: do not compound divergence on top of an unresolved
         # accounting failure from an earlier fill.
         if self.event_store.has_critical_failures():
