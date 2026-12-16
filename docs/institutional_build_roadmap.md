@@ -68,7 +68,7 @@ The handoff says this work was written in a Colab cell, but the files were absen
 
 ### Stage 2 — Accounting, risk, and execution safety
 - Add immutable position history and true positions-as-of corporate-action-aware reconstruction.
-- Build effective-dated tax policy selection by transaction date; verify statutory rates and holding-period interpretation from primary legal sources.
+- **Policy registry foundation delivered:** bitemporal tax policy rules can be selected by transaction date and knowledge cutoff, with per-field source references and verification grades. Next: load authoritative rules, obtain professional review, and integrate policy-driven arithmetic; current calculator constants remain compatibility-only.
 - Add rights, merger, demerger, bonus, split, and successor-lot transforms with cost allocation and durable deduplication.
 - Make NAV reconcile from historical cash, positions, liabilities, charges, and tax.
 - Enforce authorize-before-submit and the exact approved quantity at the execution boundary.
