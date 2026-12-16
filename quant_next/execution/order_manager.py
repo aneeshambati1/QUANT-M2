@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Any
 from uuid import UUID, uuid4
 import logging
 
@@ -124,7 +124,8 @@ class OrderManager:
     
     def record_fill(self, order_id: UUID, fill_quantity: Decimal,
                    fill_price: Decimal, fees: Decimal = Decimal('0'),
-                   broker_fill_id: Optional[str] = None) -> None:
+                   broker_fill_id: Optional[str] = None,
+                   metadata: Optional[Dict[str, Any]] = None) -> None:
         """Record a fill against an order.
         
         Handles partial fills correctly. Each fill is a separate event.
@@ -135,6 +136,7 @@ class OrderManager:
             fill_price: Fill price
             fees: Fees for this fill
             broker_fill_id: Broker's fill reference
+            metadata: Immutable execution/cost provenance copied into the fill event
             
         Raises:
             ExecutionError: If fill is invalid
@@ -169,7 +171,8 @@ class OrderManager:
             fill_price=fill_price,
             fees=fees,
             broker_fill_id=broker_fill_id,
-            is_partial=is_partial
+            is_partial=is_partial,
+            metadata=dict(metadata or {})
         )
         
         self.event_store.append(event)
