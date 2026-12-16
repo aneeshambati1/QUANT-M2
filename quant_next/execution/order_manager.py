@@ -1,6 +1,6 @@
 """Order lifecycle management."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
 from uuid import UUID, uuid4
@@ -72,7 +72,7 @@ class OrderManager:
         event = OrderCreatedEvent(
             event_id=uuid4(),
             event_type=EventType.ORDER_CREATED,
-            timestamp=datetime.utcnow(),
+            timestamp=event_timestamp,
             order_id=order_id,
             security_id=security_id,
             sequence_number=0,  # Will be assigned by store
@@ -125,7 +125,8 @@ class OrderManager:
     def record_fill(self, order_id: UUID, fill_quantity: Decimal,
                    fill_price: Decimal, fees: Decimal = Decimal('0'),
                    broker_fill_id: Optional[str] = None,
-                   metadata: Optional[Dict[str, Any]] = None) -> None:
+                   metadata: Optional[Dict[str, Any]] = None,
+                   fill_timestamp: Optional[datetime] = None) -> None:
         """Record a fill against an order.
         
         Handles partial fills correctly. Each fill is a separate event.
@@ -137,6 +138,7 @@ class OrderManager:
             fees: Fees for this fill
             broker_fill_id: Broker's fill reference
             metadata: Immutable execution/cost provenance copied into the fill event
+            fill_timestamp: Timezone-aware execution timestamp; defaults to UTC now
             
         Raises:
             ExecutionError: If fill is invalid
@@ -158,8 +160,15 @@ class OrderManager:
                 f"Fill quantity {fill_quantity} exceeds remaining {state.remaining_quantity}"
             )
         
+        if fill_timestamp is not None:
+            if fill_timestamp.tzinfo is None or fill_timestamp.utcoffset() is None:
+                raise ExecutionError("fill_timestamp must be timezone-aware")
+            event_timestamp = fill_timestamp
+        else:
+            event_timestamp = datetime.now(timezone.utc)
+
         is_partial = fill_quantity < state.remaining_quantity
-        
+
         event = FillReceivedEvent(
             event_id=uuid4(),
             event_type=EventType.FILL_RECEIVED,
