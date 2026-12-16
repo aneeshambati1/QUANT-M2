@@ -176,7 +176,7 @@ class TestOrderManager:
         )
         event = next(
             item for item in self.store.get_all_events()
-            if item.event_type.value == "FILL_RECEIVED"
+            if item.event_type.value == "fill_received"
         )
         assert event.timestamp == fill_time
         assert event.timestamp.tzinfo is not None
