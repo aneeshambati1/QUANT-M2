@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 import math
 import logging
 
-from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength
+from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismHorizon, DataRequirement, FailureCondition,
 )
@@ -99,12 +99,17 @@ class VolatilityTimingFamily(DiscoveryFamily):
                 continue
 
             ratio = short_vol / long_vol
+            instrument_uuid = resolve_instrument_uuid(market_data, sym)
+            if instrument_uuid is None:
+                if ratio < self.COMPRESSION_RATIO_THRESHOLD or ratio > self.EXPANSION_RATIO_THRESHOLD:
+                    logger.warning("Skipping %s volatility signal: no canonical PIT instrument ID", sym)
+                continue
 
             if ratio < self.COMPRESSION_RATIO_THRESHOLD:
                 strength = SignalStrength.STRONG if ratio < self.STRONG_COMPRESSION else SignalStrength.MODERATE
                 signals.append(DiscoverySignal(
                     signal_id=uuid4(),
-                    security_id=UUID(int=hash(sym) % (2**128)),
+                    security_id=instrument_uuid,
                     family_name=self.family_name,
                     signal_date=as_of,
                     signal_strength=strength,
@@ -123,7 +128,7 @@ class VolatilityTimingFamily(DiscoveryFamily):
             elif ratio > self.EXPANSION_RATIO_THRESHOLD:
                 signals.append(DiscoverySignal(
                     signal_id=uuid4(),
-                    security_id=UUID(int=hash(sym) % (2**128)),
+                    security_id=instrument_uuid,
                     family_name=self.family_name,
                     signal_date=as_of,
                     signal_strength=SignalStrength.MODERATE,
