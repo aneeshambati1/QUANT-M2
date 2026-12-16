@@ -159,7 +159,7 @@ def test_opening_positions_seed_history_before_start_day_actions_and_fills():
         ],
         opening_positions={security: Decimal("10")},
     )
-    snap = h.positions_as_of(date(2024, 1, 2))
+    snap = h.positions_as_of(date(2024, 1, 4))
     # Opening 10 -> split 20 -> demerger retains 20 and adds 5 -> sell 3.
     assert snap.quantity(security) == Decimal("17")
     assert snap.quantity(successor) == Decimal("5")
