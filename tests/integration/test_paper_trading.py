@@ -152,3 +152,77 @@ class TestPaperTradingEngine:
         # Should be back to initial state
         state = engine.get_portfolio_state()
         assert state['portfolio_summary']['num_positions'] == 0
+
+
+    def test_orders_fill_only_from_next_supplied_session(self):
+        """A submitted order is not filled using the same session's signal bar."""
+        config = PaperBrokerConfig(
+            market_fill_probability=Decimal('1'),
+            partial_fill_probability=Decimal('0'),
+            random_seed=7
+        )
+        engine = PaperTradingEngine(
+            initial_cash=Decimal('1000000'),
+            broker_config=config
+        )
+        security_id = uuid4()
+
+        engine.update_market_data(
+            trade_date=date(2024, 1, 2),
+            prices={security_id: Decimal('100')},
+            volumes={security_id: 500000},
+            volatilities={security_id: Decimal('0.02')}
+        )
+        order_id = engine.submit_order(
+            security_id, 'buy', Decimal('100'), Decimal('100'),
+            order_type='market'
+        )
+        assert order_id is not None
+
+        same_session = engine.process_day()
+        assert same_session.orders_filled == 0
+        assert engine.portfolio.tax_lots.get_total_position(security_id) == Decimal('0')
+
+        engine.update_market_data(
+            trade_date=date(2024, 1, 3),
+            prices={security_id: Decimal('101')},
+            volumes={security_id: 500000},
+            volatilities={security_id: Decimal('0.02')}
+        )
+        next_session = engine.process_day()
+        assert next_session.orders_filled == 1
+        assert engine.portfolio.tax_lots.get_total_position(security_id) == Decimal('100')
+
+    def test_missing_liquidity_inputs_do_not_receive_fabricated_defaults(self):
+        """No volume or volatility means no simulated fill."""
+        config = PaperBrokerConfig(
+            market_fill_probability=Decimal('1'),
+            partial_fill_probability=Decimal('0'),
+            random_seed=7
+        )
+        engine = PaperTradingEngine(
+            initial_cash=Decimal('1000000'),
+            broker_config=config
+        )
+        security_id = uuid4()
+
+        engine.update_market_data(
+            trade_date=date(2024, 1, 2),
+            prices={security_id: Decimal('100')},
+            volumes={security_id: 500000},
+            volatilities={security_id: Decimal('0.02')}
+        )
+        order_id = engine.submit_order(
+            security_id, 'buy', Decimal('100'), Decimal('100'),
+            order_type='market'
+        )
+        assert order_id is not None
+        engine.process_day()  # same-session order remains open
+
+        engine.update_market_data(
+            trade_date=date(2024, 1, 3),
+            prices={security_id: Decimal('101')}
+        )
+        result = engine.process_day()
+        assert result.orders_filled == 0
+        assert engine.portfolio.tax_lots.get_total_position(security_id) == Decimal('0')
