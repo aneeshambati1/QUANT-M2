@@ -80,6 +80,29 @@ class TestOrchestratorBasics:
         with pytest.raises(ValueError, match="instrument_ids"):
             orch.run_day(AS_OF, prices, universe, current_prices)
 
+    def test_legacy_heuristic_orders_are_disabled_by_default(self):
+        prices, universe = _make_universe(10)
+        instrument_ids = _instrument_ids(universe)
+        current_prices = {sym: series[-1][1] for sym, series in prices.items()}
+        engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+        engine.update_market_data(
+            AS_OF,
+            {instrument_ids[s]: p for s, p in current_prices.items()},
+            {instrument_ids[s]: 1_000_000 for s in universe},
+            {instrument_ids[s]: Decimal("0.02") for s in universe},
+        )
+        orch = TradingOrchestrator(
+            OrchestratorConfig(),
+            families=[MomentumFamily()],
+        )
+        orch.initialize(engine)
+        result = orch.run_day(
+            AS_OF, prices, universe, current_prices, instrument_ids=instrument_ids
+        )
+        assert result["n_signals"] >= 0
+        assert result["n_orders_submitted"] == 0
+        assert engine.order_manager.get_active_orders() == []
+
     def test_full_pipeline_with_synthetic_data(self):
         prices, universe = _make_universe(10)
         current_prices = {sym: ser[-1][1] for sym, ser in prices.items()}
