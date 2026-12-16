@@ -5,7 +5,10 @@ from datetime import date, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid5
 
-from quant_next.integration.orchestrator import TradingOrchestrator, OrchestratorConfig
+from quant_next.integration.orchestrator import (
+    DiscoveryScanError, TradingOrchestrator, OrchestratorConfig,
+)
+from quant_next.discovery.base import DiscoverySignal, SignalStrength
 from quant_next.discovery.momentum_family import MomentumFamily
 from quant_next.discovery.reversal_family import ReversalFamily
 from quant_next.paper.trading_engine import PaperTradingEngine
@@ -125,6 +128,101 @@ class TestOrchestratorBasics:
         assert "market_regime" in result
         assert "diagnostics" in result
         assert isinstance(result["cash_weight"], float)
+
+
+class TestDiscoveryFailsClosed:
+    def test_family_exception_aborts_before_optimization_or_orders(self):
+        class BrokenFamily:
+            family_name = "broken_family"
+
+            def scan(self, market_data, fundamental_data, as_of):
+                raise RuntimeError("source snapshot unavailable")
+
+        prices, universe = _make_universe(5)
+        ids = _instrument_ids(universe)
+        engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+        orch = TradingOrchestrator(
+            OrchestratorConfig(),
+            families=[MomentumFamily(), BrokenFamily()],
+        )
+        orch.initialize(engine)
+
+        with pytest.raises(DiscoveryScanError, match="broken_family"):
+            orch.run_day(
+                AS_OF,
+                prices,
+                universe,
+                {symbol: series[-1][1] for symbol, series in prices.items()},
+                instrument_ids=ids,
+            )
+
+        assert orch.last_optimization is None
+        assert engine.portfolio.order_manager.get_active_orders() == []
+        assert orch.registry.get_statistics() == {}
+
+    def test_future_dated_signal_is_rejected_before_optimization(self):
+        class FutureSignalFamily:
+            family_name = "future_signal_family"
+
+            def scan(self, market_data, fundamental_data, as_of):
+                symbol = next(iter(market_data["universe"]))
+                instrument_id = market_data["instrument_ids"][symbol]
+                return [DiscoverySignal(
+                    signal_id=UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+                    security_id=instrument_id,
+                    family_name=self.family_name,
+                    signal_date=as_of + timedelta(days=1),
+                    signal_strength=SignalStrength.STRONG,
+                    thesis="Future-dated test signal",
+                    supporting_evidence=[],
+                    contradicting_evidence=[],
+                    bear_case="Test fixture only",
+                )]
+
+        prices, universe = _make_universe(5)
+        ids = _instrument_ids(universe)
+        engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+        orch = TradingOrchestrator(
+            OrchestratorConfig(),
+            families=[FutureSignalFamily()],
+        )
+        orch.initialize(engine)
+
+        with pytest.raises(DiscoveryScanError, match="after decision date"):
+            orch.run_day(
+                AS_OF,
+                prices,
+                universe,
+                {symbol: series[-1][1] for symbol, series in prices.items()},
+                instrument_ids=ids,
+            )
+
+        assert orch.last_optimization is None
+        assert engine.portfolio.order_manager.get_active_orders() == []
+
+    def test_unresolved_universe_identity_fails_before_family_scan(self):
+        class MustNotRunFamily:
+            family_name = "must_not_run"
+
+            def scan(self, market_data, fundamental_data, as_of):
+                raise AssertionError("family must not run with unresolved IDs")
+
+        prices, universe = _make_universe(2)
+        ids = _instrument_ids(universe)
+        ids.pop(next(iter(universe)))
+        orch = TradingOrchestrator(
+            OrchestratorConfig(), families=[MustNotRunFamily()]
+        )
+        orch.initialize(PaperTradingEngine(initial_cash=Decimal("1000000")))
+
+        with pytest.raises(ValueError, match="missing or invalid"):
+            orch.run_day(
+                AS_OF,
+                prices,
+                universe,
+                {symbol: series[-1][1] for symbol, series in prices.items()},
+                instrument_ids=ids,
+            )
 
 
 class TestMultiFamilyIntegration:
