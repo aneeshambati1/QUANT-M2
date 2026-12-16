@@ -226,7 +226,8 @@ class PaperTradingEngine:
                 limit_price=self.portfolio.get_order_limit_price(order.order_id),
                 reference_price=ref_price,
                 daily_volume=volume,
-                volatility=vol
+                volatility=vol,
+                trade_date=self._current_date,
             )
             
             if result['filled']:
@@ -234,7 +235,11 @@ class PaperTradingEngine:
                     order_id=order.order_id,
                     fill_quantity=result['fill_quantity'],
                     fill_price=result['fill_price'],
-                    fees=result['fees']
+                    fees=result['fees'],
+                    execution_metadata={
+                        "fee_model": result.get("fee_model", "unknown"),
+                        "fee_breakdown": result.get("fee_breakdown"),
+                    },
                 )
                 
                 if success:
