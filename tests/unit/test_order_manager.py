@@ -109,6 +109,55 @@ class TestOrderManager:
         assert order.filled_quantity == Decimal('100')
         assert order.total_fees == Decimal('5')
     
+    def test_fill_event_preserves_fee_schedule_metadata(self):
+        order_id = self.manager.create_order(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("10"),
+            price=Decimal("100"),
+        )
+        self.manager.submit_order(order_id)
+        metadata = {
+            "fee_model": "effective_dated_schedule",
+            "fee_breakdown": {
+                "schedule_id": "broker-reconciled-v1",
+                "schedule_grade": "broker_reconciled",
+                "exchange": "NSE",
+                "trade_date": "2024-06-01",
+                "total": "5.00",
+                "lines": [
+                    {
+                        "code": "brokerage",
+                        "amount": "2.00",
+                        "source_ref": "broker-tariff-v1",
+                        "basis": "per_order",
+                        "effective_from": "2024-01-01",
+                    },
+                    {
+                        "code": "stt",
+                        "amount": "3.00",
+                        "source_ref": "tax-source-v1",
+                        "basis": "notional_percent",
+                        "effective_from": "2020-01-01",
+                    },
+                ],
+            },
+        }
+        self.manager.record_fill(
+            order_id=order_id,
+            fill_quantity=Decimal("10"),
+            fill_price=Decimal("100"),
+            fees=Decimal("5.00"),
+            metadata=metadata,
+        )
+        fill_events = [
+            event for event in self.store.get_all_events()
+            if event.event_type.value == "FILL_RECEIVED"
+        ]
+        assert len(fill_events) == 1
+        assert fill_events[0].metadata == metadata
+
     def test_partial_fill(self):
         """Test partial fill handling."""
         order_id = self.manager.create_order(
