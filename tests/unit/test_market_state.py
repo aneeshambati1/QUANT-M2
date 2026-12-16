@@ -66,9 +66,17 @@ class TestAggregateMarketState:
         prices = {"A": _make_series(10), "B": _make_series(10)}
         state = compute_aggregate_state(prices, date(2024, 12, 31), min_securities=20)
         assert state.data_quality_flag == "insufficient"
+        assert state.regime == MarketRegime.INSUFFICIENT_DATA
         assert state.n_securities <= 2
+        assert state.vol_regime_percentile is None
 
-    def test_no_lookahead(self):
+
+
+    def test_volatility_percentile_is_missing_without_trailing_reference_distribution(self):
+        prices = _make_universe(30, 300)
+        state = compute_aggregate_state(prices, date(2024, 12, 31))
+        assert state.vol_regime_percentile is None
+\n    def test_no_lookahead(self):
         prices = _make_universe(25, 300)
         cutoff = date(2024, 6, 15)
         state = compute_aggregate_state(prices, cutoff)
