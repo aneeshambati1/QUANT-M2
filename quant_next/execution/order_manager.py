@@ -72,7 +72,7 @@ class OrderManager:
         event = OrderCreatedEvent(
             event_id=uuid4(),
             event_type=EventType.ORDER_CREATED,
-            timestamp=event_timestamp,
+            timestamp=datetime.now(timezone.utc),
             order_id=order_id,
             security_id=security_id,
             sequence_number=0,  # Will be assigned by store
@@ -172,7 +172,7 @@ class OrderManager:
         event = FillReceivedEvent(
             event_id=uuid4(),
             event_type=EventType.FILL_RECEIVED,
-            timestamp=datetime.utcnow(),
+            timestamp=event_timestamp,
             order_id=order_id,
             security_id=state.security_id,
             sequence_number=0,
