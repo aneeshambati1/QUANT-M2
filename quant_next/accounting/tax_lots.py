@@ -256,6 +256,10 @@ class TaxLotLedger:
         restored = 0
         with self._lock:
             for action_id, rec in snapshot.items():
+                if action_id in self._demerger_refs:
+                    raise TaxLotError(
+                        f"corporate-action ID {action_id!r} is already registered as a demerger"
+                    )
                 payload = (UUID(rec["security_id"]),
                            int(rec["ratio_numerator"]),
                            int(rec["ratio_denominator"]))
@@ -749,7 +753,6 @@ class TaxLotLedger:
                     ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
                     allocated_costs += lot_disposal_costs
 
-                exact_unit_cost = lot.total_acquisition_cost / lot.quantity
                 if dispose_from_lot == lot.remaining_quantity:
                     cost_basis = lot.total_cost_basis
                 else:
@@ -841,6 +844,10 @@ class TaxLotLedger:
         payload = (security_id, ratio_numerator, ratio_denominator)
 
         with self._lock:
+            if action_id is not None and action_id in self._demerger_refs:
+                raise TaxLotError(
+                    f"corporate-action ID {action_id!r} is already registered as a demerger"
+                )
             if action_id is not None and action_id in self._applied_ca_actions:
                 prev_payload, prev_count = self._applied_ca_actions[action_id]
                 if prev_payload == payload:

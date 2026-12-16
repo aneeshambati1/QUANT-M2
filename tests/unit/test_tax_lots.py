@@ -294,3 +294,54 @@ class TestDemergerCostBasisAllocation:
         assert ledger.get_cost_basis(parent) == Decimal("180")
         assert ledger.get_cost_basis(child) == Decimal("120")
         assert ledger.validate_fifo_integrity() == []
+
+
+    def test_split_and_demerger_cannot_reuse_the_same_corporate_action_id(self):
+        ledger = TaxLotLedger()
+        parent, child = uuid4(), uuid4()
+        source = ledger.acquire(parent, date(2020, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.apply_demerger(
+            action_id="globally-unique-action-id",
+            source_security_id=parent,
+            successor_security_id=child,
+            effective_date=date(2024, 6, 1),
+            ratio_numerator=1,
+            ratio_denominator=1,
+            child_cost_allocation_pct=Decimal("0.25"),
+            child_acquisition_date=date(2024, 6, 1),
+            child_stt_paid=False,
+            eligible_source_lot_ids=[source.lot_id],
+            source_id="official-circular",
+            source_sha256="1" * 64,
+        )
+
+        with pytest.raises(TaxLotError, match="already registered as a demerger"):
+            ledger.adjust_for_split(parent, 2, 1, action_id="globally-unique-action-id")
+
+    def test_split_restore_cannot_overwrite_a_demerger_action_id(self):
+        ledger = TaxLotLedger()
+        parent, child = uuid4(), uuid4()
+        source = ledger.acquire(parent, date(2020, 1, 1), Decimal("100"), Decimal("10"))
+        ledger.apply_demerger(
+            action_id="restore-collision",
+            source_security_id=parent,
+            successor_security_id=child,
+            effective_date=date(2024, 6, 1),
+            ratio_numerator=1,
+            ratio_denominator=1,
+            child_cost_allocation_pct=Decimal("0.25"),
+            child_acquisition_date=date(2024, 6, 1),
+            child_stt_paid=False,
+            eligible_source_lot_ids=[source.lot_id],
+            source_id="official-circular",
+            source_sha256="2" * 64,
+        )
+        with pytest.raises(TaxLotError, match="already registered as a demerger"):
+            ledger.restore_applied_corporate_actions({
+                "restore-collision": {
+                    "security_id": str(parent),
+                    "ratio_numerator": 2,
+                    "ratio_denominator": 1,
+                    "lots_adjusted": 1,
+                }
+            })
