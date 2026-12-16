@@ -46,8 +46,7 @@ class JointReturnScenario:
         if self.cash_return <= Decimal("-1"):
             raise ValueError("cash return must be greater than -100%")
         returns = dict(self.instrument_returns)
-        if not returns:
-            raise ValueError("scenario must contain instrument returns")
+        # Empty instrument returns are valid for an explicit cash-only scenario.
         for instrument_id, value in returns.items():
             if not isinstance(instrument_id, UUID):
                 raise TypeError("scenario return keys must be instrument UUIDs")

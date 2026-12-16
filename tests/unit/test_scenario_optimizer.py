@@ -280,3 +280,32 @@ def test_sector_cash_and_position_limits_are_enforced():
     )
     assert sector_tech <= Decimal("0.25")
     assert sum(1 for item in result.allocations if item.target_weight > 0) <= 2
+
+
+def test_cash_only_scenario_set_is_valid_when_there_are_no_candidates():
+    scenario_set = JointScenarioSet(
+        scenario_set_id=uuid4(),
+        cutoff_at=SCENARIO_CUTOFF,
+        horizon_sessions=63,
+        generator_version="cash-only-v1",
+        provenance_ref="fixture:cash-only",
+        scenarios=(
+            JointReturnScenario(
+                scenario_id="cash-up",
+                probability=Decimal("0.5"),
+                cash_return=Decimal("0.01"),
+                instrument_returns={},
+            ),
+            JointReturnScenario(
+                scenario_id="cash-flat",
+                probability=Decimal("0.5"),
+                cash_return=Decimal("0"),
+                instrument_returns={},
+            ),
+        ),
+    )
+    result = ScenarioPortfolioOptimizer().optimize((), scenario_set)
+
+    assert result.allocations == ()
+    assert result.cash_weight == Decimal("1")
+    assert result.expected_terminal_wealth == Decimal("1.005")
