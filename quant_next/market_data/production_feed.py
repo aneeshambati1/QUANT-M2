@@ -80,13 +80,22 @@ class ProductionFeedAdapter(IntradayFeedAdapter):
         return -self._max_future_skew <= age <= self._max_tick_age
 
     def _valid_snapshot(self, snapshot: FeedSnapshot) -> bool:
+        if not isinstance(snapshot, FeedSnapshot):
+            return False
         if snapshot.status is not FeedStatus.LIVE:
             return False
         if not self._is_fresh(snapshot.as_of):
             return False
         if not self._finite_positive(snapshot.last_price):
             return False
-        if snapshot.volume < 0 or not snapshot.turnover.is_finite() or snapshot.turnover < 0:
+        if (
+            isinstance(snapshot.volume, bool)
+            or not isinstance(snapshot.volume, int)
+            or snapshot.volume < 0
+            or not isinstance(snapshot.turnover, Decimal)
+            or not snapshot.turnover.is_finite()
+            or snapshot.turnover < 0
+        ):
             return False
         if snapshot.bid is not None and not self._finite_positive(snapshot.bid):
             return False
@@ -161,6 +170,8 @@ class ProductionFeedAdapter(IntradayFeedAdapter):
                 raise
 
     def get_snapshot(self, symbol: str) -> Optional[FeedSnapshot]:
+        if symbol not in self._subscriptions:
+            return None
         snapshot = self._inner.get_snapshot(symbol)
         if snapshot is None or not self._valid_snapshot(snapshot):
             return None
@@ -170,7 +181,7 @@ class ProductionFeedAdapter(IntradayFeedAdapter):
         return {
             symbol: snapshot
             for symbol, snapshot in self._inner.get_all_snapshots().items()
-            if self._valid_snapshot(snapshot)
+            if symbol in self._subscriptions and self._valid_snapshot(snapshot)
         }
 
     @property
@@ -182,7 +193,12 @@ class ProductionFeedAdapter(IntradayFeedAdapter):
         return self._inner.latency_ms
 
     def _accept_tick(self, tick: Tick) -> bool:
-        if not isinstance(tick, Tick) or tick.symbol not in self._subscriptions:
+        if (
+            not isinstance(tick, Tick)
+            or not isinstance(tick.symbol, str)
+            or tick.symbol not in self._subscriptions
+            or not isinstance(tick.timestamp, datetime)
+        ):
             return False
         event_time = self._utc(tick.timestamp)
         if event_time is None or not self._is_fresh(tick.timestamp):
@@ -191,7 +207,7 @@ class ProductionFeedAdapter(IntradayFeedAdapter):
         if not self._finite_positive(tick.last_price):
             logger.warning("Rejecting non-positive or non-finite tick price")
             return False
-        if isinstance(tick.volume, bool) or tick.volume < 0:
+        if isinstance(tick.volume, bool) or not isinstance(tick.volume, int) or tick.volume < 0:
             return False
         if not isinstance(tick.turnover, Decimal) or not tick.turnover.is_finite() or tick.turnover < 0:
             return False
@@ -211,7 +227,11 @@ class ProductionFeedAdapter(IntradayFeedAdapter):
                 logger.warning("Rejecting duplicate timestamp tick for %s", tick.symbol)
                 return False
         if tick.sequence_number is not None:
-            if isinstance(tick.sequence_number, bool) or tick.sequence_number < 0:
+            if (
+                isinstance(tick.sequence_number, bool)
+                or not isinstance(tick.sequence_number, int)
+                or tick.sequence_number < 0
+            ):
                 return False
             if previous_sequence is not None and tick.sequence_number <= previous_sequence:
                 logger.warning("Rejecting non-increasing sequence for %s", tick.symbol)

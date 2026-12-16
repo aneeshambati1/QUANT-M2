@@ -93,16 +93,16 @@ class TestHeartbeat:
         assert prod.check_heartbeat() is False
 
     def test_heartbeat_uses_monotonic_clock_and_marks_stale(self, monkeypatch):
-        inner = SimulatedIntradayFeed()
-        prod = ProductionFeedAdapter(
-            inner, heartbeat_timeout_sec=1.0, max_reconnect_attempts=0
-        )
-        prod.connect()
         clock = [100.0]
         monkeypatch.setattr(
             "quant_next.market_data.production_feed.time.monotonic",
             lambda: clock[0],
         )
+        inner = SimulatedIntradayFeed()
+        prod = ProductionFeedAdapter(
+            inner, heartbeat_timeout_sec=1.0, max_reconnect_attempts=0
+        )
+        prod.connect()
         assert prod.check_heartbeat() is True
         clock[0] += 2.0
         assert prod.check_heartbeat() is False

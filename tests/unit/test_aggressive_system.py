@@ -160,7 +160,7 @@ class TestLLMEnsemble:
         assert _extract_sentiment('{"sentiment": 0.7, "impact": 0.5}') == 0.7
         assert _extract_sentiment('blah {"sentiment": -0.3} blah') == -0.3
         assert _extract_sentiment("no json") is None
-        assert _extract_sentiment('{"sentiment": 5}') == 1.0   # clamped
+        assert _extract_sentiment('{"sentiment": 5}') is None  # reject invalid model output
 
     def test_providers_read_env_no_key_returns_none(self, monkeypatch):
         monkeypatch.delenv("GROQ_API_KEY", raising=False)
