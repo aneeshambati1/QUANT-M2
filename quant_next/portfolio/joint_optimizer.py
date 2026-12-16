@@ -247,14 +247,13 @@ class JointPortfolioOptimizer:
 
     def _score_candidates(self, signals, prices, market_state):
         candidates = []
-        vol_regime_mult = 1.0
-        if market_state and market_state.regime == MarketRegime.HIGH_VOLATILITY:
-            vol_regime_mult = 1.5
-
         for sig in signals:
             sym = sig.causal_entity_id
             edge = float(sig.estimated_edge) if sig.estimated_edge else 0.0
-            vol = self.instrument_vols.get(sym, self.DEFAULT_VOL) * vol_regime_mult
+            # Categorical market labels do not multiply risk estimates. The
+            # legacy score remains a diagnostic benchmark only; continuous,
+            # calibrated forecast conditioning belongs in optimizer v2.
+            vol = self.instrument_vols.get(sym, self.DEFAULT_VOL)
             horizon_key = sig.expected_horizon.value if hasattr(sig.expected_horizon, 'value') else str(sig.expected_horizon)
             holding_days = self.HORIZON_DAYS.get(horizon_key, 60)
 
