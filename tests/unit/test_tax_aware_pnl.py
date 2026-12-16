@@ -162,3 +162,34 @@ def test_authoritative_fy_tax_requires_a_resolvable_policy():
             date(2023, 4, 1), date(2024, 3, 31), 2024,
             TaxPolicyRegistry(), datetime(2024, 4, 1, tzinfo=timezone.utc),
         )
+
+
+def test_grandfathering_fmv_is_bound_to_the_specific_same_day_fill_lot():
+    pnl = TaxAwarePnLComputer()
+    acquisition_day = date(2017, 1, 2)
+    pnl.record_buy(
+        "REL", acquisition_day, 10, Decimal("100"),
+        fmv_on_grandfathering=Decimal("120"), reference_id="old-fill-1",
+    )
+    pnl.record_buy(
+        "REL", acquisition_day, 10, Decimal("200"),
+        fmv_on_grandfathering=Decimal("250"), reference_id="old-fill-2",
+    )
+
+    assert len(pnl.ledger._lots) == 2
+    assert len(pnl._fmv_map) == 2
+    assert set(pnl._fmv_map.values()) == {Decimal("120"), Decimal("250")}
+
+
+def test_retry_cannot_change_grandfathering_fmv_for_same_fill_reference():
+    pnl = TaxAwarePnLComputer()
+    acquisition_day = date(2017, 1, 2)
+    pnl.record_buy(
+        "REL", acquisition_day, 10, Decimal("100"),
+        fmv_on_grandfathering=Decimal("120"), reference_id="old-fill",
+    )
+    with pytest.raises(ValueError, match="FMV conflicts"):
+        pnl.record_buy(
+            "REL", acquisition_day, 10, Decimal("100"),
+            fmv_on_grandfathering=Decimal("130"), reference_id="old-fill",
+        )

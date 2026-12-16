@@ -86,7 +86,7 @@ class TaxAwarePnLComputer:
         self._loss_pools = loss_pool_manager or LossPoolManager()
         self._closed_trades: List[ClosedTradePnL] = []
         self._sale_ref_cache: Dict[str, List[ClosedTradePnL]] = {}
-        self._fmv_map: Dict[tuple, Decimal] = {}
+        self._fmv_map: Dict[UUID, Decimal] = {}
         self._fy_ltcg_gains: Decimal = Decimal("0")
 
     @property
@@ -108,11 +108,14 @@ class TaxAwarePnLComputer:
         ref = reference_id or (
             f"legacy:{symbol}:{trade_date.isoformat()}:{quantity}:{price_per_share}"
         )
-        if not self.ledger.has_acquisition_reference(ref):
-            self.ledger.acquire(sec_id, trade_date, price_per_share,
-                                Decimal(quantity), reference_id=ref)
+        lot = self.ledger.acquire(
+            sec_id, trade_date, price_per_share, Decimal(quantity), reference_id=ref
+        )
         if fmv_on_grandfathering is not None:
-            self._fmv_map[(symbol, trade_date)] = fmv_on_grandfathering
+            previous_fmv = self._fmv_map.get(lot.lot_id)
+            if previous_fmv is not None and previous_fmv != fmv_on_grandfathering:
+                raise ValueError("grandfathering FMV conflicts with the existing fill reference")
+            self._fmv_map[lot.lot_id] = fmv_on_grandfathering
 
     def record_sell(self, symbol: str, trade_date: date, quantity: int,
                     price_per_share: Decimal,
@@ -147,7 +150,7 @@ class TaxAwarePnLComputer:
             actual_cost = d.cost_basis
             proceeds = d.total_proceeds
             if is_lt and lot.acquisition_date < GRANDFATHERING_CUTOFF:
-                fmv = self._fmv_map.get((symbol, lot.acquisition_date))
+                fmv = self._fmv_map.get(lot.lot_id)
                 statutory_cost = grandfathered_cost_of_acquisition(
                     actual_cost, fmv, proceeds)
                 taxable_gain = max(Decimal("0"), proceeds - statutory_cost)
