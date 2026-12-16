@@ -32,6 +32,7 @@ def source(field):
         locator=f"https://official.example/{field}",
         kind=TaxPolicySourceKind.PRIMARY_LEGISLATION,
         publication_date=date(2024, 1, 10),
+        content_sha256="a" * 64,
     )
 
 
@@ -212,10 +213,37 @@ def test_source_verified_policy_requires_a_primary_reference_for_each_field():
                     source_id="blog",
                     locator="https://secondary.example",
                     kind=TaxPolicySourceKind.SECONDARY_REFERENCE,
+                    content_sha256="b" * 64,
                 ),
                 source("ltcg_rate"),
             ),
             **populated,
+        )
+
+
+def test_source_verified_policy_requires_a_sha256_document_fingerprint():
+    with pytest.raises(ValueError, match="SHA-256 content hash"):
+        TaxPolicy(
+            policy_id="missing-hash",
+            family_id="hash-family",
+            revision_number=1,
+            jurisdiction="IN",
+            asset_class="listed_equity",
+            policy_scope="capital_gains",
+            effective_from=date(2024, 1, 1),
+            effective_to=None,
+            public_available_at=datetime(2024, 1, 1, tzinfo=UTC),
+            system_ingested_at=datetime(2024, 1, 2, tzinfo=UTC),
+            grade=TaxPolicyGrade.SOURCE_VERIFIED,
+            sources=(
+                TaxPolicySource(
+                    field_name="stcg_rate",
+                    source_id="primary-law",
+                    locator="https://official.example/section",
+                    kind=TaxPolicySourceKind.PRIMARY_LEGISLATION,
+                ),
+            ),
+            stcg_rate=Decimal("0.15"),
         )
 
 
