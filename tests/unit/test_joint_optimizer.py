@@ -90,6 +90,136 @@ class TestCashReserveAndCapital:
         assert result.cash_weight >= Decimal("0.05")
 
 
+class TestCashBudgetAndExistingExposure:
+    def test_available_cash_and_cash_reserve_cap_buy_notional(self):
+        signal = _make_signal("CASH_LIMIT", SignalStrength.STRONG, edge="0.20")
+        optimizer = JointPortfolioOptimizer(
+            nav=Decimal("1000000"),
+            available_cash=Decimal("60000"),
+            existing_positions={},
+            min_cash_reserve=Decimal("0.05"),
+        )
+
+        result = optimizer.optimize(
+            [signal], [], prices={"CASH_LIMIT": Decimal("100")}
+        )
+        buys = [allocation for allocation in result.allocations if allocation.action == "BUY"]
+
+        assert len(buys) == 1
+        assert buys[0].target_quantity <= 100
+        assert buys[0].target_weight <= Decimal("0.01")
+        assert result.cash_weight >= Decimal("0.05")
+        assert result.optimization_diagnostics["allocated_notional_rupees"] <= 10000
+
+    def test_no_buy_when_available_cash_is_below_required_reserve(self):
+        signal = _make_signal("NO_CASH", SignalStrength.STRONG, edge="0.20")
+        optimizer = JointPortfolioOptimizer(
+            nav=Decimal("1000000"),
+            available_cash=Decimal("49000"),
+            existing_positions={},
+            min_cash_reserve=Decimal("0.05"),
+        )
+
+        result = optimizer.optimize(
+            [signal], [], prices={"NO_CASH": Decimal("100")}
+        )
+
+        assert not any(allocation.action == "BUY" for allocation in result.allocations)
+        assert result.cash_weight == Decimal("0.049")
+
+    def test_existing_sector_exposure_consumes_sector_capacity(self):
+        existing_id = UUID(int=1001)
+        positions = {
+            existing_id: {
+                "symbol": "OLD_TECH",
+                "quantity": Decimal("2500"),
+            }
+        }
+        signal = _make_signal("NEW_TECH", SignalStrength.STRONG, edge="0.20")
+        optimizer = JointPortfolioOptimizer(
+            nav=Decimal("1000000"),
+            available_cash=Decimal("750000"),
+            existing_positions=positions,
+            sector_map={"OLD_TECH": "TECH", "NEW_TECH": "TECH"},
+        )
+
+        result = optimizer.optimize(
+            [signal],
+            [],
+            prices={
+                "OLD_TECH": Decimal("100"),
+                "NEW_TECH": Decimal("100"),
+            },
+        )
+        buys = [allocation for allocation in result.allocations if allocation.action == "BUY"]
+
+        assert len(buys) == 1
+        assert buys[0].target_weight <= Decimal("0.05")
+        assert result.total_deployed_weight <= Decimal("0.30")
+
+    def test_missing_incumbent_mark_rejects_optimization(self):
+        existing_id = UUID(int=1002)
+        optimizer = JointPortfolioOptimizer(
+            nav=Decimal("1000000"),
+            available_cash=Decimal("500000"),
+            existing_positions={
+                existing_id: {
+                    "symbol": "UNMARKED",
+                    "quantity": Decimal("100"),
+                }
+            },
+        )
+
+        with pytest.raises(ValueError, match="missing or invalid current mark"):
+            optimizer.optimize(
+                [_make_signal("CHALLENGER")],
+                [],
+                prices={"CHALLENGER": Decimal("100")},
+            )
+
+    def test_incumbent_candidate_is_not_double_counted_as_a_new_buy(self):
+        existing_id = UUID(int=1003)
+        signal = _make_signal("INCUMBENT", SignalStrength.STRONG, edge="0.20")
+        signal.security_id = existing_id
+        optimizer = JointPortfolioOptimizer(
+            nav=Decimal("1000000"),
+            available_cash=Decimal("500000"),
+            existing_positions={
+                existing_id: {
+                    "symbol": "INCUMBENT",
+                    "quantity": Decimal("100"),
+                }
+            },
+        )
+
+        result = optimizer.optimize(
+            [signal], [], prices={"INCUMBENT": Decimal("100")}
+        )
+
+        assert len(result.allocations) == 1
+        assert result.allocations[0].action == "SKIP"
+        assert "Incumbent requires" in result.allocations[0].reason
+        assert result.n_positions_target == 1
+
+    def test_optimizer_result_uses_explicit_decision_cutoff(self):
+        signal = _make_signal("DATED")
+        cutoff = date(2025, 1, 15)
+        optimizer = JointPortfolioOptimizer(
+            nav=Decimal("1000000"),
+            available_cash=Decimal("1000000"),
+            existing_positions={},
+        )
+
+        result = optimizer.optimize(
+            [signal],
+            [],
+            prices={"DATED": Decimal("100")},
+            as_of=cutoff,
+        )
+
+        assert result.as_of == cutoff
+
+
 class TestExitIntegration:
     def test_exit_frees_capital_for_new_signals(self):
         sec_id = UUID(int=hash("OLD") % (2**128))
