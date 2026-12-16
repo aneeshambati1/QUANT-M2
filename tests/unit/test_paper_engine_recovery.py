@@ -1,0 +1,105 @@
+"""Restart-recovery tests for the operational paper trading engine."""
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+from quant_next.paper.broker import PaperBrokerConfig
+from quant_next.paper.trading_engine import PaperTradingEngine
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _broker_config():
+    return PaperBrokerConfig(
+        base_spread_bps=Decimal("0"),
+        spread_vol_multiplier=Decimal("0"),
+        base_slippage_bps=Decimal("0"),
+        slippage_uncertainty_bps=Decimal("0"),
+        impact_coefficient=Decimal("0"),
+        limit_fill_probability=Decimal("1"),
+        market_fill_probability=Decimal("1"),
+        partial_fill_probability=Decimal("0"),
+        circuit_lock_probability=Decimal("0"),
+        brokerage_rate=Decimal("0"),
+        min_brokerage=Decimal("0"),
+        random_seed=7,
+    )
+
+
+def test_submitted_order_runtime_is_restored_and_fills_after_restart(tmp_path):
+    journal_path = str(tmp_path / "paper-execution.sqlite")
+    security_id = uuid4()
+    signal_session = date(2025, 1, 3)
+    fill_session = date(2025, 1, 6)
+    initial_cash = Decimal("1000000")
+
+    first = PaperTradingEngine(
+        initial_cash=initial_cash,
+        broker_config=_broker_config(),
+        execution_journal_path=journal_path,
+    )
+    first.update_market_data(
+        signal_session,
+        {security_id: Decimal("100")},
+        {security_id: 100000},
+        {security_id: Decimal("0.02")},
+        {security_id: "NSE"},
+    )
+    order_id = first.submit_order(
+        security_id=security_id,
+        side="buy",
+        quantity=Decimal("1"),
+        price=Decimal("100.05"),
+        order_type="limit",
+    )
+    assert order_id is not None
+
+    submitted_events = [
+        event for event in first.portfolio.event_store.get_all_events()
+        if event.event_type.value == "order_submitted"
+    ]
+    assert len(submitted_events) == 1
+    assert submitted_events[0].timestamp.date() == signal_session
+    assert submitted_events[0].timestamp.utcoffset() == timedelta(hours=5, minutes=30)
+
+    # New process: the event journal rebuilds accounting state; the engine
+    # must also restore order fill eligibility, risk authorization and limit.
+    resumed = PaperTradingEngine(
+        initial_cash=initial_cash,
+        broker_config=_broker_config(),
+        execution_journal_path=journal_path,
+    )
+    active = resumed.portfolio.order_manager.get_active_orders()
+    assert len(active) == 1
+    assert active[0].order_id == order_id
+    assert resumed._order_submission_dates[order_id] == signal_session
+    assert resumed.portfolio._authorized_order_quantities[order_id] == Decimal("1")
+    assert resumed.portfolio.get_order_limit_price(order_id) == Decimal("100.05")
+    assert resumed._total_orders == 1
+    assert resumed._current_date == signal_session
+
+    resumed.update_market_data(
+        fill_session,
+        {security_id: Decimal("100")},
+        {security_id: 100000},
+        {security_id: Decimal("0.02")},
+        {security_id: "NSE"},
+    )
+    daily_result = resumed.process_day()
+
+    assert daily_result.orders_filled == 1
+    assert resumed.portfolio.order_manager.get_order(order_id).status.value == "filled"
+    assert resumed.portfolio.get_positions()[security_id]["quantity"] == Decimal("1")
+
+    # A second restart must replay the accepted fill exactly once into cash
+    # and tax lots, and must not resurrect a terminal order.
+    recovered_again = PaperTradingEngine(
+        initial_cash=initial_cash,
+        broker_config=_broker_config(),
+        execution_journal_path=journal_path,
+    )
+    assert recovered_again.portfolio.tax_lots.get_total_position(security_id) == Decimal("1")
+    assert recovered_again._total_orders == 1
+    assert recovered_again._total_fills == 1
+    assert recovered_again.portfolio.order_manager.get_active_orders() == []
+    assert recovered_again.portfolio.reconcile_accounting() == []

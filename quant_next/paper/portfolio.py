@@ -1,6 +1,7 @@
 """Virtual portfolio management for paper trading."""
 
-from datetime import date, datetime
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple, Any, Callable
 from uuid import UUID
@@ -254,7 +255,12 @@ class PaperPortfolio:
         self._order_limit_prices[order_id] = (
             price if type_enum == OrderType.LIMIT else None
         )
-        self.order_manager.submit_order(order_id)
+        submitted_at = datetime.combine(
+            valuation_date,
+            time(15, 30),
+            tzinfo=ZoneInfo("Asia/Kolkata"),
+        )
+        self.order_manager.submit_order(order_id, submitted_at=submitted_at)
         logger.info(
             "Risk-authorized order submitted: %s %s %s @ %s",
             order_id, side_key, approved_quantity, price

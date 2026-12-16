@@ -89,13 +89,19 @@ class OrderManager:
         
         return order_id
     
-    def submit_order(self, order_id: UUID, 
-                    broker_order_id: Optional[str] = None) -> None:
+    def submit_order(
+        self,
+        order_id: UUID,
+        broker_order_id: Optional[str] = None,
+        submitted_at: Optional[datetime] = None,
+    ) -> None:
         """Submit order to venue.
         
         Args:
             order_id: Order to submit
             broker_order_id: Broker-assigned ID
+            submitted_at: Exchange-local or UTC-aware submission time. When
+                omitted, the current UTC time is used.
             
         Raises:
             OrderError: If order cannot be submitted
@@ -109,10 +115,17 @@ class OrderManager:
                 f"Cannot submit order in status {state.status.value}"
             )
         
+        if submitted_at is None:
+            event_timestamp = datetime.now(timezone.utc)
+        else:
+            if submitted_at.tzinfo is None or submitted_at.utcoffset() is None:
+                raise OrderError("submitted_at must be timezone-aware")
+            event_timestamp = submitted_at
+
         event = OrderSubmittedEvent(
             event_id=uuid4(),
             event_type=EventType.ORDER_SUBMITTED,
-            timestamp=datetime.utcnow(),
+            timestamp=event_timestamp,
             order_id=order_id,
             security_id=state.security_id,
             sequence_number=0,

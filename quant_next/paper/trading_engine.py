@@ -13,6 +13,10 @@ from quant_next.paper.portfolio import PaperPortfolio, PortfolioSnapshot
 from quant_next.paper.broker import PaperBroker, PaperBrokerConfig
 from quant_next.evaluation.daily_mtm import DailyMTMCalculator
 from quant_next.evaluation.metrics import PerformanceMetrics
+from quant_next.execution.events import (
+    FillReceivedEvent, OrderCreatedEvent, OrderRejectedEvent,
+    OrderSubmittedEvent,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -95,9 +99,86 @@ class PaperTradingEngine:
         self._total_orders = 0
         self._total_fills = 0
         self._total_rejections = 0
-        
+
+        self._restore_runtime_state_from_journal()
+
         logger.info(f"PaperTradingEngine initialized with cash={initial_cash}")
     
+
+    @staticmethod
+    def _exchange_session_date(timestamp: datetime) -> date:
+        """Map an event timestamp to the NSE/BSE local session date.
+
+        Legacy journal rows used naive datetime.utcnow() values. Treat those
+        values as UTC during recovery; new submission events are timezone-aware.
+        """
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+            timestamp = timestamp.replace(tzinfo=ZoneInfo("UTC"))
+        return timestamp.astimezone(ZoneInfo("Asia/Kolkata")).date()
+
+    def _restore_runtime_state_from_journal(self) -> None:
+        """Rebuild paper fill eligibility and order metadata after a restart.
+
+        Accounting projections are replayed by FillProcessor during portfolio
+        construction. This method restores the engine-only metadata that is not
+        itself an accounting ledger: submission session, authorized order
+        quantity, limit price, counters and the latest event-backed session.
+        Only an ORDER_SUBMITTED event is treated as evidence that the order
+        passed through PaperPortfolio's risk-authorized submission boundary.
+        """
+        events = self.portfolio.event_store.get_all_events()
+        if not events:
+            return
+
+        created: Dict[UUID, OrderCreatedEvent] = {}
+        submitted: Dict[UUID, OrderSubmittedEvent] = {}
+        total_fills = 0
+        total_rejections = 0
+        event_dates: List[date] = []
+
+        for event in events:
+            if isinstance(event, OrderCreatedEvent):
+                created[event.order_id] = event
+            elif isinstance(event, OrderSubmittedEvent):
+                submitted[event.order_id] = event
+                event_dates.append(self._exchange_session_date(event.timestamp))
+            elif isinstance(event, FillReceivedEvent):
+                total_fills += 1
+                event_dates.append(self._exchange_session_date(event.timestamp))
+            elif isinstance(event, OrderRejectedEvent):
+                total_rejections += 1
+                event_dates.append(self._exchange_session_date(event.timestamp))
+
+        self._total_orders = len(created)
+        self._total_fills = total_fills
+        self._total_rejections = total_rejections
+
+        for order_id, submitted_event in submitted.items():
+            state = self.portfolio.order_manager.get_order(order_id)
+            created_event = created.get(order_id)
+            if state is None or created_event is None or not state.is_active:
+                continue
+            self._order_submission_dates[order_id] = self._exchange_session_date(
+                submitted_event.timestamp
+            )
+            self.portfolio._authorized_order_quantities[order_id] = (
+                state.original_quantity
+            )
+            self.portfolio._order_limit_prices[order_id] = created_event.price
+
+        if event_dates:
+            self._current_date = max(event_dates)
+        logger.info(
+            "Restored paper runtime from journal: events=%d active_submitted=%d "
+            "orders=%d fills=%d rejections=%d last_session=%s",
+            len(events),
+            len(self._order_submission_dates),
+            self._total_orders,
+            self._total_fills,
+            self._total_rejections,
+            self._current_date,
+        )
+
     def set_strategy(self, callback: Callable[['PaperTradingEngine'], None]) -> None:
         """Set strategy callback for signal generation.
         
