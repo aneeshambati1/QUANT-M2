@@ -1,0 +1,130 @@
+"""Continuous market-state axis tests; synthetic inputs prove structure only."""
+from datetime import date, datetime, timezone, timedelta
+from decimal import Decimal
+import random
+from uuid import uuid4
+
+import pytest
+
+from quant_next.market_state.axes import compute_market_state_axes
+
+
+def synthetic_market(n=30, days=320, seed=41):
+    rng = random.Random(seed)
+    end = date(2024, 12, 31)
+    start = end - timedelta(days=days - 1)
+    history = {}
+    for i in range(n):
+        instrument_id = uuid4()
+        price = 100.0 + i
+        values = []
+        drift = 0.0008 if i % 2 == 0 else -0.0002
+        for offset in range(days):
+            day = start + timedelta(days=offset)
+            price *= 1.0 + drift + rng.gauss(0, 0.012 + (i % 3) * 0.002)
+            values.append((day, Decimal(str(round(max(price, 1.0), 4)))))
+        history[instrument_id] = values
+    return end, history
+
+
+def test_all_price_axes_are_continuous_and_liquidity_remains_unknown_without_feeds():
+    as_of, prices = synthetic_market()
+    state = compute_market_state_axes(
+        prices,
+        as_of,
+        datetime(2024, 12, 31, 16, tzinfo=timezone.utc),
+        minimum_cross_section=20,
+        input_snapshot_id="synthetic-snapshot",
+    )
+    assert state.version == "market-state-axes-v1"
+    assert state.trend_breadth.value is not None
+    assert state.vol_stress.value is not None
+    assert state.dispersion_corr.value is not None
+    assert state.liquidity_surveillance.value is None
+    assert "liquidity_or_surveillance_inputs_missing" in state.liquidity_surveillance.quality_flags
+    for axis in (
+        state.trend_breadth, state.vol_stress,
+        state.dispersion_corr, state.liquidity_surveillance,
+    ):
+        assert Decimal("0") <= axis.uncertainty <= Decimal("1")
+        if axis.value is not None:
+            assert Decimal("0") <= axis.value <= Decimal("1")
+
+
+def test_liquidity_axis_requires_each_historical_reference_and_complete_surveillance():
+    as_of, prices = synthetic_market(n=25)
+    ids = list(prices)
+    turnover = {key: Decimal("10000000") * Decimal(1 + i) for i, key in enumerate(ids)}
+    delivery = {key: Decimal(25 + (i % 50)) for i, key in enumerate(ids)}
+    turnover_history = {
+        key: tuple(Decimal("5000000") * Decimal(j + 1) for j in range(10))
+        for key in ids
+    }
+    delivery_history = {
+        key: tuple(Decimal(10 + j * 5) for j in range(10))
+        for key in ids
+    }
+    surveillance = {key: (i % 5 == 0) for i, key in enumerate(ids)}
+
+    incomplete = compute_market_state_axes(
+        prices, as_of, datetime(2024, 12, 31, 16, tzinfo=timezone.utc),
+        turnover_by_instrument=turnover,
+        delivery_pct_by_instrument=delivery,
+        surveillance_restricted=surveillance,
+        surveillance_coverage_complete=False,
+        turnover_history_by_instrument=turnover_history,
+        delivery_history_by_instrument=delivery_history,
+    )
+    assert incomplete.liquidity_surveillance.value is None
+    assert "surveillance_coverage_incomplete" in incomplete.liquidity_surveillance.quality_flags
+
+    complete = compute_market_state_axes(
+        prices, as_of, datetime(2024, 12, 31, 16, tzinfo=timezone.utc),
+        turnover_by_instrument=turnover,
+        delivery_pct_by_instrument=delivery,
+        surveillance_restricted=surveillance,
+        surveillance_coverage_complete=True,
+        turnover_history_by_instrument=turnover_history,
+        delivery_history_by_instrument=delivery_history,
+    )
+    assert complete.liquidity_surveillance.value is not None
+    assert complete.liquidity_surveillance.sample_count == 25
+    assert complete.liquidity_surveillance.quality_flags == ()
+
+
+def test_future_observations_cannot_change_an_as_of_state():
+    as_of, prices = synthetic_market(n=25)
+    cutoff = datetime(2024, 12, 31, 16, tzinfo=timezone.utc)
+    baseline = compute_market_state_axes(prices, as_of, cutoff)
+
+    extended = {
+        instrument_id: list(values) + [
+            (as_of + timedelta(days=1), Decimal("999999")),
+            (as_of + timedelta(days=2), Decimal("1")),
+        ]
+        for instrument_id, values in prices.items()
+    }
+    changed = compute_market_state_axes(extended, as_of, cutoff)
+    assert baseline.trend_breadth.value == changed.trend_breadth.value
+    assert baseline.vol_stress.value == changed.vol_stress.value
+    assert baseline.dispersion_corr.value == changed.dispersion_corr.value
+
+
+def test_cutoff_must_be_timezone_aware_and_not_after_as_of():
+    _, prices = synthetic_market(n=25)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        compute_market_state_axes(prices, date(2024, 12, 31), datetime(2024, 12, 31))
+    with pytest.raises(ValueError, match="cannot be after as_of"):
+        compute_market_state_axes(
+            prices, date(2024, 12, 31),
+            datetime(2025, 1, 1, tzinfo=timezone.utc),
+        )
+
+
+def test_symbol_strings_are_not_accepted_as_instrument_identity_keys():
+    with pytest.raises(TypeError, match="canonical UUIDs"):
+        compute_market_state_axes(
+            {"RELIANCE": [(date(2024, 12, 31), Decimal("100"))]},
+            date(2024, 12, 31),
+            datetime(2024, 12, 31, 16, tzinfo=timezone.utc),
+        )
