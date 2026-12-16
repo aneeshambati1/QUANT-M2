@@ -254,11 +254,14 @@ class OrderManager:
             orders = [o for o in orders if o.security_id == security_id]
         return orders
     
-    def get_pending_buy_quantity(self, security_id: UUID) -> Decimal:
+    def get_pending_buy_quantity(self, security_id: UUID,
+                                 exclude_order_id: Optional[UUID] = None) -> Decimal:
         """Get total pending buy quantity for a security.
         
         Critical for risk calculations: pending buys count toward
         exposure at all reachable fill vertices.
         """
-        exposure = self.event_store.get_pending_buy_exposure(security_id)
+        exposure = self.event_store.get_pending_buy_exposure(
+            security_id, exclude_order_id=exclude_order_id
+        )
         return exposure.get(security_id, Decimal('0'))
