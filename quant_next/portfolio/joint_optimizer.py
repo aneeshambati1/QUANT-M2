@@ -175,7 +175,10 @@ class JointPortfolioOptimizer:
             )
             n_positions += 1
 
-        scored_candidates = self._score_candidates(signals, prices, market_state)
+        raw_scored_candidates = self._score_candidates(signals, prices, market_state)
+        scored_candidates, duplicate_candidates = _deduplicate_instrument_candidates(
+            raw_scored_candidates
+        )
 
         # Exits are included only when a caller explicitly supplies them. Their
         # proceeds are recorded as potential release, but are NOT treated as
@@ -220,9 +223,7 @@ class JointPortfolioOptimizer:
         transaction_cost_rate = self.COST_BPS_BASELINE / Decimal("10000")
 
         allocations: List[OptimizedAllocation] = []
-        sorted_cands = sorted(
-            scored_candidates, key=lambda candidate: candidate["score"], reverse=True
-        )
+        sorted_cands = list(scored_candidates)
         top_score = sorted_cands[0]["score"] if sorted_cands else 1.0
 
         for candidate in sorted_cands:
@@ -312,8 +313,35 @@ class JointPortfolioOptimizer:
             self.available_cash - allocated_cash_with_costs
         ) / self.nav
 
+        # Preserve suppressed mechanism rows for audit while guaranteeing
+        # that one economic instrument can generate at most one proposed buy.
+        for duplicate in duplicate_candidates:
+            duplicate_signal = duplicate["signal"]
+            allocations.append(OptimizedAllocation(
+                signal_id=duplicate_signal.signal_id,
+                security_id=duplicate_signal.security_id,
+                symbol=duplicate["symbol"],
+                family_name=duplicate_signal.family_name,
+                target_weight=Decimal("0"),
+                target_quantity=0,
+                action="SKIP",
+                marginal_score=duplicate["score"],
+                expected_holding_days=duplicate["holding_days"],
+                estimated_cost_bps=Decimal("0"),
+                reason="Duplicate mechanism signal suppressed for same instrument",
+            ))
+        allocations.sort(
+            key=lambda allocation: (
+                allocation.security_id.hex,
+                allocation.family_name,
+                allocation.signal_id.hex,
+            )
+        )
+
         diagnostics = {
-            "n_candidates": len(scored_candidates),
+            "n_candidates": len(raw_scored_candidates),
+            "n_unique_candidates": len(scored_candidates),
+            "n_duplicate_signals_suppressed": len(duplicate_candidates),
             "n_allocated": sum(1 for allocation in allocations if allocation.action == "BUY"),
             "n_exits_processed": len(processed_exits),
             "freed_capital_pct": (
@@ -361,6 +389,10 @@ class JointPortfolioOptimizer:
 
             denom = vol * math.sqrt(holding_days / 252.0) if vol > 0 else 1.0
             raw_score = edge / denom if denom > 0 else 0.0
+            if not math.isfinite(raw_score):
+                raise ValueError(
+                    f"non-finite legacy score for signal {sig.signal_id}"
+                )
             cost_drag = float(self.COST_BPS_BASELINE) / 10000.0
             net_score = raw_score - cost_drag
             strength_bonus = 0.02 if sig.signal_strength == SignalStrength.STRONG else 0.0
@@ -381,6 +413,44 @@ class JointPortfolioOptimizer:
         calibration. Until then cash yield and reserve configuration are explicit.
         """
         return self.min_cash_reserve
+
+
+def _deduplicate_instrument_candidates(candidates):
+    """Select one deterministic representative per economic instrument.
+
+    Discovery mechanisms may overlap. Their scores are not independent
+    allocations, so one security must never consume multiple position slots
+    or generate duplicate buy orders in this legacy benchmark. Highest score
+    wins; ties use stable family and signal identifiers rather than input/set
+    iteration order. Suppressed rows are retained for audit.
+    """
+    grouped = {}
+    for candidate in candidates:
+        signal = candidate["signal"]
+        grouped.setdefault(signal.security_id, []).append(candidate)
+
+    selected = []
+    duplicates = []
+    for instrument_id in sorted(grouped, key=lambda value: value.hex):
+        ranked = sorted(
+            grouped[instrument_id],
+            key=lambda candidate: (
+                -candidate["score"],
+                candidate["signal"].family_name,
+                candidate["signal"].signal_id.hex,
+            ),
+        )
+        selected.append(ranked[0])
+        duplicates.extend(ranked[1:])
+
+    duplicates.sort(
+        key=lambda candidate: (
+            candidate["signal"].security_id.hex,
+            candidate["signal"].family_name,
+            candidate["signal"].signal_id.hex,
+        )
+    )
+    return selected, duplicates
 
 
 def _median(values):
