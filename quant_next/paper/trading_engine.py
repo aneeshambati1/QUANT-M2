@@ -437,7 +437,12 @@ class PaperTradingEngine:
         logger.info(f"State saved to {filepath}")
     
     def reset(self) -> None:
-        """Reset engine to initial state."""
+        """Reset an in-memory engine; durable journals are append-only."""
+        if self._execution_journal_path is not None:
+            raise RuntimeError(
+                "A durable execution journal cannot be reset in place; "
+                "start a new engine with a new journal path."
+            )
         initial_cash = self.portfolio._initial_nav
         
         self.portfolio = PaperPortfolio(

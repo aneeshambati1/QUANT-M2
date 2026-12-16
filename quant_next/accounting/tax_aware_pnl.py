@@ -121,7 +121,7 @@ class TaxAwarePnLComputer:
                     price_per_share: Decimal,
                     reference_id: Optional[str] = None) -> List[ClosedTradePnL]:
         """Record a sell against the ledger; compatibility API for direct callers."""
-        payload = (symbol, trade_date, quantity, price_per_share)
+        payload = (symbol, trade_date, Decimal(quantity), price_per_share)
         if reference_id is not None and reference_id in self._sale_ref_cache:
             old_payload, old_closed = self._sale_ref_cache[reference_id]
             if old_payload != payload:
