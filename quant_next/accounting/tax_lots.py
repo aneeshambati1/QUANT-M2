@@ -39,6 +39,7 @@ from dataclasses import dataclass, field, replace
 import logging
 import threading
 import calendar
+import re
 
 from quant_next.core.enums import TaxLotMethod, HoldingPeriod
 from quant_next.core.exceptions import TaxLotError, InsufficientFundsError
@@ -195,8 +196,9 @@ class TaxLotLedger:
     - Lots are never deleted, only marked fully disposed.
     - FIFO ordering strictly enforced by fifo_rank.
     - Every disposal creates an immutable Disposal record.
-    - Monetary amounts (acquisition_costs, disposed_cost_basis) are never
-      altered by corporate-action adjustments.
+    - Split adjustments preserve monetary cost basis. Explicit source-backed
+      demerger allocations may reallocate only the remaining cost basis between
+      parent and successor lots; prior disposal basis remains immutable.
     - Historical Disposal records are never mutated; basis reconciliation is
       computed from split_factor_at_disposal.
     - Stock splits apply to ALL lots of a security, including bonus lots.
@@ -212,6 +214,7 @@ class TaxLotLedger:
         self._disp_refs: Dict[str, Tuple[Tuple, List[UUID]]] = {}
         self._applied_ca_actions: Dict[str, Tuple[Tuple, int]] = {}
         self._bonus_refs: Dict[str, Tuple[Tuple, List[UUID]]] = {}
+        self._demerger_refs: Dict[str, Tuple[Tuple, List[UUID]]] = {}
         self._lots: Dict[UUID, TaxLot] = {}
         self._disposals: List[Disposal] = []
         self._fifo_counters: Dict[UUID, int] = {}
@@ -296,6 +299,252 @@ class TaxLotLedger:
                 self._bonus_refs[ref] = (payload, lot_ids)
                 restored += 1
         return restored
+
+    def demerger_action_references(self) -> Dict[str, Dict[str, Any]]:
+        """Serializable dedup snapshot for source-attributed demerger actions."""
+        with self._lock:
+            out: Dict[str, Dict[str, Any]] = {}
+            for action_id, (payload, child_lot_ids) in self._demerger_refs.items():
+                (
+                    source_security_id, target_security_id, effective_date,
+                    ratio_numerator, ratio_denominator, allocation_pct,
+                    child_acquisition_date, child_stt_paid, eligible_lot_ids,
+                    source_id, source_sha256,
+                ) = payload
+                out[action_id] = {
+                    "source_security_id": str(source_security_id),
+                    "target_security_id": str(target_security_id),
+                    "effective_date": effective_date.isoformat(),
+                    "ratio_numerator": ratio_numerator,
+                    "ratio_denominator": ratio_denominator,
+                    "child_cost_allocation_pct": str(allocation_pct),
+                    "child_acquisition_date": child_acquisition_date.isoformat(),
+                    "child_stt_paid": child_stt_paid,
+                    "eligible_lot_ids": [str(value) for value in eligible_lot_ids],
+                    "source_id": source_id,
+                    "source_sha256": source_sha256,
+                    "child_lot_ids": [str(value) for value in child_lot_ids],
+                }
+            return out
+
+    def restore_demerger_action_references(
+        self, snapshot: Dict[str, Dict[str, Any]]
+    ) -> int:
+        """Restore caller-persisted demerger dedup state after lots are restored."""
+        restored = 0
+        with self._lock:
+            for action_id, record in snapshot.items():
+                if action_id in self._applied_ca_actions:
+                    raise TaxLotError(
+                        f"corporate-action ID {action_id!r} is already registered as a split"
+                    )
+                payload = (
+                    UUID(record["source_security_id"]),
+                    UUID(record["target_security_id"]),
+                    date.fromisoformat(record["effective_date"]),
+                    int(record["ratio_numerator"]),
+                    int(record["ratio_denominator"]),
+                    Decimal(record["child_cost_allocation_pct"]),
+                    date.fromisoformat(record["child_acquisition_date"]),
+                    bool(record["child_stt_paid"]),
+                    tuple(UUID(value) for value in record["eligible_lot_ids"]),
+                    record["source_id"],
+                    record["source_sha256"],
+                )
+                child_lot_ids = [UUID(value) for value in record.get("child_lot_ids", [])]
+                missing = [value for value in child_lot_ids if value not in self._lots]
+                if missing:
+                    raise TaxLotError(
+                        f"cannot restore demerger {action_id!r}; successor lots are missing"
+                    )
+                existing = self._demerger_refs.get(action_id)
+                if existing is not None and existing != (payload, child_lot_ids):
+                    raise TaxLotError(
+                        f"conflicting restored demerger reference {action_id!r}"
+                    )
+                self._demerger_refs[action_id] = (payload, child_lot_ids)
+                restored += 1
+            self._durable_dedup_acknowledged = True
+        return restored
+
+    def apply_demerger(
+        self,
+        *,
+        action_id: str,
+        source_security_id: UUID,
+        successor_security_id: UUID,
+        effective_date: date,
+        ratio_numerator: int,
+        ratio_denominator: int,
+        child_cost_allocation_pct: Decimal,
+        child_acquisition_date: date,
+        child_stt_paid: bool,
+        eligible_source_lot_ids: List[UUID],
+        source_id: str,
+        source_sha256: str,
+    ) -> List[TaxLot]:
+        """Apply an explicitly sourced demerger to eligible open tax lots.
+
+        The operator must supply the official child-cost allocation and the
+        tax treatment inputs (child acquisition date and STT status). No
+        statutory percentage, holding-period rule, or STT treatment is guessed.
+
+        Only un-disposed share quantity and its remaining basis are transformed.
+        Existing disposed_cost_basis and immutable Disposal events are retained.
+        The successor lot's basis is allocated from the source lot's remaining
+        basis; the parent keeps the complementary residual. Action retries are
+        idempotent within this ledger instance and can be snapshotted/restored
+        through demerger_action_references().
+        """
+        if not action_id or not action_id.strip():
+            raise TaxLotError("demerger action_id is required")
+        if not source_id or not source_id.strip():
+            raise TaxLotError("demerger source_id is required")
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", source_sha256 or ""):
+            raise TaxLotError("demerger source_sha256 must be a 64-character SHA-256 digest")
+        if source_security_id == successor_security_id:
+            raise TaxLotError("demerger source and successor securities must differ")
+        if ratio_numerator <= 0 or ratio_denominator <= 0:
+            raise TaxLotError("demerger ratio numerator and denominator must be positive")
+        allocation_pct = Decimal(child_cost_allocation_pct)
+        if not Decimal("0") <= allocation_pct <= Decimal("1"):
+            raise TaxLotError("child_cost_allocation_pct must be in [0, 1]")
+        if not isinstance(child_stt_paid, bool):
+            raise TaxLotError("child_stt_paid must be an explicit boolean")
+        if not eligible_source_lot_ids:
+            raise TaxLotError("eligible_source_lot_ids must be explicitly supplied")
+        if len(set(eligible_source_lot_ids)) != len(eligible_source_lot_ids):
+            raise TaxLotError("duplicate eligible source lot IDs are not allowed")
+
+        payload = (
+            source_security_id,
+            successor_security_id,
+            effective_date,
+            int(ratio_numerator),
+            int(ratio_denominator),
+            allocation_pct,
+            child_acquisition_date,
+            child_stt_paid,
+            tuple(eligible_source_lot_ids),
+            source_id,
+            source_sha256.lower(),
+        )
+        with self._lock:
+            if action_id in self._applied_ca_actions:
+                raise TaxLotError(
+                    f"corporate-action ID {action_id!r} is already registered as a split"
+                )
+            existing = self._demerger_refs.get(action_id)
+            if existing is not None:
+                if existing[0] != payload:
+                    raise TaxLotError(
+                        f"demerger action {action_id!r} already recorded with a different payload"
+                    )
+                return [self._lots[lot_id] for lot_id in existing[1]]
+
+            source_lots = []
+            for lot_id in eligible_source_lot_ids:
+                lot = self._lots.get(lot_id)
+                if lot is None:
+                    raise TaxLotError(f"eligible source lot {lot_id} does not exist")
+                if lot.security_id != source_security_id:
+                    raise TaxLotError(
+                        f"eligible lot {lot_id} belongs to {lot.security_id}, "
+                        f"not source security {source_security_id}"
+                    )
+                if lot.acquisition_date >= effective_date:
+                    raise TaxLotError(
+                        f"eligible lot {lot_id} was not acquired before the demerger effective date"
+                    )
+                if lot.remaining_quantity <= 0:
+                    raise TaxLotError(f"eligible source lot {lot_id} has no remaining quantity")
+                if lot.total_cost_basis < 0:
+                    raise TaxLotError(f"eligible source lot {lot_id} has negative remaining cost basis")
+                source_lots.append(lot)
+
+            ratio = Decimal(ratio_numerator) / Decimal(ratio_denominator)
+            planned_parent_lots: Dict[UUID, TaxLot] = {}
+            planned_child_lots: List[TaxLot] = []
+            next_target_rank = self._fifo_counters.get(successor_security_id, 0)
+
+            for source_lot in source_lots:
+                remaining_basis = source_lot.total_cost_basis
+                child_quantity = source_lot.remaining_quantity * ratio
+                child_basis = remaining_basis * allocation_pct
+                parent_remaining_basis = remaining_basis - child_basis
+
+                # Preserve prior disposal basis exactly, while reallocating only
+                # the un-disposed source-lot basis. The parent lot's total
+                # acquisition cost includes both historical disposal basis and
+                # the new parent-side remaining basis.
+                parent_total_basis = source_lot.disposed_cost_basis + parent_remaining_basis
+                parent_unit_cost = parent_total_basis / source_lot.quantity
+                updated_parent = replace(
+                    source_lot,
+                    acquisition_price=parent_unit_cost,
+                    acquisition_costs=Decimal("0"),
+                )
+                if (
+                    updated_parent.total_acquisition_cost
+                    != source_lot.disposed_cost_basis + parent_remaining_basis
+                    or updated_parent.disposed_cost_basis != source_lot.disposed_cost_basis
+                ):
+                    raise TaxLotError(
+                        f"demerger parent cost allocation failed for lot {source_lot.lot_id}"
+                    )
+                planned_parent_lots[source_lot.lot_id] = updated_parent
+
+                if child_quantity > 0:
+                    next_target_rank += 1
+                    child_unit_cost = child_basis / child_quantity
+                    child_lot = TaxLot(
+                        lot_id=uuid4(),
+                        security_id=successor_security_id,
+                        acquisition_date=child_acquisition_date,
+                        acquisition_price=child_unit_cost,
+                        quantity=child_quantity,
+                        remaining_quantity=child_quantity,
+                        acquisition_costs=Decimal("0"),
+                        stt_paid_on_acquisition=child_stt_paid,
+                        fifo_rank=next_target_rank,
+                        reference_id=f"{action_id}:{source_lot.lot_id}",
+                        disposed_cost_basis=Decimal("0"),
+                        split_factor=Decimal("1"),
+                        is_bonus=False,
+                    )
+                    if child_lot.total_cost_basis != child_basis:
+                        raise TaxLotError(
+                            f"demerger successor cost allocation failed for lot {source_lot.lot_id}"
+                        )
+                    planned_child_lots.append(child_lot)
+
+            # All lots and costs are checked before the first mutation.
+            for lot_id, updated_parent in planned_parent_lots.items():
+                self._lots[lot_id] = updated_parent
+            for child_lot in planned_child_lots:
+                self._lots[child_lot.lot_id] = child_lot
+                self._acquisition_history.append(child_lot)
+            if planned_child_lots:
+                self._fifo_counters[successor_security_id] = next_target_rank
+
+            child_ids = [lot.lot_id for lot in planned_child_lots]
+            self._demerger_refs[action_id] = (payload, child_ids)
+            if not self._durable_dedup_acknowledged:
+                logger.warning(
+                    "Demerger action %s recorded in-memory only. Persist "
+                    "demerger_action_references() and restore before replay.",
+                    action_id,
+                )
+            logger.info(
+                "Demerger %s allocated %.4f%% of remaining basis from %s to %s "
+                "across %d source lots",
+                action_id,
+                float(allocation_pct * Decimal("100")),
+                source_security_id,
+                successor_security_id,
+                len(planned_child_lots),
+            )
+            return list(planned_child_lots)
 
     # ------------------------------------------------------------------
     # Acquisitions
@@ -671,7 +920,7 @@ class TaxLotLedger:
 
     def has_corporate_action(self, action_id: str) -> bool:
         with self._lock:
-            return action_id in self._applied_ca_actions
+            return action_id in self._applied_ca_actions or action_id in self._demerger_refs
 
     def get_disposals_by_reference(self, reference_id: str) -> List[Disposal]:
         with self._lock:
