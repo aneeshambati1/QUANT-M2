@@ -15,7 +15,9 @@ from uuid import UUID
 import yaml
 
 from quant_next.bot.input_bundle import PaperBundleError, load_paper_cycle_bundle
-from quant_next.bot.paper_bot import PaperBotConfig, PaperTradingBot
+from quant_next.bot.paper_bot import (
+    PaperBotConfig, PaperBotCycleRejected, PaperTradingBot,
+)
 from quant_next.paper.trading_engine import PaperTradingEngine
 from quant_next.truth.exchange_calendar import CalendarGrade, ExchangeCalendar
 
@@ -144,6 +146,11 @@ def _cycle_report(result) -> dict[str, Any]:
     return {
         "schema_version": 1,
         "execution_mode": "PAPER",
+        "execution_cost_model": {
+            "type": "legacy_simplified_estimate",
+            "grade": "unverified",
+            "warning": "Configure and reconcile an effective-dated broker fee schedule before using paper P&L as execution evidence.",
+        },
         "trade_date": result.trade_date.isoformat(),
         "nav_inr": str(result.nav),
         "cash_weight": str(result.cash_weight),
@@ -340,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         return args.handler(args)
-    except (PaperBundleError, ValueError, OSError) as exc:
+    except (PaperBundleError, PaperBotCycleRejected, ValueError, TypeError, OSError) as exc:
         logger.error("Paper session stopped: %s", exc)
         return 2
 
