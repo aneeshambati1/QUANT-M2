@@ -38,6 +38,7 @@ python -m quant_next.bot run \
   --bundle data/paper-cycle.json \
   --calendar-csv data/nse-holidays.csv \
   --calendar-date-column date \
+  --attest-official-calendar \
   --config configs/paper_bot.yaml \
   --initial-cash 1000000 \
   --state-dir state/paper \
