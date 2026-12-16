@@ -157,7 +157,8 @@ class PITSecurityMaster:
             public_available_at, system_ingested_at, source_id, source_hash,
             "issuer_registration", availability_uncertain,
         )
-        return self.store.append_revision(revision)
+        self.store.append_revision(revision)
+        return issuer_id.strip()
 
     def get_issuer(
         self,
@@ -237,7 +238,8 @@ class PITSecurityMaster:
             public_available_at, system_ingested_at, source_id, source_hash,
             revision_reason, availability_uncertain,
         )
-        return self.store.append_revision(revision)
+        self.store.append_revision(revision)
+        return instrument_id.strip()
 
     def get_security(
         self,
