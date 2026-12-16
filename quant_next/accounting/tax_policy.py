@@ -12,7 +12,7 @@ It is a policy-data boundary, not a tax opinion or a substitute for legal review
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from enum import Enum
 from typing import Iterable, Optional, Sequence, Tuple
@@ -281,7 +281,7 @@ class TaxPolicyRegistry:
         if not jurisdiction.strip() or not asset_class.strip() or not policy_scope.strip():
             raise ValueError("jurisdiction, asset_class and policy_scope are required")
 
-        cutoff_utc = knowledge_cutoff.astimezone(__import__("datetime").timezone.utc)
+        cutoff_utc = knowledge_cutoff.astimezone(timezone.utc)
         candidates = [
             policy for policy in self._policies
             if policy.jurisdiction.casefold() == jurisdiction.casefold()
