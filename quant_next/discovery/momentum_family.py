@@ -70,6 +70,8 @@ class MomentumFamily(DiscoveryFamily):
             sizing_approach="Equal-weight within signal-strength tier",
             execution_requirements="Next-day open entry; limit orders preferred",
             validation_plan="Walk-forward vs ZCB across multiple regimes",
+            baseline_comparison=("Equal-weight eligible-universe buy-and-hold, cash, "
+                                 "and sector-adjusted momentum baselines."),
         )
 
     def scan(self, market_data: Dict[str, Any],
