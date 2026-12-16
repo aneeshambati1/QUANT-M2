@@ -4,7 +4,7 @@ Last reviewed: 2026-12-16
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Reviewed branch head: `94991e88378086114dfc6df9df9ac7a8671c4302`
+Latest code-tested head: `915c322fa613388b9ebd2e262d64efc6f1bd9212`
 
 ## Evidence policy
 
@@ -18,15 +18,15 @@ Reviewed branch head: `94991e88378086114dfc6df9df9ac7a8671c4302`
 
 <badge color="success">Full suite passed</badge>
 
-At reviewed head `1909b319ca4bba58597cc3d9d8b1a1abbaadd1a7`, GitHub Actions run `49793986603` completed successfully:
+At code head `915c322fa613388b9ebd2e262d64efc6f1bd9212`, GitHub Actions run `49801932492` completed successfully:
 
-- Full regression suite: **1,096 passed, 1 skipped**.
+- Full regression suite: **1,127 passed, 1 skipped**.
 - Critical risk/execution regression job: **passed**.
-- The full suite includes the clipped-order, pending-buy, NAV-mark, halt-exit, deterministic-paper-simulation, PIT, BSE-ingestion, universe, market-state, and forecast-contract tests present at that SHA.
+- This head includes the durable tax-policy store, source SHA-256 verification, cross-family ambiguity guard, and the tests described below.
 
-The preceding completed run at the repaired aggregate-state head `8bc0c5f20adfac7e7c611fbb6488cb270c2ee885` also passed: 1,095 passed, 1 skipped. The later reviewed head adds the BSE raw-history delivery-field read contract and BSE identity-source attribution.
+The run includes the clipped-order, pending-buy, NAV-mark, halt-exit, deterministic-paper-simulation, PIT, BSE-ingestion, universe, market-state, forecast-contract, fee-schedule, fill-metadata, accounting-reconciliation, and tax-policy registry/store tests.
 
-CI has not exercised real NSE/BSE exchange files, a real brokerage account, a production holiday calendar, or a prospective paper-trading period.
+Test counts describe synthetic/unit/integration validation only. They do not establish legal correctness, investment performance, or readiness for live trading.
 
 ## Implemented and CI-verified on the working branch
 
@@ -52,7 +52,7 @@ CI has not exercised real NSE/BSE exchange files, a real brokerage account, a pr
 | Historical positions | Immutable fill/action replay with split/bonus quantity transforms and explicit merger/demerger-like share transformations; requires attested source coverage | Unit tests passed. This is a quantity reconstruction layer, not a full accounting-cost-basis corporate-action engine. |
 | Historical NAV interface | NAV calculator accepts reconstructed as-of quantities and explicit as-of price marks | NAV unit test passed. Not yet wired through every NAV consumer/portfolio reporting path. |
 | Forecast contract | Versioned multi-horizon forecast, ordered quantiles, ES, duration, OOD, generic costs, calibration metrics and a fail-closed allocation eligibility check | Contract tests passed. No trained/calibrated forecasting model or feature store is wired yet. Calibration evidence must end before its forecast cutoff. |
-| Tax policy registry | Bitemporal, source-attributed policy revisions selected by legal effective date and separate public/system knowledge clocks; source-grade and required-field gates | Synthetic policy-registry tests added. No statutory policy data is loaded, no professional tax review is claimed, and TaxCalculator arithmetic is not yet switched from compatibility constants. |
+| Tax policy registry | Immutable DuckDB/Parquet revisions; bitemporal selection by legal effective date and public/system knowledge clocks; per-field primary source refs with SHA-256 fingerprints; source-grade gates; distinct-family ambiguity rejected | Round-trip/restart, append-only, hash, ambiguity and PIT coverage tests passed. No legal policy data is loaded and TaxCalculator still uses compatibility constants. |
 | Market state | Four continuous axes, missingness/uncertainty, aligned-date dispersion/correlation, historical liquidity inputs, diagnostic hysteresis/smoothing/novelty; categorical aggregate percentile no longer hard-coded | Synthetic tests passed. Axes are not yet a production decision input and require real PIT feeders. |
 | CI and hygiene | Separate safety and full-suite GitHub Actions jobs; repaired reported committed indentation artifact; zero-trade runner and ResourceWarning regression tests corrected | Reviewed CI green. Further package/config/legacy cleanup remains. |
 
@@ -62,7 +62,7 @@ CI has not exercised real NSE/BSE exchange files, a real brokerage account, a pr
 - **No canonical joint portfolio brain yet.** The existing greedy ranker remains a labelled benchmark. It does not yet do shared-capital expected-log-wealth/CVaR optimization, shrunk covariance scenarios, incumbent/challenger competition, tax-lot switching option value, capital occupation, or dynamic breadth.
 - **No fully realistic paper execution yet.** Paper fills use supplied next-session reference/bar prices with simplified spread/impact assumptions. Opening-auction/VWAP, realistic participation/market impact, circuits/bands, ASM/GSM/ESM/T2T, and exchange suspensions remain outstanding.
 - **Fee schedule interface is implemented, but no verified production schedule is configured.** Fee rates are supplied by an operator with per-line source references and effective dates. The broker can require a broker-reconciled grade and will fail closed if the schedule, trade date, exchange, or product type does not match. The legacy fallback remains explicitly labelled unverified; statutory rates and applicability still require primary-source verification and contract-note reconciliation.
-- **Tax regime and holding-period interpretations still need legal evidence review.** A bitemporal, source-attributed policy registry now exists, but no statutory tax policy schedule is loaded or verified and the current TaxCalculator arithmetic still uses compatibility constants. Comprehensive FY-wide tax/loss-setoff integration remains open.
+- **Tax regime and holding-period interpretations still need legal evidence review.** A durable bitemporal tax-policy registry exists, but no statutory tax-policy schedule is loaded or legally verified. Source-verified entries require per-field primary-source references with a SHA-256 document fingerprint, and ambiguous policy families fail closed. The current TaxCalculator arithmetic still uses compatibility constants; comprehensive FY-wide tax/loss-setoff integration remains open.
 - **Corporate-action adjusted price convention is not promoted.** The canonical raw history path intentionally returns raw prices only until CA-v2 factors and ratio direction are verified against real samples.
 - **Data licences and operational sources are not cleared.** NSE/BSE downloaders remain disabled; there is no official holiday feed, delivery feed, surveillance feed, filing capture, constituent history, or PIT fundamental-vintage feed in production.
 - **Legacy historical data paths remain.** The old symbol-keyed/BiTemporal pipeline is marked compatibility-only, but callers are not fully migrated or retired.
