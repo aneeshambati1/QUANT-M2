@@ -1,6 +1,7 @@
 """Main paper trading engine."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 from typing import Dict, List, Optional, Callable, Any
 from uuid import UUID
@@ -239,7 +240,17 @@ class PaperTradingEngine:
                     execution_metadata={
                         "fee_model": result.get("fee_model", "unknown"),
                         "fee_breakdown": result.get("fee_breakdown"),
+                        "execution_timestamp_basis": "daily_bar_eod_proxy",
+                        "pricing_basis": "next_session_supplied_reference_bar",
                     },
+                    # The daily-bar simulator is an EOD proxy, not an intraday
+                    # exchange fill. Anchor accounting/availability to the
+                    # supplied session in the exchange's local timezone.
+                    fill_timestamp=datetime.combine(
+                        self._current_date,
+                        time(15, 30),
+                        tzinfo=ZoneInfo("Asia/Kolkata"),
+                    ),
                 )
                 
                 if success:
