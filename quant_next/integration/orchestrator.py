@@ -43,6 +43,60 @@ class DiscoveryScanError(RuntimeError):
         super().__init__(f"Discovery family {family_name!r} failed closed: {reason}")
 
 
+def _validate_market_inputs(
+    as_of: date,
+    adjusted_prices: Dict[str, list],
+    current_prices: Dict[str, Decimal],
+) -> None:
+    """Reject malformed daily-price snapshots before state or discovery use.
+
+    Daily series must be strictly chronological and unique by session. Future
+    rows are permitted only as a sorted suffix; downstream consumers apply the
+    decision cutoff. Prices are positive finite Decimals to avoid NaN, binary
+    float, zero-denominator, and non-deterministic arithmetic paths.
+    """
+    if type(as_of) is not date:
+        raise TypeError("as_of must be a datetime.date session cutoff")
+    if not isinstance(adjusted_prices, dict):
+        raise TypeError("adjusted_prices must be a symbol-to-series mapping")
+    if not isinstance(current_prices, dict):
+        raise TypeError("current_prices must be a symbol-to-Decimal mapping")
+
+    for symbol, series in adjusted_prices.items():
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("adjusted_prices contains an empty or invalid symbol")
+        if not isinstance(series, (list, tuple)):
+            raise TypeError(f"price series for {symbol} must be a list or tuple")
+        previous_date = None
+        for index, observation in enumerate(series):
+            if not isinstance(observation, (list, tuple)) or len(observation) != 2:
+                raise ValueError(
+                    f"price observation {index} for {symbol} must be (date, Decimal)"
+                )
+            observation_date, price = observation
+            if type(observation_date) is not date:
+                raise TypeError(
+                    f"price observation date for {symbol} must be datetime.date"
+                )
+            if previous_date is not None and observation_date <= previous_date:
+                raise ValueError(
+                    f"price dates for {symbol} must be strictly increasing and unique"
+                )
+            if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+                raise ValueError(
+                    f"price for {symbol} on {observation_date} must be a positive finite Decimal"
+                )
+            previous_date = observation_date
+
+    for symbol, price in current_prices.items():
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("current_prices contains an empty or invalid symbol")
+        if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+            raise ValueError(
+                f"current price for {symbol} must be a positive finite Decimal"
+            )
+
+
 @dataclass
 class OrchestratorConfig:
     """Configuration for the trading orchestrator."""
@@ -89,6 +143,8 @@ class TradingOrchestrator:
                 ) -> Dict[str, Any]:
         if self._engine is None:
             raise RuntimeError("Must call initialize() before run_day()")
+
+        _validate_market_inputs(as_of, adjusted_prices, current_prices)
 
         # Step 1: Market state
         market_state = None
