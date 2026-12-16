@@ -40,6 +40,7 @@ def policy():
             locator=f"https://official.example/{name}",
             kind=TaxPolicySourceKind.PRIMARY_LEGISLATION,
             publication_date=date(2024, 1, 10),
+            content_sha256="a" * 64,
         )
         for name in values
     )
