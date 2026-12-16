@@ -52,7 +52,8 @@ def test_durable_journal_replays_cash_lots_and_tax_pnl_once(tmp_path):
     assert restored.get_order_state(sell).filled_quantity == Decimal("10")
     assert restored_lots.get_total_position(security_id) == Decimal("0")
     assert len(restored_lots._disposals) == 1
-    assert len(restored_cash.get_transactions()) == 4
+    # Opening-cash funding plus purchase, purchase fee, sale, and sale fee.
+    assert len(restored_cash.get_transactions()) == 5
     assert restored_processor.get_processed_fill_count() == 2
     assert len(restored_pnl.get_closed_trades()) == 1
     assert restored_pnl.get_closed_trades()[0].gross_pnl == Decimal("198")
