@@ -121,6 +121,8 @@ def compute_market_state_axes(
     delivery_pct_by_instrument: Optional[Mapping[UUID, Decimal]] = None,
     surveillance_restricted: Optional[Mapping[UUID, bool]] = None,
     surveillance_coverage_complete: bool = False,
+    turnover_history_by_instrument: Optional[Mapping[UUID, Sequence[Decimal]]] = None,
+    delivery_history_by_instrument: Optional[Mapping[UUID, Sequence[Decimal]]] = None,
     input_snapshot_id: Optional[str] = None,
     minimum_cross_section: int = 20,
 ) -> MarketStateAxes:
@@ -215,70 +217,62 @@ def compute_market_state_axes(
             quality_flags=("insufficient_volatility_history",),
         )
 
-    # Dispersion/correlation: cross-sectional dispersion percentile versus the
-    # last 60 daily cross-sections, combined with average pairwise correlation.
-    daily_by_id: dict[UUID, dict[date, float]] = {}
-    for instrument_id, values in clean.items():
-        daily_by_id[instrument_id] = {
-            values[i][0]: values[i][1] / values[i - 1][1] - 1.0
-            for i in range(1, len(values)) if values[i - 1][1] > 0
-        }
-    common_dates = sorted(set.intersection(*[
-        set(items.keys()) for items in daily_by_id.values()
-    ])) if len(daily_by_id) >= minimum_cross_section else []
-    cross_dispersion = None
-    dispersion_history = []
-    if len(common_dates) >= 63:
-        for end in range(max(20, len(common_dates) - 252), len(common_dates) + 1, 5):
-            day = common_dates[end - 1]
-            returns = []
-            for values in daily_by_id.values():
-                dates = [d for d in common_dates if d <= day]
-                if len(dates) < 20:
-                    continue
-                p0, p1 = dates[-20], dates[-1]
-                series_returns = [
-                    (daily_by_id[next_id][p0], daily_by_id[next_id][p1])
-                    for next_id in []
-                ]
-                _ = series_returns
-            # Cross-sectional 20-session cumulative returns ending on this date.
-            sample = []
-            start_date = common_dates[end - 21] if end >= 21 else None
-            if start_date is not None:
-                for values in daily_by_id.values():
-                    if start_date in values and day in values:
-                        sample.append((1.0 + values[day]) / (1.0 + values[start_date]) - 1.0)
-            # Daily-return approximation is intentionally left unused; the
-            # calculation below uses 20-session price returns from aligned levels.
-            if len(sample) >= minimum_cross_section:
-                std = _sample_std(sample)
-                if std is not None:
-                    dispersion_history.append(std)
-        current_date = common_dates[-1]
-        prev_date = common_dates[-21]
-        current_returns = []
-        for values in clean.values():
-            price_map = dict(values)
-            if prev_date in price_map and current_date in price_map:
-                current_returns.append(price_map[current_date] / price_map[prev_date] - 1.0)
+    # Dispersion/correlation: use aligned dates across securities. Dispersion
+    # is a 20-session cross-sectional return standard deviation and is ranked
+    # against preceding 20-session cross-sections; correlation is a pairwise
+    # average over the preceding 63 aligned daily-return observations.
+    price_maps = {instrument_id: dict(values) for instrument_id, values in clean.items()}
+    price_date_sets = [set(values.keys()) for values in price_maps.values()]
+    common_price_dates = (
+        sorted(set.intersection(*price_date_sets))
+        if len(price_date_sets) >= minimum_cross_section else []
+    )
+    dispersion_history: list[float] = []
+    if len(common_price_dates) >= 21:
+        for end_idx in range(21, len(common_price_dates) + 1, 5):
+            start_day = common_price_dates[end_idx - 21]
+            end_day = common_price_dates[end_idx - 1]
+            cross_returns = [
+                prices[end_day] / prices[start_day] - 1.0
+                for prices in price_maps.values()
+                if start_day in prices and end_day in prices and prices[start_day] > 0
+            ]
+            if len(cross_returns) >= minimum_cross_section:
+                value = _sample_std(cross_returns)
+                if value is not None:
+                    dispersion_history.append(value)
+        start_day = common_price_dates[-21]
+        end_day = common_price_dates[-1]
+        current_returns = [
+            prices[end_day] / prices[start_day] - 1.0
+            for prices in price_maps.values()
+            if start_day in prices and end_day in prices and prices[start_day] > 0
+        ]
         cross_dispersion = _sample_std(current_returns)
+    else:
+        cross_dispersion = None
+
+    daily_date_sets = [set(values.keys()) for values in daily_by_id.values()]
+    common_daily_dates = (
+        sorted(set.intersection(*daily_date_sets))
+        if len(daily_date_sets) >= minimum_cross_section else []
+    )
     pairwise_corr = []
-    if len(common_dates) >= 63:
+    if len(common_daily_dates) >= 63:
+        selected_dates = common_daily_dates[-63:]
         for left_id, right_id in combinations(daily_by_id.keys(), 2):
-            left = [daily_by_id[left_id][day] for day in common_dates[-63:] if day in daily_by_id[left_id] and day in daily_by_id[right_id]]
-            right = [daily_by_id[right_id][day] for day in common_dates[-63:] if day in daily_by_id[left_id] and day in daily_by_id[right_id]]
+            left = [daily_by_id[left_id][day] for day in selected_dates]
+            right = [daily_by_id[right_id][day] for day in selected_dates]
             corr = _pearson(left, right)
             if corr is not None:
                 pairwise_corr.append(corr)
+
     disp_rank = (
         _percentile_rank(cross_dispersion, dispersion_history)
         if cross_dispersion is not None else None
     )
     if disp_rank is not None and pairwise_corr and len(clean) >= minimum_cross_section:
         corr_mean = sum(pairwise_corr) / len(pairwise_corr)
-        # High dispersion with lower common correlation indicates broader
-        # stock-specific opportunity; keep both raw components for diagnosis.
         dispersion_corr = AxisEstimate(
             value=_d(0.5 * disp_rank + 0.5 * (1.0 - (corr_mean + 1.0) / 2.0)),
             uncertainty=_d(1.0 - min(1.0, len(pairwise_corr) / max(minimum_cross_section * 5, 1))),
@@ -296,50 +290,79 @@ def compute_market_state_axes(
             quality_flags=("insufficient_dispersion_or_correlation_history",),
         )
 
-    # Liquidity/surveillance: no input means unknown, not zero restrictions.
+    # Liquidity/surveillance only becomes numeric when each contributing input
+    # has its own past-only reference history and surveillance coverage is
+    # explicitly attested. No cross-sectional median is mislabeled as a normal
+    # historical liquidity level.
     turnover = dict(turnover_by_instrument or {})
     delivery = dict(delivery_pct_by_instrument or {})
     surveillance = dict(surveillance_restricted or {})
-    liquidity_inputs = [
-        log1p for instrument_id, amount in turnover.items()
-        if instrument_id in clean and amount is not None and Decimal(amount) > 0
-        for log1p in [log(1.0 + float(amount))]
-    ]
-    if liquidity_inputs and delivery and surveillance_coverage_complete:
-        median_turnover = median(liquidity_inputs)
-        turnover_score = _robust_scale(median_turnover, liquidity_inputs)
-        delivery_values = [
-            float(value) for instrument_id, value in delivery.items()
-            if instrument_id in clean and Decimal("0") <= Decimal(value) <= Decimal("100")
-        ]
-        restriction_universe = set(clean) & set(surveillance.keys())
-        restriction_coverage = len(restriction_universe) / max(len(clean), 1)
-        if turnover_score is not None and delivery_values and restriction_coverage >= 0.8:
-            restriction_density = sum(
-                1 for instrument_id in restriction_universe if surveillance[instrument_id]
-            ) / len(restriction_universe)
-            delivery_score = min(1.0, max(0.0, median(delivery_values) / 100.0))
-            score = 0.4 * turnover_score + 0.3 * delivery_score + 0.3 * (1.0 - restriction_density)
-            liquidity_surveillance = AxisEstimate(
-                value=_d(score),
-                uncertainty=_d(1.0 - min(1.0, len(restriction_universe) / max(minimum_cross_section * 4, 1))),
-                sample_count=len(restriction_universe),
-                quality_flags=(),
-                components=(
-                    ("median_log_turnover_robust_score", _d(turnover_score)),
-                    ("median_delivery_pct_rescaled", _d(delivery_score)),
-                    ("unrestricted_instrument_share", _d(1.0 - restriction_density)),
-                ),
-            )
-        else:
-            liquidity_surveillance = AxisEstimate(
-                value=None, uncertainty=Decimal("1"), sample_count=len(restriction_universe),
-                quality_flags=("incomplete_liquidity_or_surveillance_coverage",),
-            )
-    else:
+    turnover_history = dict(turnover_history_by_instrument or {})
+    delivery_history = dict(delivery_history_by_instrument or {})
+    turnover_scores = []
+    for instrument_id, amount in turnover.items():
+        history = turnover_history.get(instrument_id, ())
+        if instrument_id not in clean or amount is None or Decimal(amount) <= 0 or not history:
+            continue
+        current_log = log(1.0 + float(amount))
+        past_logs = [log(1.0 + float(value)) for value in history if Decimal(value) > 0]
+        rank = _percentile_rank(current_log, past_logs)
+        if rank is not None:
+            turnover_scores.append(rank)
+
+    delivery_scores = []
+    for instrument_id, value in delivery.items():
+        history = delivery_history.get(instrument_id, ())
+        if instrument_id not in clean or value is None or not history:
+            continue
+        current_delivery = float(value)
+        if not 0.0 <= current_delivery <= 100.0:
+            continue
+        past_delivery = [float(item) for item in history if Decimal("0") <= Decimal(item) <= Decimal("100")]
+        rank = _percentile_rank(current_delivery, past_delivery)
+        if rank is not None:
+            delivery_scores.append(rank)
+
+    restriction_universe = set(clean) & set(surveillance.keys())
+    restriction_coverage = len(restriction_universe) / max(len(clean), 1)
+    if (
+        turnover_scores and delivery_scores and surveillance_coverage_complete
+        and restriction_coverage >= 0.8
+    ):
+        turnover_score = median(turnover_scores)
+        delivery_score = median(delivery_scores)
+        restriction_density = sum(
+            1 for instrument_id in restriction_universe if surveillance[instrument_id]
+        ) / len(restriction_universe)
+        score = (
+            0.4 * turnover_score
+            + 0.3 * delivery_score
+            + 0.3 * (1.0 - restriction_density)
+        )
+        evidence_count = min(len(turnover_scores), len(delivery_scores), len(restriction_universe))
         liquidity_surveillance = AxisEstimate(
-            value=None, uncertainty=Decimal("1"), sample_count=0,
-            quality_flags=("liquidity_or_surveillance_inputs_missing",),
+            value=_d(score),
+            uncertainty=_d(1.0 - min(1.0, evidence_count / max(minimum_cross_section * 4, 1))),
+            sample_count=evidence_count,
+            quality_flags=(),
+            components=(
+                ("median_instrument_turnover_history_percentile", _d(turnover_score)),
+                ("median_instrument_delivery_history_percentile", _d(delivery_score)),
+                ("unrestricted_instrument_share", _d(1.0 - restriction_density)),
+            ),
+        )
+    else:
+        missing = []
+        if not turnover_scores:
+            missing.append("turnover_history_missing")
+        if not delivery_scores:
+            missing.append("delivery_history_missing")
+        if not surveillance_coverage_complete or restriction_coverage < 0.8:
+            missing.append("surveillance_coverage_incomplete")
+        liquidity_surveillance = AxisEstimate(
+            value=None, uncertainty=Decimal("1"),
+            sample_count=min(len(turnover_scores), len(delivery_scores), len(restriction_universe)),
+            quality_flags=tuple(missing),
         )
 
     return MarketStateAxes(
