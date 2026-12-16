@@ -238,7 +238,35 @@ class FillProcessor:
             trade_date = ev.timestamp.date()
             settle = self._calculate_settlement_date(ev.timestamp)
             notional = ev.notional
-            
+
+            # Fee schedule detail is carried by the immutable fill event even
+            # though the cash ledger books one aggregate fee debit per fill.
+            metadata = ev.metadata or {}
+            breakdown = metadata.get("fee_breakdown")
+            if breakdown is not None:
+                try:
+                    declared_total = Decimal(str(breakdown["total"]))
+                    line_total = sum(
+                        (Decimal(str(line["amount"])) for line in breakdown["lines"]),
+                        Decimal("0"),
+                    )
+                    if declared_total != ev.fees:
+                        problems.append(
+                            f"Fill {fid}: fee breakdown total {declared_total} != event fees {ev.fees}"
+                        )
+                    if line_total != declared_total:
+                        problems.append(
+                            f"Fill {fid}: fee line sum {line_total} != breakdown total {declared_total}"
+                        )
+                    if metadata.get("fee_model") == "effective_dated_schedule":
+                        for required_key in ("schedule_id", "schedule_grade", "exchange", "trade_date"):
+                            if not breakdown.get(required_key):
+                                problems.append(
+                                    f"Fill {fid}: effective-dated fee breakdown missing {required_key}"
+                                )
+                except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                    problems.append(f"Fill {fid}: malformed fee breakdown metadata ({exc})")
+
             def check_cash(ref: str, signed_amount: Decimal,
                            t_date: date, s_date: date, label: str) -> None:
                 group = by_ref.get(ref, [])
