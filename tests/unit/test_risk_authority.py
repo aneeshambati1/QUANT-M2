@@ -96,19 +96,32 @@ class TestRiskAuthority:
         
         assert auth.authorized
     
-    def test_emergency_halt_blocks_all(self):
-        """Test that emergency halt blocks all orders."""
-        self.authority.emergency_halt("Test emergency")
-        
-        assert self.authority.is_halted
-        
-        order = self._create_order_state(quantity=Decimal('10'))
-        auth = self.authority.authorize_order(
-            order, current_price=Decimal('50')
+    def test_emergency_halt_blocks_buys_but_allows_risk_reducing_sells(self):
+        """A halt blocks new exposure while allowing liquidation of owned shares."""
+        self.tax_lots.acquire(
+            security_id=self.security_id,
+            acquisition_date=datetime.utcnow().date(),
+            price=Decimal('50'),
+            quantity=Decimal('100')
         )
-        
-        assert not auth.authorized
-        assert "halted" in auth.reason.lower()
+        self.authority.emergency_halt("Test emergency")
+
+        assert self.authority.is_halted
+
+        buy = self._create_order_state(quantity=Decimal('10'))
+        buy_auth = self.authority.authorize_order(buy, current_price=Decimal('50'))
+        assert not buy_auth.authorized
+        assert "halted" in buy_auth.reason.lower()
+
+        sell = self._create_order_state(side=OrderSide.SELL, quantity=Decimal('40'))
+        sell_auth = self.authority.authorize_order(sell, current_price=Decimal('50'))
+        assert sell_auth.authorized
+        assert sell_auth.approved_quantity == Decimal('40')
+
+        oversell = self._create_order_state(side=OrderSide.SELL, quantity=Decimal('101'))
+        oversell_auth = self.authority.authorize_order(oversell, current_price=Decimal('50'))
+        assert not oversell_auth.authorized
+        assert "insufficient position" in oversell_auth.reason.lower()
     
     def test_resume_after_halt(self):
         """Test resuming after halt."""
@@ -314,14 +327,19 @@ class TestRiskAuthorityEventIdentity:
         assert not auth.authorized
         assert "Insufficient position" in auth.reason
 
-    def test_halt_blocks_buys_and_sells(self):
-        """Existing halt behaviour preserved for both sides."""
+    def test_halt_allows_only_position_reducing_sells(self):
+        """A halted system permits only sells covered by owned inventory."""
+        self.tax_lots.acquire(
+            security_id=self.sell_security_id,
+            acquisition_date=datetime.utcnow().date(),
+            price=Decimal('50'),
+            quantity=Decimal('1000')
+        )
         self.authority.emergency_halt("test halt")
         buy = self._create_order_state(quantity=Decimal('10'))
         sell = self._create_order_state(side=OrderSide.SELL, quantity=Decimal('10'))
         auth_buy = self.authority.authorize_order(buy, current_price=Decimal('50'))
         auth_sell = self.authority.authorize_order(sell, current_price=Decimal('50'))
         assert not auth_buy.authorized
-        assert not auth_sell.authorized
+        assert auth_sell.authorized
         assert "halted" in auth_buy.reason.lower()
-        assert "halted" in auth_sell.reason.lower()
