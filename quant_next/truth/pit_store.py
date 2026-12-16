@@ -480,6 +480,7 @@ class PersistentPITStore:
 
     def export_parquet(self):
         self.con.execute(f"COPY pit_revisions TO '{self.parquet_dir/'pit_revisions.parquet'}' (FORMAT PARQUET)")
+        self.con.execute(f"COPY tax_policy_revisions TO '{self.parquet_dir/'tax_policy_revisions.parquet'}' (FORMAT PARQUET)")
         self.con.execute(f"COPY fact_eod_ohlcv_raw TO '{self.parquet_dir/'eod_ohlcv_raw.parquet'}' (FORMAT PARQUET)")
 
     def close(self):
