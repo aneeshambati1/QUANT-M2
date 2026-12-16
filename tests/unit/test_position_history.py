@@ -151,11 +151,11 @@ def test_opening_positions_seed_history_before_start_day_actions_and_fills():
     security, successor = uuid4(), uuid4()
     h = history(
         fills=[
-            fill(security, date(2024, 1, 2), PositionSide.SELL, "3", 1),
+            fill(security, date(2024, 1, 3), PositionSide.SELL, "3", 1),
         ],
         actions=[
             action("opening-split", date(2024, 1, 1), security, security, "2", True),
-            action("opening-demerger", date(2024, 1, 1), security, successor, "0.25", True),
+            action("opening-demerger", date(2024, 1, 2), security, successor, "0.25", True),
         ],
         opening_positions={security: Decimal("10")},
     )
@@ -163,9 +163,7 @@ def test_opening_positions_seed_history_before_start_day_actions_and_fills():
     # Opening 10 -> split 20 -> demerger retains 20 and adds 5 -> sell 3.
     assert snap.quantity(security) == Decimal("17")
     assert snap.quantity(successor) == Decimal("5")
-    assert snap.applied_action_ids == ("opening-demerger", "opening-split") or set(snap.applied_action_ids) == {
-        "opening-demerger", "opening-split"
-    }
+    assert snap.applied_action_ids == ("opening-split", "opening-demerger")
 
 
 def test_opening_position_quantities_are_strictly_validated():
