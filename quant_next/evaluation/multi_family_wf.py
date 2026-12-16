@@ -14,6 +14,7 @@ When run on real historical data, the disclaimer changes to
 """
 
 from datetime import date, timedelta
+from uuid import UUID, uuid5
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple, Set
 from dataclasses import dataclass, field
@@ -21,6 +22,8 @@ import math
 import logging
 
 from quant_next.discovery.base import DiscoveryFamily
+
+_SYNTHETIC_ID_NAMESPACE = UUID("6f1c2a4e-9b7d-4e3a-8c5f-2d9a1b0c7e42")
 from quant_next.integration.orchestrator import TradingOrchestrator, OrchestratorConfig
 from quant_next.integration.simulation import SimulationHarness
 from quant_next.paper.trading_engine import PaperTradingEngine
@@ -79,7 +82,28 @@ class MultiFamilyWalkForwardValidator:
             universe: set, all_dates: List[date],
             initial_cash: Decimal = Decimal("1000000"),
             data_type: str = "synthetic",
+            instrument_ids: Optional[Dict[str, UUID]] = None,
+            volumes: Optional[Dict[str, int]] = None,
+            volatilities: Optional[Dict[str, Decimal]] = None,
             ) -> MultiFamilyWFReport:
+        if instrument_ids is None:
+            if data_type != "synthetic":
+                raise ValueError("real-data validation requires canonical PIT instrument_ids")
+            instrument_ids = {
+                symbol: uuid5(_SYNTHETIC_ID_NAMESPACE, f"synthetic:{symbol}")
+                for symbol in universe
+            }
+        missing_ids = set(universe) - set(instrument_ids)
+        if missing_ids:
+            raise ValueError(f"missing canonical instrument IDs for {len(missing_ids)} symbols")
+
+        if data_type == "synthetic":
+            # Explicit assumptions for synthetic-only structural tests.
+            volumes = volumes or {symbol: 1_000_000 for symbol in universe}
+            volatilities = volatilities or {symbol: Decimal("0.02") for symbol in universe}
+        elif volumes is None or volatilities is None:
+            raise ValueError("real-data validation requires observed volume and volatility inputs")
+
         splits = self._generate_splits(all_dates)
         if not splits:
             raise ValueError(
@@ -94,7 +118,7 @@ class MultiFamilyWalkForwardValidator:
             for i, (train_start, train_end, test_start, test_end) in enumerate(splits):
                 result = self._run_split(
                     [family], adjusted_prices, universe,
-                    test_start, test_end, initial_cash)
+                    test_start, test_end, initial_cash, instrument_ids, volumes, volatilities)
                 family_results.append(WFSplitResult(
                     split_id=i, train_start=train_start, train_end=train_end,
                     test_start=test_start, test_end=test_end, **result))
@@ -144,7 +168,7 @@ class MultiFamilyWalkForwardValidator:
         return splits
 
     def _run_split(self, families, adjusted_prices, universe,
-                   test_start, test_end, initial_cash):
+                   test_start, test_end, initial_cash, instrument_ids, volumes, volatilities):
         test_dates = [d for d in self._all_dates_between(test_start, test_end)
                       if test_start <= d <= test_end]
         if not test_dates:
@@ -155,7 +179,11 @@ class MultiFamilyWalkForwardValidator:
         harness = SimulationHarness(engine, orchestrator)
 
         try:
-            sim = harness.run(test_dates, adjusted_prices, universe)
+            sim = harness.run(
+                test_dates, adjusted_prices, universe,
+                volumes=volumes, volatilities=volatilities,
+                instrument_ids=instrument_ids,
+            )
         except Exception as e:
             logger.error("Split simulation failed: %s", e)
             return self._empty_result()
