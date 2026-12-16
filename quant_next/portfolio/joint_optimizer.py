@@ -108,125 +108,238 @@ class JointPortfolioOptimizer:
                  exit_signals: List[ExitSignal],
                  market_state: Optional[AggregateMarketState] = None,
                  prices: Optional[Dict[str, Decimal]] = None,
+                 as_of: Optional[date] = None,
                  ) -> PortfolioOptimizationResult:
         prices = prices or {}
+        if not isinstance(self.nav, Decimal) or not self.nav.is_finite() or self.nav <= 0:
+            raise ValueError("nav must be a positive finite Decimal")
+        if (
+            not isinstance(self.available_cash, Decimal)
+            or not self.available_cash.is_finite()
+            or self.available_cash < 0
+        ):
+            raise ValueError("available_cash must be a non-negative finite Decimal")
+        if as_of is not None and type(as_of) is not date:
+            raise TypeError("as_of must be datetime.date")
+
+        decision_dates = [sig.signal_date for sig in signals]
+        decision_dates.extend(exit_signal.as_of for exit_signal in exit_signals)
+        if market_state is not None:
+            decision_dates.append(market_state.as_of)
+        decision_date = as_of or (max(decision_dates) if decision_dates else date.min)
+        if any(item > decision_date for item in decision_dates):
+            raise ValueError("optimizer input is dated after the decision cutoff")
+
         cash_reserve = self._compute_cash_reserve(market_state)
-        deployable = self.nav * (Decimal("1") - cash_reserve)
+        required_cash_reserve = self.nav * cash_reserve
+
+        # Mark every incumbent before considering new capital. An unknown
+        # incumbent mark means sector, concentration and total exposure cannot
+        # be safely computed, so fail closed rather than pretending exposure is
+        # zero.
+        existing_market_value = Decimal("0")
+        sector_weights: Dict[str, Decimal] = {}
+        n_positions = 0
+        for security_id, position in self.existing_positions.items():
+            raw_quantity = position.get("quantity", Decimal("0"))
+            if (
+                not isinstance(raw_quantity, Decimal)
+                or not raw_quantity.is_finite()
+                or raw_quantity < 0
+            ):
+                raise ValueError(
+                    f"existing position {security_id} quantity must be a non-negative finite Decimal"
+                )
+            if raw_quantity == 0:
+                continue
+            symbol = position.get("symbol")
+            if not isinstance(symbol, str) or not symbol.strip():
+                raise ValueError(
+                    f"existing position {security_id} is missing a canonical symbol"
+                )
+            price = prices.get(symbol)
+            if (
+                not isinstance(price, Decimal)
+                or not price.is_finite()
+                or price <= 0
+            ):
+                raise ValueError(
+                    f"missing or invalid current mark for existing position {symbol}"
+                )
+            market_value = raw_quantity * price
+            existing_market_value += market_value
+            sector = self.sector_map.get(symbol, "UNKNOWN")
+            sector_weights[sector] = (
+                sector_weights.get(sector, Decimal("0"))
+                + market_value / self.nav
+            )
+            n_positions += 1
 
         scored_candidates = self._score_candidates(signals, prices, market_state)
 
+        # Exits are included only when a caller explicitly supplies them. Their
+        # proceeds are recorded as potential release, but are NOT treated as
+        # immediately spendable cash: settlement and fill confirmation belong
+        # to execution/accounting, not this research allocator.
         freed_capital = Decimal("0")
+        planned_exit_value = Decimal("0")
         processed_exits: List[ExitSignal] = []
-        for es in exit_signals:
-            pos = self.existing_positions.get(es.security_id)
-            if pos:
-                qty = pos.get("quantity", Decimal("0"))
-                price = prices.get(es.symbol, Decimal("0"))
-                freed = qty * es.fraction_to_exit * price
-                freed_capital += freed
-                processed_exits.append(es)
+        fully_exited_ids = set()
+        for exit_signal in exit_signals:
+            if not Decimal("0") < exit_signal.fraction_to_exit <= Decimal("1"):
+                raise ValueError("exit fraction must be in (0, 1]")
+            position = self.existing_positions.get(exit_signal.security_id)
+            if not position or exit_signal.security_id in {
+                item.security_id for item in processed_exits
+            }:
+                continue
+            quantity = position.get("quantity", Decimal("0"))
+            price = prices.get(exit_signal.symbol)
+            if quantity <= 0 or not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+                continue
+            exit_value = quantity * exit_signal.fraction_to_exit * price
+            freed_capital += exit_value
+            planned_exit_value += exit_value
+            sector = self.sector_map.get(exit_signal.symbol, "UNKNOWN")
+            sector_weights[sector] = max(
+                Decimal("0"),
+                sector_weights.get(sector, Decimal("0")) - exit_value / self.nav,
+            )
+            processed_exits.append(exit_signal)
+            if exit_signal.fraction_to_exit == Decimal("1"):
+                fully_exited_ids.add(exit_signal.security_id)
 
-        effective_deployable = min(deployable + freed_capital,
-                                    self.nav * (Decimal("1") - self.MIN_CASH_RESERVE))
+        n_positions -= len(fully_exited_ids)
+        remaining_existing_value = max(
+            Decimal("0"), existing_market_value - planned_exit_value
+        )
+
+        # The usable buy budget is limited by BOTH actual available cash after
+        # reserve and remaining portfolio capacity. Do not add hypothetical
+        # exit proceeds before fills/settlement. All values here are rupees;
+        # allocation weights are derived only after the notional is bounded.
+        cash_budget = max(
+            Decimal("0"), self.available_cash - required_cash_reserve
+        )
+        portfolio_capacity = max(
+            Decimal("0"),
+            self.nav * (Decimal("1") - cash_reserve) - remaining_existing_value,
+        )
+        buy_budget = min(cash_budget, portfolio_capacity)
+        allocated_notional = Decimal("0")
+        allocated_cash_with_costs = Decimal("0")
+        transaction_cost_rate = self.COST_BPS_BASELINE / Decimal("10000")
 
         allocations: List[OptimizedAllocation] = []
-        allocated_weight = Decimal("0")
-        sector_weights: Dict[str, Decimal] = {}
-        n_positions = len(self.existing_positions) - len(processed_exits)
-
-        sorted_cands = sorted(scored_candidates, key=lambda c: c["score"], reverse=True)
+        sorted_cands = sorted(
+            scored_candidates, key=lambda candidate: candidate["score"], reverse=True
+        )
         top_score = sorted_cands[0]["score"] if sorted_cands else 1.0
 
-        for cand in sorted_cands:
-            sym = cand["symbol"]
-            sig = cand["signal"]
-            price = prices.get(sym, Decimal("0"))
+        for candidate in sorted_cands:
+            symbol = candidate["symbol"]
+            signal = candidate["signal"]
+            price = prices.get(symbol, Decimal("0"))
 
-            if price <= 0:
+            def skip(reason: str) -> None:
                 allocations.append(OptimizedAllocation(
-                    signal_id=sig.signal_id, security_id=sig.security_id,
-                    symbol=sym, family_name=sig.family_name,
-                    target_weight=Decimal("0"), target_quantity=0,
-                    action="SKIP", marginal_score=cand["score"],
-                    expected_holding_days=cand["holding_days"],
-                    estimated_cost_bps=Decimal("0"), reason="No price available",
-                ))
-                continue
-
-            if n_positions >= self.MAX_POSITIONS:
-                allocations.append(OptimizedAllocation(
-                    signal_id=sig.signal_id, security_id=sig.security_id,
-                    symbol=sym, family_name=sig.family_name,
-                    target_weight=Decimal("0"), target_quantity=0,
-                    action="SKIP", marginal_score=cand["score"],
-                    expected_holding_days=cand["holding_days"],
+                    signal_id=signal.signal_id,
+                    security_id=signal.security_id,
+                    symbol=symbol,
+                    family_name=signal.family_name,
+                    target_weight=Decimal("0"),
+                    target_quantity=0,
+                    action="SKIP",
+                    marginal_score=candidate["score"],
+                    expected_holding_days=candidate["holding_days"],
                     estimated_cost_bps=Decimal("0"),
-                    reason=f"Max positions ({self.MAX_POSITIONS})",
+                    reason=reason,
                 ))
+
+            if signal.security_id in self.existing_positions:
+                skip("Incumbent requires a complete target-portfolio decision")
+                continue
+            if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+                skip("No valid current price available")
+                continue
+            if n_positions >= self.MAX_POSITIONS:
+                skip(f"Max positions ({self.MAX_POSITIONS})")
                 continue
 
-            score_ratio = max(cand["score"] / top_score, 0.0) if top_score > 0 else 0.0
-            base_weight = Decimal(str(round(0.08 * score_ratio, 4)))
+            score_ratio = (
+                max(candidate["score"] / top_score, 0.0)
+                if top_score > 0 else 0.0
+            )
+            requested_weight = Decimal(str(round(0.08 * score_ratio, 4)))
+            sector = self.sector_map.get(symbol, "UNKNOWN")
+            sector_remaining = max(
+                Decimal("0"),
+                Decimal("0.30") - sector_weights.get(sector, Decimal("0")),
+            )
+            requested_weight = min(requested_weight, sector_remaining)
 
-            sector = self.sector_map.get(sym, "UNKNOWN")
-            current_sector_w = sector_weights.get(sector, Decimal("0"))
-            max_sector = Decimal("0.30")
-            if current_sector_w + base_weight > max_sector:
-                base_weight = max(Decimal("0"), max_sector - current_sector_w)
-
-            remaining = effective_deployable - allocated_weight
-            if base_weight > remaining:
-                base_weight = max(Decimal("0"), remaining)
-
-            if base_weight <= 0:
-                allocations.append(OptimizedAllocation(
-                    signal_id=sig.signal_id, security_id=sig.security_id,
-                    symbol=sym, family_name=sig.family_name,
-                    target_weight=Decimal("0"), target_quantity=0,
-                    action="SKIP", marginal_score=cand["score"],
-                    expected_holding_days=cand["holding_days"],
-                    estimated_cost_bps=Decimal("0"), reason="Insufficient capital",
-                ))
+            remaining_cash = buy_budget - allocated_cash_with_costs
+            affordable_notional = (
+                max(Decimal("0"), remaining_cash)
+                / (Decimal("1") + transaction_cost_rate)
+            )
+            requested_notional = self.nav * requested_weight
+            notional = min(requested_notional, affordable_notional)
+            quantity = int(notional / price)
+            if quantity <= 0:
+                skip("Insufficient settled cash or portfolio capacity")
                 continue
 
-            notional = self.nav * base_weight
-            qty = int(notional / price)
-            if qty <= 0:
-                allocations.append(OptimizedAllocation(
-                    signal_id=sig.signal_id, security_id=sig.security_id,
-                    symbol=sym, family_name=sig.family_name,
-                    target_weight=Decimal("0"), target_quantity=0,
-                    action="SKIP", marginal_score=cand["score"],
-                    expected_holding_days=cand["holding_days"],
-                    estimated_cost_bps=Decimal("0"), reason="Quantity rounds to zero",
-                ))
-                continue
-
+            actual_notional = price * quantity
+            actual_weight = actual_notional / self.nav
+            estimated_total_cost = actual_notional * transaction_cost_rate
             allocations.append(OptimizedAllocation(
-                signal_id=sig.signal_id, security_id=sig.security_id,
-                symbol=sym, family_name=sig.family_name,
-                target_weight=base_weight, target_quantity=qty,
-                action="BUY", marginal_score=cand["score"],
-                expected_holding_days=cand["holding_days"],
+                signal_id=signal.signal_id,
+                security_id=signal.security_id,
+                symbol=symbol,
+                family_name=signal.family_name,
+                target_weight=actual_weight,
+                target_quantity=quantity,
+                action="BUY",
+                marginal_score=candidate["score"],
+                expected_holding_days=candidate["holding_days"],
                 estimated_cost_bps=self.COST_BPS_BASELINE,
-                reason=f"Marginal score={cand['score']:.4f}, {sig.signal_strength.value}",
+                reason=(
+                    f"Marginal score={candidate['score']:.4f}, "
+                    f"{signal.signal_strength.value}"
+                ),
             ))
-
-            allocated_weight += base_weight
-            sector_weights[sector] = current_sector_w + base_weight
+            allocated_notional += actual_notional
+            allocated_cash_with_costs += actual_notional + estimated_total_cost
+            sector_weights[sector] = (
+                sector_weights.get(sector, Decimal("0")) + actual_weight
+            )
             n_positions += 1
 
-        total_deployed = allocated_weight
-        cash_weight = Decimal("1") - total_deployed
+        total_deployed = (
+            remaining_existing_value + allocated_notional
+        ) / self.nav
+        cash_weight = (
+            self.available_cash - allocated_cash_with_costs
+        ) / self.nav
 
         diagnostics = {
             "n_candidates": len(scored_candidates),
-            "n_allocated": sum(1 for a in allocations if a.action == "BUY"),
+            "n_allocated": sum(1 for allocation in allocations if allocation.action == "BUY"),
             "n_exits_processed": len(processed_exits),
-            "freed_capital_pct": float(freed_capital / self.nav * 100) if self.nav > 0 else 0.0,
+            "freed_capital_pct": (
+                float(freed_capital / self.nav * 100) if self.nav > 0 else 0.0
+            ),
             "top_marginal_score": sorted_cands[0]["score"] if sorted_cands else 0.0,
-            "median_marginal_score": _median([c["score"] for c in scored_candidates]),
-            "sector_concentration_max": float(max(sector_weights.values())) if sector_weights else 0.0,
+            "median_marginal_score": _median(
+                [candidate["score"] for candidate in scored_candidates]
+            ),
+            "sector_concentration_max": (
+                float(max(sector_weights.values())) if sector_weights else 0.0
+            ),
+            "buy_budget_rupees": float(buy_budget),
+            "allocated_notional_rupees": float(allocated_notional),
+            "existing_marks_complete": 1.0,
         }
 
         logger.info(
@@ -236,7 +349,7 @@ class JointPortfolioOptimizer:
         )
 
         return PortfolioOptimizationResult(
-            as_of=date.today(),
+            as_of=decision_date,
             allocations=allocations,
             exits=processed_exits,
             cash_weight=cash_weight,
