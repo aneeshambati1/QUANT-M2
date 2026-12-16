@@ -51,6 +51,7 @@ class CoverageReport:
 # Table/column names are static constants: caller data never becomes SQL text.
 _TABLES = (
     ("pit_revisions", "effective_from", "Point-in-time revision valid-time coverage."),
+    ("tax_policy_revisions", "effective_from", "Immutable effective-dated tax policy revisions; source grade is explicit."),
     ("fact_source_files", "requested_date", "Requested file dates; not a guarantee of exchange coverage."),
     ("fact_ingestion_runs", "started_at", "Operational ingestion-run timestamps."),
     ("fact_schema_versions", "applied_at", "Database schema migration timestamps."),
