@@ -16,7 +16,7 @@ from uuid import UUID, uuid4
 import logging
 
 from quant_next.discovery.base import (
-    DiscoveryFamily, DiscoverySignal, SignalStrength,
+    DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid,
 )
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismStatus, MechanismHorizon,
@@ -119,6 +119,11 @@ class MomentumFamily(DiscoveryFamily):
             pctile = 1.0 - rank_idx / max(n, 1)
             if pctile < 0.60:
                 continue
+            instrument_uuid = resolve_instrument_uuid(market_data, sym)
+            if instrument_uuid is None:
+                logger.warning("Skipping %s momentum signal: no canonical PIT instrument ID", sym)
+                continue
+
             if pctile >= 0.80:
                 strength = SignalStrength.STRONG
                 horizon = MechanismHorizon.SHORT_TERM
@@ -128,7 +133,7 @@ class MomentumFamily(DiscoveryFamily):
 
             signals.append(DiscoverySignal(
                 signal_id=uuid4(),
-                security_id=UUID(int=hash(sym) % (2**128)),  # placeholder; resolved by SecurityMaster
+                security_id=instrument_uuid
                 family_name=self.family_name,
                 signal_date=as_of,
                 signal_strength=strength,
