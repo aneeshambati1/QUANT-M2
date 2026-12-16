@@ -131,7 +131,7 @@ class PaperPortfolio:
             position = self.cash_ledger.get_position()
             return position.settled_cash + position.unsettled_receivables
         return snapshot.nav
-        @property
+    @property
     def available_cash(self) -> Decimal:
         """Ledger-available cash (settled minus restricted).
         
@@ -256,7 +256,7 @@ class PaperPortfolio:
     def get_order_limit_price(self, order_id: UUID) -> Optional[Decimal]:
         """Return the submitted order's original limit price, if any."""
         return self._order_limit_prices.get(order_id)
-        def record_fill(self, order_id: UUID, fill_quantity: Decimal,
+    def record_fill(self, order_id: UUID, fill_quantity: Decimal,
                    fill_price: Decimal, fees: Decimal = Decimal('0')) -> bool:
         """Record a fill against an authorized order.
         
