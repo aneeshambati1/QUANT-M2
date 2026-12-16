@@ -92,6 +92,7 @@ def test_tax_policy_round_trips_through_pit_store_restart(tmp_path):
         assert match.ltcg_annual_exemption == Decimal("100000")
         assert match.grade is TaxPolicyGrade.SOURCE_VERIFIED
         assert len(match.sources) == 11
+        assert match.sources[0].content_sha256 == "a" * 64
         reopened.export_parquet()
         assert (db_dir / "parquet" / "tax_policy_revisions.parquet").exists()
     finally:
