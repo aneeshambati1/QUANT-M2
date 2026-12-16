@@ -83,7 +83,10 @@ def _build_simulation():
     prices, universe, sectors = _synthetic_universe()
     engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
     config = OrchestratorConfig(
-        enable_market_state=True, enable_adaptive_exits=True, record_outcomes=True,
+        enable_market_state=True,
+        enable_adaptive_exits=True,
+        record_outcomes=True,
+        allow_legacy_heuristic_execution=True,  # synthetic structural test only
     )
     orchestrator = TradingOrchestrator(
         config,
