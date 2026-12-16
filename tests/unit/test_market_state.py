@@ -76,7 +76,8 @@ class TestAggregateMarketState:
         prices = _make_universe(30, 300)
         state = compute_aggregate_state(prices, date(2024, 12, 31))
         assert state.vol_regime_percentile is None
-\n    def test_no_lookahead(self):
+
+    def test_no_lookahead(self):
         prices = _make_universe(25, 300)
         cutoff = date(2024, 6, 15)
         state = compute_aggregate_state(prices, cutoff)
