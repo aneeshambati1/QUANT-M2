@@ -73,7 +73,9 @@ class LiveTradingLoop:
                  use_llm: bool = False,
                  max_portfolio_dd: float = 0.25,
                  max_position_pct: float = 0.70,
-                 max_gross_exposure: float = 0.98):
+                 max_gross_exposure: float = 0.98,
+                 instrument_ids: Optional[Dict[str, UUID]] = None,
+                 enable_legacy_bucket_execution: bool = False):
         self._engine = PaperTradingEngine(initial_cash=initial_cash)
         self._configure_risk_limits(max_position_pct, max_gross_exposure, max_portfolio_dd)
         self._news = NewsEngine()
@@ -90,14 +92,16 @@ class LiveTradingLoop:
         self._night = NightSystem(self._news, max_portfolio_dd=max_portfolio_dd)
         self._tax_computer = TaxAwarePnLComputer()
         self._tax_wire = FillTaxWire(self._tax_computer)
-        self._uuid_map: Dict[str, UUID] = {}
+        self._uuid_map: Dict[str, UUID] = dict(instrument_ids or {})
+        self._enable_legacy_bucket_execution = enable_legacy_bucket_execution
+        if self._enable_legacy_bucket_execution and not self._uuid_map:
+            raise ValueError("legacy bucket execution requires explicit PIT instrument_ids")
         self._entry_prices: Dict[str, float] = {}
         self._last_plan: Optional[BucketAllocation] = None
 
-    def _uuid_for(self, symbol: str) -> UUID:
-        if symbol not in self._uuid_map:
-            self._uuid_map[symbol] = UUID(int=hash(symbol) % (2 ** 128))
-        return self._uuid_map[symbol]
+    def _uuid_for(self, symbol: str) -> Optional[UUID]:
+        """Return only a caller-supplied PIT instrument identity."""
+        return self._uuid_map.get(symbol)
 
     def _configure_risk_limits(self, max_position_pct: float,
                                max_gross_exposure: float,
@@ -167,34 +171,45 @@ class LiveTradingLoop:
         prices_by_uuid = {}
         volumes_by_uuid = {}
         for sym, sd in market_data.items():
+            instrument_id = self._uuid_for(sym)
+            if instrument_id is None:
+                continue
             avail = [(d, p) for d, p in sd.prices if d <= as_of]
             if not avail:
                 continue
-            prices_by_uuid[self._uuid_for(sym)] = Decimal(str(round(avail[-1][1], 2)))
+            prices_by_uuid[instrument_id] = Decimal(str(round(avail[-1][1], 2)))
             vol_avail = [v for d, v in sd.volumes if d <= as_of]
-            volumes_by_uuid[self._uuid_for(sym)] = vol_avail[-1] if vol_avail else 1_000_000
+            if vol_avail:
+                volumes_by_uuid[instrument_id] = vol_avail[-1]
         self._engine.update_market_data(as_of, prices_by_uuid, volumes_by_uuid)
         self._engine.set_strategy(lambda e: None)
 
         orders_submitted = 0
         current_prices = {sym: sd.prices[-1][1] for sym, sd in market_data.items() if sd.prices}
-        for intent in allocation.intents:
-            price = current_prices.get(intent.symbol)
-            if price is None or price <= 0:
-                continue
-            notional = nav * intent.weight
-            qty = int(notional / float(price))
-            if qty <= 0:
-                continue
-            oid = self._engine.submit_order(
-                security_id=self._uuid_for(intent.symbol), side="buy",
-                quantity=Decimal(str(qty)), price=Decimal(str(round(float(price), 2))),
-                order_type="limit")
-            if oid is not None:
-                orders_submitted += 1
-                self._entry_prices[intent.symbol] = float(price)
-                self._tax_wire.on_buy_fill(intent.symbol, as_of, qty,
-                                           Decimal(str(round(float(price), 2))))
+        if self._enable_legacy_bucket_execution:
+            for intent in allocation.intents:
+                instrument_id = self._uuid_for(intent.symbol)
+                price = current_prices.get(intent.symbol)
+                if instrument_id is None or price is None or price <= 0:
+                    continue
+                notional = nav * intent.weight
+                qty = int(notional / float(price))
+                if qty <= 0:
+                    continue
+                oid = self._engine.submit_order(
+                    security_id=instrument_id, side="buy",
+                    quantity=Decimal(str(qty)), price=Decimal(str(round(float(price), 2))),
+                    order_type="limit")
+                if oid is not None:
+                    orders_submitted += 1
+                    self._entry_prices[intent.symbol] = float(price)
+                    self._tax_wire.on_buy_fill(intent.symbol, as_of, qty,
+                                               Decimal(str(round(float(price), 2))))
+        else:
+            logger.warning(
+                "Legacy fixed-bucket LiveTradingLoop is quarantined; no orders submitted. "
+                "Use the canonical PIT → forecast → joint-portfolio path."
+            )
 
         positions = self._build_position_view(current_prices)
         predictions = {}
@@ -327,11 +342,15 @@ class LiveTradingLoop:
         if price is None or price <= 0:
             return
         entry = self._entry_prices.get(symbol)
-        if entry is None:
+        if entry is None or not self._enable_legacy_bucket_execution:
+            return
+        instrument_id = self._uuid_for(symbol)
+        if instrument_id is None:
+            logger.warning("Skipping legacy exit for %s: no canonical PIT instrument ID", symbol)
             return
         qty = 1
         self._engine.submit_order(
-            security_id=self._uuid_for(symbol), side="sell",
+            security_id=instrument_id, side="sell",
             quantity=Decimal(str(qty)), price=Decimal(str(round(float(price), 2))),
             order_type="limit")
         self._tax_wire.on_sell_fill(symbol, as_of, qty,
