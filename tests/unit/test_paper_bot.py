@@ -1,0 +1,233 @@
+"""Operational paper-bot decision and order lifecycle tests."""
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+
+from quant_next.discovery.forecast import (
+    CalibrationMetrics,
+    DistributionalForecast,
+    DurationDistribution,
+    ForecastDataGrade,
+    HorizonForecast,
+    QuantileEstimate,
+)
+from quant_next.paper.trading_engine import PaperTradingEngine
+from quant_next.bot.paper_bot import (
+    PaperBotConfig,
+    PaperBotCycleRejected,
+    PaperMarketQuote,
+    PaperTradingBot,
+)
+from quant_next.portfolio.scenario_generation import (
+    HistoricalReturnObservation,
+    PITHistoricalReturnPanel,
+)
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _panel(security_id, *, positive=True, cutoff_date=date(2025, 1, 3)):
+    rows = []
+    for index in range(252):
+        day = cutoff_date - timedelta(days=251 - index)
+        rows.append(HistoricalReturnObservation(
+            session_date=day,
+            cash_return=Decimal("0.00005"),
+            instrument_returns={
+                security_id: Decimal("0.001") if positive else Decimal("-0.002")
+            },
+        ))
+    return PITHistoricalReturnPanel(
+        snapshot_id=uuid4(),
+        cutoff_at=datetime.combine(cutoff_date, datetime.min.time(), tzinfo=IST)
+            + timedelta(hours=15),
+        provenance_ref="test:pit-return-panel",
+        instrument_ids=(security_id,),
+        observations=tuple(rows),
+    )
+
+
+def _forecast(security_id, cutoff, *, calibrated=True):
+    horizon = HorizonForecast(
+        horizon_sessions=63,
+        expected_return=Decimal("0.06"),
+        median_return=Decimal("0.06"),
+        quantiles=(
+            QuantileEstimate(Decimal("0.05"), Decimal("-0.08")),
+            QuantileEstimate(Decimal("0.25"), Decimal("-0.02")),
+            QuantileEstimate(Decimal("0.50"), Decimal("0.06")),
+            QuantileEstimate(Decimal("0.75"), Decimal("0.10")),
+            QuantileEstimate(Decimal("0.95"), Decimal("0.16")),
+        ),
+        expected_shortfall_05=Decimal("-0.12"),
+        probability_positive=Decimal("0.65"),
+        duration=DurationDistribution(
+            expected_sessions=Decimal("63"),
+            q10_sessions=Decimal("21"),
+            q50_sessions=Decimal("63"),
+            q90_sessions=Decimal("126"),
+        ),
+        calibration=CalibrationMetrics(
+            sample_count=250,
+            calibrated=calibrated,
+            method="chronological_oof_plus_conformal",
+            training_cutoff=date(2023, 12, 31),
+            evaluation_start=date(2024, 1, 1),
+            evaluation_end=date(2024, 12, 31),
+            conformal_interval_coverage=Decimal("0.90"),
+            nominal_interval_coverage=Decimal("0.90"),
+        ),
+    )
+    return DistributionalForecast(
+        instrument_id=security_id,
+        cutoff_at=cutoff,
+        model_version="test-calibrated-model-v1",
+        feature_version="test-pit-features-v1",
+        snapshot_id=uuid4(),
+        data_grade=ForecastDataGrade.VERIFIED_PIT,
+        out_of_distribution_score=Decimal("0.05"),
+        estimated_round_trip_cost=Decimal("0.001"),
+        horizons=(horizon,),
+    )
+
+
+def _setup(*, positive=True, calibrated=True):
+    security_id = uuid4()
+    trade_date = date(2025, 1, 3)
+    as_of = datetime(2025, 1, 3, 15, 30, tzinfo=IST)
+    panel = _panel(security_id, positive=positive, cutoff_date=trade_date)
+    quote = PaperMarketQuote(
+        security_id=security_id,
+        symbol="TEST",
+        exchange="NSE",
+        timestamp=as_of,
+        last_price=Decimal("100"),
+        bid=Decimal("99.95"),
+        ask=Decimal("100.05"),
+        volume=100000,
+        volatility=Decimal("0.02"),
+        tick_size=Decimal("0.05"),
+    )
+    forecast = _forecast(
+        security_id, panel.cutoff_at - timedelta(minutes=1),
+        calibrated=calibrated,
+    )
+    engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+    config = PaperBotConfig(
+        scenario_count=32,
+        minimum_history_sessions=252,
+        max_quote_age=timedelta(minutes=2),
+        max_forecast_age=timedelta(days=1),
+        max_panel_age=timedelta(days=1),
+        minimum_calibration_samples=100,
+        minimum_order_value=Decimal("100"),
+    )
+    return security_id, as_of, panel, quote, forecast, engine, config
+
+
+def test_paper_bot_optimizes_and_submits_risk_authorized_target_order():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+
+    result = bot.run_cycle(
+        as_of=as_of,
+        quotes=(quote,),
+        forecasts=(forecast,),
+        return_panel=panel,
+        sector_by_security={security_id: "TECH"},
+    )
+
+    assert result.trade_date == as_of.date()
+    assert result.scenario_set_id == result.optimization.scenario_set_id
+    assert result.nav == Decimal("1000000")
+    assert result.cash_weight < Decimal("1")
+    assert result.submitted_order_count == 1
+    decision = result.orders[0]
+    assert decision.status.startswith("SUBMITTED")
+    assert decision.action == "BUY"
+    assert decision.order_id is not None
+    active = engine.portfolio.order_manager.get_active_orders()
+    assert len(active) == 1
+    assert active[0].quantity == decision.quantity
+    assert engine.portfolio._authorized_order_quantities[decision.order_id] == decision.quantity
+    # Orders are submitted after today's settlement and cannot fill on the signal close.
+    assert result.settlement.orders_filled == 0
+
+
+def test_paper_bot_stays_in_cash_when_joint_scenarios_underperform_cash():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup(positive=False)
+    bot = PaperTradingBot(engine, config)
+
+    result = bot.run_cycle(
+        as_of=as_of,
+        quotes=(quote,),
+        forecasts=(forecast,),
+        return_panel=panel,
+        sector_by_security={security_id: "TECH"},
+    )
+
+    assert result.optimization.allocations[0].target_weight == Decimal("0")
+    assert result.cash_weight == Decimal("1")
+    assert result.submitted_order_count == 0
+
+
+def test_stale_quote_rejects_cycle_before_engine_is_mutated():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+    stale_quote = PaperMarketQuote(
+        security_id=quote.security_id,
+        symbol=quote.symbol,
+        exchange=quote.exchange,
+        timestamp=as_of - timedelta(minutes=10),
+        last_price=quote.last_price,
+        bid=quote.bid,
+        ask=quote.ask,
+        volume=quote.volume,
+        volatility=quote.volatility,
+        tick_size=quote.tick_size,
+    )
+
+    with pytest.raises(PaperBotCycleRejected, match="stale"):
+        bot.run_cycle(
+            as_of=as_of,
+            quotes=(stale_quote,),
+            forecasts=(forecast,),
+            return_panel=panel,
+        )
+    assert engine._current_date is None
+    assert engine.portfolio.order_manager.get_active_orders() == []
+
+
+def test_uncalibrated_forecast_never_reaches_order_submission():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup(calibrated=False)
+    bot = PaperTradingBot(engine, config)
+
+    with pytest.raises(PaperBotCycleRejected, match="not allocation eligible"):
+        bot.run_cycle(
+            as_of=as_of,
+            quotes=(quote,),
+            forecasts=(forecast,),
+            return_panel=panel,
+        )
+    assert engine.portfolio.order_manager.get_active_orders() == []
+
+
+def test_duplicate_same_session_cycle_is_rejected():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+    bot.run_cycle(
+        as_of=as_of,
+        quotes=(quote,),
+        forecasts=(forecast,),
+        return_panel=panel,
+    )
+
+    with pytest.raises(PaperBotCycleRejected, match="duplicate or out-of-order"):
+        bot.run_cycle(
+            as_of=as_of,
+            quotes=(quote,),
+            forecasts=(forecast,),
+            return_panel=panel,
+        )

@@ -1,0 +1,465 @@
+"""Operational paper-trading bot: target portfolio -> risk-authorised orders.
+
+This module connects the PIT forecast/scenario stack to the paper broker.
+It never creates forecasts or invents missing data. Every cycle requires
+calibrated forecasts, a complete aligned PIT return panel, fresh two-sided
+quotes, and tax-on-sale estimates for every incumbent holding.
+
+The bot is deliberately paper-only. There is no live broker adapter in this
+package and no code path here can route an order to a real exchange.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from decimal import Decimal, ROUND_FLOOR
+from typing import Mapping, Optional, Tuple
+from uuid import UUID
+
+from quant_next.discovery.forecast import DistributionalForecast
+from quant_next.paper.trading_engine import PaperTradingEngine, TradingDayResult
+from quant_next.portfolio.scenario_generation import (
+    MovingBlockBootstrapScenarioGenerator,
+    PITHistoricalReturnPanel,
+    ScenarioGenerationRejected,
+)
+from quant_next.portfolio.scenario_optimizer import (
+    PortfolioCandidate,
+    ScenarioOptimizationRejected,
+    ScenarioOptimizationResult,
+    ScenarioPortfolioOptimizer,
+)
+
+_ZERO = Decimal("0")
+_ONE = Decimal("1")
+
+
+class PaperBotCycleRejected(RuntimeError):
+    """A paper cycle was stopped before any new order was submitted."""
+
+
+@dataclass(frozen=True)
+class PaperMarketQuote:
+    """Fresh, two-sided quote plus liquidity inputs for one PIT instrument."""
+
+    security_id: UUID
+    symbol: str
+    exchange: str
+    timestamp: datetime
+    last_price: Decimal
+    bid: Decimal
+    ask: Decimal
+    volume: int
+    volatility: Decimal
+    tick_size: Decimal = Decimal("0.05")
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.security_id, UUID):
+            raise TypeError("security_id must be a UUID from the PIT security master")
+        if not self.symbol or not self.symbol.strip():
+            raise ValueError("symbol is required")
+        if not self.exchange or not self.exchange.strip():
+            raise ValueError("exchange is required")
+        if self.timestamp.tzinfo is None or self.timestamp.utcoffset() is None:
+            raise ValueError("quote timestamp must be timezone-aware")
+        for name, value in (
+            ("last_price", self.last_price),
+            ("bid", self.bid),
+            ("ask", self.ask),
+            ("tick_size", self.tick_size),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite() or value <= 0:
+                raise ValueError(f"{name} must be a positive finite Decimal")
+        if self.bid > self.ask:
+            raise ValueError("quote is crossed: bid exceeds ask")
+        for name, value in (("bid", self.bid), ("ask", self.ask)):
+            if (value / self.tick_size) % _ONE != 0:
+                raise ValueError(f"{name} is not aligned to the instrument tick size")
+        if isinstance(self.volume, bool) or not isinstance(self.volume, int) or self.volume <= 0:
+            raise ValueError("volume must be a positive integer")
+        if (
+            not isinstance(self.volatility, Decimal)
+            or not self.volatility.is_finite()
+            or self.volatility < 0
+        ):
+            raise ValueError("volatility must be a finite non-negative Decimal")
+        object.__setattr__(self, "symbol", self.symbol.strip().upper())
+        object.__setattr__(self, "exchange", self.exchange.strip().upper())
+
+
+@dataclass(frozen=True)
+class PaperBotConfig:
+    """Risk and operating limits for the paper bot."""
+
+    horizon_sessions: int = 63
+    scenario_count: int = 256
+    block_length: int = 5
+    minimum_history_sessions: int = 252
+    scenario_seed: int = 0
+    max_quote_age: timedelta = timedelta(seconds=90)
+    max_forecast_age: timedelta = timedelta(days=1)
+    max_panel_age: timedelta = timedelta(days=7)
+    min_cash_reserve: Decimal = Decimal("0.05")
+    max_sector_weight: Decimal = Decimal("0.30")
+    max_position_weight: Decimal = Decimal("0.10")
+    max_positions: int = 20
+    risk_aversion: Decimal = Decimal("1")
+    cvar_level: Decimal = Decimal("0.05")
+    minimum_calibration_samples: int = 100
+    maximum_ood_score: Decimal = Decimal("0.20")
+    minimum_order_value: Decimal = Decimal("1000")
+
+    def __post_init__(self) -> None:
+        if self.horizon_sessions <= 0:
+            raise ValueError("horizon_sessions must be positive")
+        if self.scenario_count <= 0 or self.block_length <= 0:
+            raise ValueError("scenario_count and block_length must be positive")
+        if self.minimum_history_sessions < self.block_length:
+            raise ValueError("minimum history must be at least the block length")
+        if self.scenario_seed < 0:
+            raise ValueError("scenario_seed must be non-negative")
+        for name, value in (
+            ("max_quote_age", self.max_quote_age),
+            ("max_forecast_age", self.max_forecast_age),
+            ("max_panel_age", self.max_panel_age),
+        ):
+            if value <= timedelta(0):
+                raise ValueError(f"{name} must be positive")
+        if not Decimal("0") <= self.min_cash_reserve < _ONE:
+            raise ValueError("min_cash_reserve must be in [0, 1)")
+        if not Decimal("0") < self.max_sector_weight <= _ONE:
+            raise ValueError("max_sector_weight must be in (0, 1]")
+        if not Decimal("0") < self.max_position_weight <= _ONE:
+            raise ValueError("max_position_weight must be in (0, 1]")
+        if isinstance(self.max_positions, bool) or self.max_positions < 1:
+            raise ValueError("max_positions must be positive")
+        if self.risk_aversion < 0:
+            raise ValueError("risk_aversion cannot be negative")
+        if not Decimal("0") < self.cvar_level <= _ONE:
+            raise ValueError("cvar_level must be in (0, 1]")
+        if self.minimum_calibration_samples < 1:
+            raise ValueError("minimum_calibration_samples must be positive")
+        if not Decimal("0") <= self.maximum_ood_score <= _ONE:
+            raise ValueError("maximum_ood_score must be in [0, 1]")
+        if self.minimum_order_value < 0:
+            raise ValueError("minimum_order_value cannot be negative")
+
+
+@dataclass(frozen=True)
+class PaperOrderDecision:
+    security_id: UUID
+    symbol: str
+    action: str
+    quantity: Decimal
+    limit_price: Decimal
+    status: str
+    order_id: Optional[UUID] = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class PaperBotCycleResult:
+    trade_date: date
+    nav: Decimal
+    cash_weight: Decimal
+    scenario_set_id: UUID
+    optimization: ScenarioOptimizationResult
+    settlement: TradingDayResult
+    orders: Tuple[PaperOrderDecision, ...]
+
+    @property
+    def submitted_order_count(self) -> int:
+        return sum(1 for item in self.orders if item.order_id is not None)
+
+
+class PaperTradingBot:
+    """Run one validated PIT decision cycle and submit paper orders.
+
+    The caller supplies quotes, calibrated per-security forecasts, and the
+    common PIT return panel. The engine settles previous-session orders before
+    optimizing a new target book. Every submitted order is independently
+    authorized by RiskAuthority and fills only through the paper broker.
+    """
+
+    def __init__(
+        self,
+        engine: PaperTradingEngine,
+        config: Optional[PaperBotConfig] = None,
+    ) -> None:
+        self.engine = engine
+        self.config = config or PaperBotConfig()
+        if getattr(engine, "_strategy_callback", None) is not None:
+            raise ValueError(
+                "PaperTradingBot requires exclusive ownership of the paper engine; "
+                "remove the separate strategy callback"
+            )
+        self._generator = MovingBlockBootstrapScenarioGenerator(
+            scenario_count=self.config.scenario_count,
+            block_length=self.config.block_length,
+            minimum_history_sessions=self.config.minimum_history_sessions,
+            seed=self.config.scenario_seed,
+        )
+        self._optimizer = ScenarioPortfolioOptimizer(
+            min_cash_reserve=self.config.min_cash_reserve,
+            max_sector_weight=self.config.max_sector_weight,
+            max_position_weight=self.config.max_position_weight,
+            max_positions=self.config.max_positions,
+            risk_aversion=self.config.risk_aversion,
+            cvar_level=self.config.cvar_level,
+            minimum_calibration_samples=self.config.minimum_calibration_samples,
+            maximum_ood_score=self.config.maximum_ood_score,
+        )
+        self._last_cycle_date: Optional[date] = getattr(engine, "_current_date", None)
+
+    def run_cycle(
+        self,
+        *,
+        as_of: datetime,
+        quotes: Tuple[PaperMarketQuote, ...],
+        forecasts: Tuple[DistributionalForecast, ...],
+        return_panel: PITHistoricalReturnPanel,
+        sector_by_security: Optional[Mapping[UUID, str]] = None,
+        tax_cost_rate_on_sales: Optional[Mapping[UUID, Decimal]] = None,
+    ) -> PaperBotCycleResult:
+        """Mark the portfolio, settle prior orders, optimize, and submit orders.
+
+        Tax cost rates are fractions of the market value sold. They are required
+        for every incumbent because tax lots can make selling materially
+        different from buying. New candidates default to zero incremental
+        tax-on-sale cost until they become holdings.
+        """
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise PaperBotCycleRejected("as_of must be timezone-aware")
+        trade_date = as_of.date()
+        if self._last_cycle_date is not None and trade_date <= self._last_cycle_date:
+            raise PaperBotCycleRejected(
+                f"duplicate or out-of-order paper cycle: {trade_date}"
+            )
+        if not isinstance(return_panel, PITHistoricalReturnPanel):
+            raise TypeError("return_panel must be a PITHistoricalReturnPanel")
+        panel_age = as_of - return_panel.cutoff_at
+        if panel_age < timedelta(0) or panel_age > self.config.max_panel_age:
+            raise PaperBotCycleRejected("PIT return panel is from the future or is stale")
+
+        quote_by_id = self._validate_quotes(as_of, quotes)
+        forecast_by_id = self._validate_forecasts(as_of, forecasts)
+        panel_ids = set(return_panel.instrument_ids)
+        if panel_ids != set(forecast_by_id):
+            raise PaperBotCycleRejected(
+                "PIT return panel and forecast coverage must match exactly"
+            )
+        if set(quote_by_id) != panel_ids:
+            raise PaperBotCycleRejected(
+                "fresh quote coverage must match the forecast/scenario universe exactly"
+            )
+        if any(item.cutoff_at > return_panel.cutoff_at for item in forecasts):
+            raise PaperBotCycleRejected(
+                "a forecast is newer than the PIT return panel used for scenarios"
+            )
+
+        # Validate calibration and scenario history before mutating the engine.
+        for forecast in forecasts:
+            try:
+                eligible, reason = forecast.allocation_eligibility(
+                    self.config.horizon_sessions,
+                    minimum_calibration_samples=self.config.minimum_calibration_samples,
+                    maximum_ood_score=self.config.maximum_ood_score,
+                )
+            except KeyError as exc:
+                raise PaperBotCycleRejected(
+                    f"forecast lacks the configured {self.config.horizon_sessions}-session horizon"
+                ) from exc
+            if not eligible:
+                raise PaperBotCycleRejected(
+                    f"forecast for {forecast.instrument_id} is not allocation eligible: {reason}"
+                )
+        try:
+            scenarios = self._generator.generate(
+                return_panel, horizon_sessions=self.config.horizon_sessions
+            )
+        except ScenarioGenerationRejected as exc:
+            raise PaperBotCycleRejected(f"scenario generation rejected: {exc}") from exc
+
+        current_positions = self.engine.portfolio.get_positions()
+        missing_holding_quotes = set(current_positions) - set(quote_by_id)
+        missing_holding_forecasts = set(current_positions) - set(forecast_by_id)
+        if missing_holding_quotes or missing_holding_forecasts:
+            raise PaperBotCycleRejected(
+                "every incumbent holding requires a fresh quote and calibrated forecast"
+            )
+        sale_tax = dict(tax_cost_rate_on_sales or {})
+        for security_id, position in current_positions.items():
+            rate = sale_tax.get(security_id)
+            if (
+                not isinstance(rate, Decimal)
+                or not rate.is_finite()
+                or not Decimal("0") <= rate <= _ONE
+            ):
+                raise PaperBotCycleRejected(
+                    f"a valid tax-on-sale estimate is required for incumbent {security_id}"
+                )
+            quantity = position.get("quantity", _ZERO)
+            if quantity != quantity.to_integral_value():
+                raise PaperBotCycleRejected(
+                    f"fractional equity quantity found for incumbent {security_id}"
+                )
+
+        # Settle prior-session fills before sizing the new target portfolio.
+        prices = {sid: quote.last_price for sid, quote in quote_by_id.items()}
+        volumes = {sid: quote.volume for sid, quote in quote_by_id.items()}
+        volatilities = {sid: quote.volatility for sid, quote in quote_by_id.items()}
+        exchanges = {sid: quote.exchange for sid, quote in quote_by_id.items()}
+        self.engine.update_market_data(
+            trade_date, prices, volumes, volatilities, exchanges
+        )
+        settlement = self.engine.process_day()
+        self._last_cycle_date = trade_date
+
+        nav = self.engine.portfolio.current_nav
+        if not nav.is_finite() or nav <= 0:
+            raise PaperBotCycleRejected("portfolio NAV is unavailable or non-positive")
+        current_positions = self.engine.portfolio.get_positions()
+        candidates = []
+        sector_map = sector_by_security or {}
+        for security_id in sorted(forecast_by_id, key=lambda item: item.hex):
+            quote = quote_by_id[security_id]
+            position = current_positions.get(security_id, {})
+            quantity = position.get("quantity", _ZERO)
+            current_weight = quantity * quote.last_price / nav
+            sector = sector_map.get(security_id, "UNKNOWN")
+            if not isinstance(sector, str) or not sector.strip():
+                raise PaperBotCycleRejected(
+                    f"invalid sector classification for {quote.symbol}"
+                )
+            candidates.append(
+                PortfolioCandidate(
+                    forecast=forecast_by_id[security_id],
+                    sector=sector.strip().upper(),
+                    current_weight=current_weight,
+                    max_weight=self.config.max_position_weight,
+                    tax_cost_rate_on_sales=sale_tax.get(security_id, _ZERO),
+                )
+            )
+
+        try:
+            optimization = self._optimizer.optimize(tuple(candidates), scenarios)
+        except (ScenarioOptimizationRejected, ValueError) as exc:
+            raise PaperBotCycleRejected(f"portfolio decision rejected: {exc}") from exc
+
+        active_security_ids = {
+            order.security_id
+            for order in self.engine.portfolio.order_manager.get_active_orders()
+        }
+        decisions = []
+        for allocation in optimization.allocations:
+            security_id = allocation.instrument_id
+            quote = quote_by_id[security_id]
+            current_quantity = current_positions.get(security_id, {}).get(
+                "quantity", _ZERO
+            )
+            target_value = nav * allocation.target_weight
+            target_quantity = (target_value / quote.last_price).to_integral_value(
+                rounding=ROUND_FLOOR
+            )
+            delta = target_quantity - current_quantity
+            if delta == 0:
+                continue
+            side = "buy" if delta > 0 else "sell"
+            limit_price = quote.ask if delta > 0 else quote.bid
+            if security_id in active_security_ids:
+                decisions.append(PaperOrderDecision(
+                    security_id=security_id, symbol=quote.symbol,
+                    action=side.upper(), quantity=abs(delta),
+                    limit_price=limit_price, status="PENDING_ORDER_EXISTS",
+                    reason="An earlier order for this security is still active; no duplicate submitted.",
+                ))
+                continue
+            if abs(delta) * quote.last_price < self.config.minimum_order_value:
+                decisions.append(PaperOrderDecision(
+                    security_id=security_id, symbol=quote.symbol,
+                    action=side.upper(), quantity=abs(delta),
+                    limit_price=limit_price, status="BELOW_MINIMUM_ORDER_VALUE",
+                    reason="Target change is below the configured minimum trade value.",
+                ))
+                continue
+
+            order_id = self.engine.submit_order(
+                security_id=security_id,
+                side=side,
+                quantity=abs(delta),
+                price=limit_price,
+                order_type="limit",
+            )
+            if order_id is None:
+                decisions.append(PaperOrderDecision(
+                    security_id=security_id, symbol=quote.symbol,
+                    action=side.upper(), quantity=abs(delta),
+                    limit_price=limit_price, status="RISK_REJECTED",
+                    reason="Independent RiskAuthority declined the order.",
+                ))
+                continue
+
+            order_state = self.engine.portfolio.order_manager.get_order(order_id)
+            approved_quantity = order_state.quantity if order_state is not None else abs(delta)
+            decisions.append(PaperOrderDecision(
+                security_id=security_id, symbol=quote.symbol,
+                action=side.upper(), quantity=approved_quantity,
+                limit_price=limit_price, status=(
+                    "SUBMITTED" if approved_quantity == abs(delta)
+                    else "SUBMITTED_RISK_CLIPPED"
+                ),
+                order_id=order_id,
+                reason=allocation.reason,
+            ))
+
+        return PaperBotCycleResult(
+            trade_date=trade_date,
+            nav=nav,
+            cash_weight=optimization.cash_weight,
+            scenario_set_id=optimization.scenario_set_id,
+            optimization=optimization,
+            settlement=settlement,
+            orders=tuple(decisions),
+        )
+
+    def _validate_quotes(
+        self, as_of: datetime, quotes: Tuple[PaperMarketQuote, ...]
+    ) -> dict[UUID, PaperMarketQuote]:
+        if not quotes:
+            raise PaperBotCycleRejected("no market quotes supplied")
+        result: dict[UUID, PaperMarketQuote] = {}
+        for quote in quotes:
+            if not isinstance(quote, PaperMarketQuote):
+                raise TypeError("quotes must contain PaperMarketQuote values")
+            if quote.security_id in result:
+                raise PaperBotCycleRejected(
+                    f"duplicate quote for instrument {quote.security_id}"
+                )
+            age = as_of - quote.timestamp
+            if age < timedelta(0) or age > self.config.max_quote_age:
+                raise PaperBotCycleRejected(
+                    f"quote for {quote.symbol} is future-dated or stale"
+                )
+            result[quote.security_id] = quote
+        return result
+
+    def _validate_forecasts(
+        self, as_of: datetime, forecasts: Tuple[DistributionalForecast, ...]
+    ) -> dict[UUID, DistributionalForecast]:
+        if not forecasts:
+            raise PaperBotCycleRejected("no calibrated forecasts supplied")
+        result: dict[UUID, DistributionalForecast] = {}
+        for forecast in forecasts:
+            if not isinstance(forecast, DistributionalForecast):
+                raise TypeError("forecasts must contain DistributionalForecast values")
+            if forecast.instrument_id in result:
+                raise PaperBotCycleRejected(
+                    f"duplicate forecast for instrument {forecast.instrument_id}"
+                )
+            age = as_of - forecast.cutoff_at
+            if age < timedelta(0) or age > self.config.max_forecast_age:
+                raise PaperBotCycleRejected(
+                    f"forecast for {forecast.instrument_id} is future-dated or stale"
+                )
+            result[forecast.instrument_id] = forecast
+        return result
