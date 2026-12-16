@@ -109,6 +109,10 @@ class PaperBroker:
             - fees: Decimal
             - reason: str (if not filled)
         """
+        # A limit order without a limit price is invalid and cannot be simulated.
+        if order_type == OrderType.LIMIT and (limit_price is None or limit_price <= 0):
+            return self._no_fill("Limit order missing a valid limit price")
+
         # Check circuit lock
         if self._circuit_locked.get(security_id, False):
             if side == OrderSide.BUY:
@@ -148,6 +152,15 @@ class PaperBroker:
             fill_quantity, daily_volume, volatility
         )
         
+        # A limit order must never execute through its price cap. Compare the
+        # modeled executable price (spread + impact + slippage included) with
+        # the submitted limit; otherwise retain the order as unfilled.
+        if order_type == OrderType.LIMIT and limit_price is not None:
+            if side == OrderSide.BUY and fill_price > limit_price:
+                return self._no_fill("Buy limit not marketable after execution costs")
+            if side == OrderSide.SELL and fill_price < limit_price:
+                return self._no_fill("Sell limit not marketable after execution costs")
+
         # Calculate fees
         fees = self._calculate_fees(fill_quantity, fill_price)
         
@@ -176,10 +189,9 @@ class PaperBroker:
                              quantity: Decimal, daily_volume: int,
                              volatility: Decimal) -> Decimal:
         """Calculate realistic fill price using pure Decimal arithmetic."""
-        if order_type == OrderType.LIMIT and limit_price:
-            base_price = limit_price
-        else:
-            base_price = reference_price
+        # Execution cost is formed from the current reference market, not from
+        # the trader's limit. The limit is a constraint checked by simulate_fill.
+        base_price = reference_price
         
         # Spread component — pure Decimal
         vol_factor = Decimal('1') + volatility * self.config.spread_vol_multiplier
