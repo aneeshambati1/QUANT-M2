@@ -6,6 +6,7 @@ Validates structural correctness of the full pipeline.
 
 import pytest
 from datetime import date, timedelta
+from uuid import UUID, uuid5
 from decimal import Decimal
 from typing import Dict, List, Tuple
 
@@ -14,6 +15,17 @@ from quant_next.evaluation.walk_forward import WalkForwardValidator
 from quant_next.evaluation.metrics import PerformanceMetrics
 import numpy as np
 import pandas as pd
+
+
+TEST_INSTRUMENT_NAMESPACE = UUID("6f1c2a4e-9b7d-4e3a-8c5f-2d9a1b0c7e42")
+
+
+def _with_test_ids(market_data):
+    market_data["instrument_ids"] = {
+        symbol: uuid5(TEST_INSTRUMENT_NAMESPACE, f"synthetic:{symbol}")
+        for symbol in market_data.get("universe", set())
+    }
+    return market_data
 
 
 def _weekday_series(start: date, n_weekdays: int):
@@ -64,7 +76,7 @@ class TestMomentumWalkForwardPipeline:
             adj_slice = {sym: [(dt, p) for dt, p in series if dt <= d]
                          for sym, series in prices.items()}
             md = {"adjusted_prices": adj_slice, "universe": universe}
-            sigs = family.scan(md, {}, d)
+            sigs = family.scan(_with_test_ids(md), {}, d)
             all_signals.extend(sigs)
 
         daily_rets = []
@@ -107,7 +119,7 @@ class TestMomentumWalkForwardPipeline:
         truncated = {sym: [(dt, p) for dt, p in ser if dt <= cutoff]
                      for sym, ser in prices.items()}
         md = {"adjusted_prices": truncated, "universe": universe}
-        sigs = family.scan(md, {}, cutoff)
+        sigs = family.scan(_with_test_ids(md), {}, cutoff)
 
         for s in sigs:
             assert s.signal_date <= cutoff
