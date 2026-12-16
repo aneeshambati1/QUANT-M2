@@ -11,6 +11,12 @@ This roadmap is a delivery plan, not a claim that the listed capabilities alread
 5. **AI is bounded.** AI may extract source-grounded thesis features and governance flags. It cannot set weights, approve orders, select size, or bypass risk.
 6. **No performance claims without evidence.** Synthetic simulations are structural tests, not profitability evidence.
 
+## Architecture references
+
+- Canonical target design: [docs/architecture/target_architecture.md](architecture/target_architecture.md).
+- Proposed phased completion plan: [docs/implementation_plan.md](implementation_plan.md).
+- These are target-state documents, not implementation claims. The evidence register remains authoritative for tested repository capabilities.
+
 ## Delivery status at 2026-12-16
 
 Latest code-tested head: `a7db66de2782b778583f9578523ae567106431b0`. GitHub Actions push run [`49813855897`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49813855897): **1,183 passed, 1 skipped**; critical risk/execution job passed. `main` remains protected at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`.

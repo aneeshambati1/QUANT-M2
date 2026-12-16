@@ -67,7 +67,7 @@ pytest -v
 
 ## Architecture
 
-See `docs/architecture/` for the complete system design.
+See [the target architecture](docs/architecture/target_architecture.md) and [the completion plan](docs/implementation_plan.md). Current tested implementation status is tracked in [the evidence register](docs/evidence_register.md) and [the institutional roadmap](docs/institutional_build_roadmap.md).
 
 ## License
 
