@@ -11,15 +11,15 @@ def dt(y, m, d, h=18):
     return datetime(y, m, d, h, tzinfo=timezone.utc)
 
 
-def _ca(aid, iid, cat, ex, pub, num=2, den=1, successor=None, alloc_pct=None):
+def _ca(aid, iid, cat, ex, pub, num=2, den=1, successor=None, alloc_pct=None, revision=1, ingested=None):
     return ExtendedCorporateAction(
         action_id=aid, instrument_id=iid, issuer_id=None,
         action_type=cat, announced_at=pub, public_available_at=pub,
-        system_ingested_at=pub, ex_date=ex, record_date=ex,
+        system_ingested_at=ingested or pub, ex_date=ex, record_date=ex,
         effective_date=ex,
         ratio_numerator=num, ratio_denominator=den,
         demerger_allocation_pct=alloc_pct,
-        successor_instrument_id=successor, revision_id="v1")
+        successor_instrument_id=successor, revision_id=f"v{revision}", revision_number=revision)
 
 
 class TestExtendedCA:
@@ -58,3 +58,85 @@ class TestExtendedCA:
         tl.add(_ca("s2", "I1", ExtendedCAType.BONUS, date(2024,6,1), dt(2024,5,15), 3, 2))
         factor = tl.cumulative_adjustment_factor("I1", date(2024,7,1), dt(2024,7,1))
         assert factor == Decimal("3")
+
+
+def test_demerger_requires_an_explicit_allocation_instead_of_assuming_half():
+    with pytest.raises(ValueError, match="demerger_allocation_pct is required"):
+        _ca(
+            "dm-missing", "I1", ExtendedCAType.DEMERGER,
+            date(2024, 6, 1), dt(2024, 5, 15), successor="CHILD1",
+        )
+
+
+def test_demerger_allocation_must_be_within_zero_and_one():
+    with pytest.raises(ValueError, match=r"demerger_allocation_pct must be in \[0, 1\]"):
+        _ca(
+            "dm-bad", "I1", ExtendedCAType.DEMERGER,
+            date(2024, 6, 1), dt(2024, 5, 15), successor="CHILD1",
+            alloc_pct=Decimal("1.2"),
+        )
+
+
+def test_invalid_split_ratio_fails_closed():
+    with pytest.raises(ValueError, match="strictly positive"):
+        _ca(
+            "split-bad", "I1", ExtendedCAType.SPLIT,
+            date(2024, 6, 1), dt(2024, 5, 15), num=2, den=0,
+        )
+
+
+def test_system_ingestion_clock_must_be_before_cutoff():
+    tl = CorporateActionTimeline()
+    tl.add(_ca(
+        "split-late", "I1", ExtendedCAType.SPLIT,
+        date(2024, 6, 1), dt(2024, 5, 15), num=2, den=1,
+        ingested=dt(2024, 6, 21),
+    ))
+    assert tl.get_applicable("I1", date(2024, 6, 15), dt(2024, 6, 20)) == []
+    assert tl.get_applicable("I1", date(2024, 6, 15), dt(2024, 6, 22))[0].action_id == "split-late"
+
+
+def test_latest_known_revision_replaces_old_revision_before_ex_date_filter():
+    tl = CorporateActionTimeline()
+    tl.add(_ca(
+        "split-corrected", "I1", ExtendedCAType.SPLIT,
+        date(2024, 6, 1), dt(2024, 5, 15), num=2, den=1, revision=1,
+    ))
+    tl.add(_ca(
+        "split-corrected", "I1", ExtendedCAType.SPLIT,
+        date(2024, 7, 1), dt(2024, 6, 20), num=3, den=1, revision=2,
+    ))
+    before_correction = tl.get_applicable(
+        "I1", date(2024, 6, 15), dt(2024, 6, 1)
+    )
+    after_correction = tl.get_applicable(
+        "I1", date(2024, 6, 15), dt(2024, 6, 25)
+    )
+    assert len(before_correction) == 1
+    assert before_correction[0].revision_number == 1
+    assert after_correction == []
+    assert tl.cumulative_adjustment_factor(
+        "I1", date(2024, 6, 15), dt(2024, 6, 25)
+    ) == Decimal("1")
+
+
+def test_conflicting_payload_for_same_action_revision_is_rejected():
+    tl = CorporateActionTimeline()
+    first = _ca(
+        "same-action", "I1", ExtendedCAType.SPLIT,
+        date(2024, 6, 1), dt(2024, 5, 15), num=2, den=1, revision=1,
+    )
+    conflicting = _ca(
+        "same-action", "I1", ExtendedCAType.SPLIT,
+        date(2024, 6, 1), dt(2024, 5, 15), num=3, den=1, revision=1,
+    )
+    tl.add(first)
+    with pytest.raises(ValueError, match="conflicting payloads"):
+        tl.add(conflicting)
+
+
+def test_naive_decision_cutoff_is_rejected():
+    tl = CorporateActionTimeline()
+    tl.add(_ca("s1", "I1", ExtendedCAType.SPLIT, date(2024, 6, 1), dt(2024, 5, 15)))
+    with pytest.raises(ValueError, match="timezone-aware"):
+        tl.get_applicable("I1", date(2024, 6, 15), datetime(2024, 6, 20))

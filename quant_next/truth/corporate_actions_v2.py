@@ -57,16 +57,44 @@ class ExtendedCorporateAction:
     source_hash: Optional[str] = None
     revision_id: str = ""
     description: str = ""
+    revision_number: int = 1
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "action_type", ExtendedCAType(self.action_type))
+        if not self.action_id.strip() or not self.instrument_id.strip():
+            raise ValueError("corporate-action and instrument IDs are required")
+        if self.revision_number < 1:
+            raise ValueError("revision_number must be positive")
+        if self.system_ingested_at.tzinfo is None or self.system_ingested_at.utcoffset() is None:
+            raise ValueError("system_ingested_at must be timezone-aware")
+        for field_name in ("public_available_at", "announced_at"):
+            value = getattr(self, field_name)
+            if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+                raise ValueError(f"{field_name} must be timezone-aware")
+        if self.public_available_at is not None and self.system_ingested_at < self.public_available_at:
+            raise ValueError("system_ingested_at cannot precede public_available_at")
+        if self.action_type in (ExtendedCAType.SPLIT, ExtendedCAType.BONUS):
+            if self.ratio_numerator <= 0 or self.ratio_denominator <= 0:
+                raise ValueError("split/bonus ratios must be strictly positive")
+        if self.action_type == ExtendedCAType.DEMERGER:
+            if self.demerger_allocation_pct is None:
+                raise ValueError("demerger_allocation_pct is required; no default allocation is assumed")
+            if not Decimal("0") <= self.demerger_allocation_pct <= Decimal("1"):
+                raise ValueError("demerger_allocation_pct must be in [0, 1]")
 
     def was_known_by(self, cutoff: datetime) -> bool:
+        if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+            raise ValueError("decision_cutoff must be timezone-aware")
         if self.public_available_at is None:
             return False
-        return self.public_available_at <= cutoff
+        cutoff_utc = cutoff.astimezone(timezone.utc)
+        return (
+            self.public_available_at.astimezone(timezone.utc) <= cutoff_utc
+            and self.system_ingested_at.astimezone(timezone.utc) <= cutoff_utc
+        )
 
     def price_adjustment_factor(self) -> Decimal:
         if self.action_type in (ExtendedCAType.SPLIT, ExtendedCAType.BONUS):
-            if self.ratio_denominator == 0:
-                return Decimal("1")
             return Decimal(self.ratio_numerator) / Decimal(self.ratio_denominator)
         return Decimal("1")
 
@@ -80,7 +108,9 @@ class ExtendedCorporateAction:
     def demerger_cost_allocation(self, original_cost: Decimal) -> Dict[str, Decimal]:
         if self.action_type != ExtendedCAType.DEMERGER:
             return {"original": original_cost}
-        alloc = self.demerger_allocation_pct or Decimal("0.5")
+        if self.demerger_allocation_pct is None:
+            raise ValueError("demerger cost allocation has not been verified")
+        alloc = self.demerger_allocation_pct
         parent_cost = original_cost * (Decimal("1") - alloc)
         child_cost = original_cost * alloc
         result: Dict[str, Decimal] = {"parent": parent_cost}
@@ -100,21 +130,42 @@ class CorporateActionTimeline:
     def add(self, ca: ExtendedCorporateAction) -> None:
         key = ca.instrument_id
         existing = self._actions.get(key, [])
-        if any(a.action_id == ca.action_id and a.revision_id == ca.revision_id for a in existing):
-            return
+        same_revision = [
+            action for action in existing
+            if action.action_id == ca.action_id
+            and action.revision_number == ca.revision_number
+        ]
+        if same_revision:
+            if same_revision[0] == ca:
+                return
+            raise ValueError(
+                f"conflicting payloads for corporate action {ca.action_id} revision {ca.revision_number}"
+            )
         self._actions[key] = existing + [ca]
 
     def get_applicable(self, instrument_id: str, trade_date: date,
                        decision_cutoff: datetime) -> List[ExtendedCorporateAction]:
         actions = self._actions.get(instrument_id, [])
-        applicable = []
+        known_by_id: Dict[str, List[ExtendedCorporateAction]] = {}
         for ca in actions:
-            if not ca.was_known_by(decision_cutoff):
-                continue
-            if ca.ex_date is not None and ca.ex_date > trade_date:
-                continue
-            applicable.append(ca)
-        return sorted(applicable, key=lambda c: c.ex_date or date.min)
+            if ca.was_known_by(decision_cutoff):
+                known_by_id.setdefault(ca.action_id, []).append(ca)
+
+        # Resolve latest revision before applying ex-date. A correction may move
+        # or cancel an action; filtering first would leak the old revision.
+        selected: List[ExtendedCorporateAction] = []
+        for action_id, revisions in known_by_id.items():
+            highest = max(item.revision_number for item in revisions)
+            latest = [item for item in revisions if item.revision_number == highest]
+            if len(latest) != 1:
+                raise ValueError(f"ambiguous latest revision for corporate action {action_id}")
+            selected.append(latest[0])
+
+        applicable = [
+            ca for ca in selected
+            if ca.ex_date is not None and ca.ex_date <= trade_date
+        ]
+        return sorted(applicable, key=lambda c: (c.ex_date or date.min, c.action_id))
 
     def cumulative_adjustment_factor(self, instrument_id: str, trade_date: date,
                                       decision_cutoff: datetime) -> Decimal:
