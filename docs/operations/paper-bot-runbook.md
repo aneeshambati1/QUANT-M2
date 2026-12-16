@@ -1,0 +1,117 @@
+# QUANT-M2 Paper Bot Operations
+
+This runbook is for the **paper-only** operational runner. The data/forecast
+producer must prepare one JSON input bundle per exchange session. The runner
+validates it, constructs the joint scenario set, sizes the portfolio, submits
+risk-authorised paper orders, and writes a session report.
+
+## 1. Install and inspect
+
+~~~bash
+python -m pip install -e ".[dev]"
+python -m quant_next.bot --help
+~~~
+
+Copy and review `configs/paper_bot.yaml`. The sample settings are bounded by
+the independent RiskAuthority; the bot does not edit the hard risk limits.
+
+## 2. Prepare a session bundle
+
+Create a JSON file with this top-level shape:
+
+~~~json
+{
+  "schema_version": 1,
+  "exchange": "NSE",
+  "as_of": "2026-12-16T15:30:00+05:30",
+  "quotes": [],
+  "forecasts": [],
+  "return_panel": {
+    "snapshot_id": "UUID",
+    "cutoff_at": "2026-12-16T15:00:00+05:30",
+    "provenance_ref": "licensed-provider:snapshot-reference",
+    "instrument_ids": [],
+    "observations": []
+  },
+  "sectors": {},
+  "tax_cost_rate_on_sales": {}
+}
+~~~
+
+Each quote entry must include `security_id`, `symbol`, `exchange`,
+timezone-aware `timestamp`, `last_price`, `bid`, `ask`, integer
+`volume`, decimal `volatility`, and optional `tick_size`.
+
+Each forecast entry must include the instrument UUID, timezone-aware cutoff,
+model/feature versions, snapshot UUID, data grade, out-of-distribution score,
+round-trip cost and one or more horizon forecasts. Every horizon needs the
+five ordered quantiles (5/25/50/75/95), expected shortfall, probability positive,
+duration distribution and chronological calibration record. The sample
+configuration trades on a 63-session horizon; the forecast must contain that
+horizon, at least the configured calibration sample count, and reported
+conformal vs nominal coverage.
+
+The return panel must include the exact same stable instrument UUIDs as the
+quotes and forecasts. Each observation contains a unique ascending exchange
+session date, cash return and a return for every instrument. Missing data must
+not be filled with zero. All return values are simple decimal returns:
+`0.01` means 1%.
+
+`sectors` maps instrument UUIDs to sector labels. The
+`tax_cost_rate_on_sales` map is required for every incumbent position; values
+are fractions of market value sold. Do not omit this input for held positions.
+
+Use strings for decimal fields and ISO-8601 timestamps with timezone offsets.
+The runner rejects stale quotes, future timestamps, incomplete coverage,
+invalid calibration, out-of-order return rows and non-session dates.
+
+## 3. Run one paper session
+
+Supply the official NSE/BSE holiday CSV for the period represented in the
+return panel and the current decision session. The CSV must contain a date
+column in ISO format. The operator is responsible for supplying the complete,
+official file; the run report records its SHA-256 digest.
+
+~~~bash
+python -m quant_next.bot run \
+  --bundle data/paper-cycle.json \
+  --calendar-csv data/nse-holidays.csv \
+  --calendar-date-column date \
+  --config configs/paper_bot.yaml \
+  --initial-cash 1000000 \
+  --state-dir state/paper \
+  --report-dir reports/paper
+~~~
+
+The first invocation creates the paper execution journal and runtime
+manifest. Subsequent sessions must use the same starting cash and the same
+state directory. The runner replays accepted fills from the journal and
+reconstructs pending order metadata after restart. A missing manifest,
+changed starting cash, duplicate session or broken accounting reconciliation
+stops the run rather than guessing.
+
+## 4. Inspect the paper account
+
+~~~bash
+python -m quant_next.bot status \
+  --state-dir state/paper \
+  --initial-cash 1000000
+~~~
+
+Each run writes `reports/paper/paper-session-YYYY-MM-DD.json` with NAV,
+scenario/optimisation metrics, target holdings, submitted orders, risk status,
+input provenance and calendar hash.
+
+## Important limitations
+
+- The operator supplies licensed exchange quotes, adjusted PIT return history,
+  calibrated forecasts, sector classification and tax-on-sale estimates.
+  The CLI is an execution runtime, not a market-data subscription or a model
+  training service.
+- The default paper broker uses a simplified, unverified fee estimate unless
+  an effective-dated fee schedule is configured in code. Paper P&L is not a
+  broker-reconciled performance record.
+- The paper broker is a daily-bar fill proxy. It is not an exchange order
+  gateway and must not be treated as evidence of live execution quality.
+- This runner has no live broker credentials or live order path. Do not use it
+  to trade real money.

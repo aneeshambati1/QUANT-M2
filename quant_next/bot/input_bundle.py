@@ -1,0 +1,314 @@
+"""Strict JSON input contract for one operational paper-trading cycle."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any, Mapping, Tuple
+from uuid import UUID
+
+from quant_next.discovery.forecast import (
+    CalibrationMetrics,
+    DistributionalForecast,
+    DurationDistribution,
+    ForecastDataGrade,
+    HorizonForecast,
+    QuantileEstimate,
+)
+from quant_next.bot.paper_bot import PaperMarketQuote
+from quant_next.portfolio.scenario_generation import (
+    HistoricalReturnObservation,
+    PITHistoricalReturnPanel,
+)
+
+
+class PaperBundleError(ValueError):
+    """The operator-supplied paper-cycle JSON is invalid."""
+
+
+@dataclass(frozen=True)
+class PaperCycleBundle:
+    exchange: str
+    as_of: datetime
+    quotes: Tuple[PaperMarketQuote, ...]
+    forecasts: Tuple[DistributionalForecast, ...]
+    return_panel: PITHistoricalReturnPanel
+    sector_by_security: Mapping[UUID, str]
+    tax_cost_rate_on_sales: Mapping[UUID, Decimal]
+
+
+def _mapping(value: Any, label: str) -> Mapping[str, Any]:
+    if not isinstance(value, dict):
+        raise PaperBundleError(f"{label} must be a JSON object")
+    return value
+
+
+def _list(value: Any, label: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise PaperBundleError(f"{label} must be a JSON array")
+    return value
+
+
+def _required(obj: Mapping[str, Any], key: str, label: str) -> Any:
+    if key not in obj:
+        raise PaperBundleError(f"{label}.{key} is required")
+    return obj[key]
+
+
+def _decimal(value: Any, label: str) -> Decimal:
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise PaperBundleError(f"{label} must be a decimal number") from exc
+    if not result.is_finite():
+        raise PaperBundleError(f"{label} must be finite")
+    return result
+
+
+def _date(value: Any, label: str) -> date:
+    try:
+        return date.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise PaperBundleError(f"{label} must be an ISO date (YYYY-MM-DD)") from exc
+
+
+def _datetime(value: Any, label: str) -> datetime:
+    try:
+        result = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError) as exc:
+        raise PaperBundleError(f"{label} must be an ISO-8601 timestamp") from exc
+    if result.tzinfo is None or result.utcoffset() is None:
+        raise PaperBundleError(f"{label} must include a timezone offset")
+    return result
+
+
+def _uuid(value: Any, label: str) -> UUID:
+    try:
+        return UUID(str(value))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise PaperBundleError(f"{label} must be a UUID") from exc
+
+
+def _optional_decimal(obj: Mapping[str, Any], key: str, label: str):
+    if obj.get(key) is None:
+        return None
+    return _decimal(obj[key], f"{label}.{key}")
+
+
+def _parse_quote(raw: Any, index: int) -> PaperMarketQuote:
+    label = f"quotes[{index}]"
+    obj = _mapping(raw, label)
+    return PaperMarketQuote(
+        security_id=_uuid(_required(obj, "security_id", label), f"{label}.security_id"),
+        symbol=str(_required(obj, "symbol", label)),
+        exchange=str(_required(obj, "exchange", label)),
+        timestamp=_datetime(_required(obj, "timestamp", label), f"{label}.timestamp"),
+        last_price=_decimal(_required(obj, "last_price", label), f"{label}.last_price"),
+        bid=_decimal(_required(obj, "bid", label), f"{label}.bid"),
+        ask=_decimal(_required(obj, "ask", label), f"{label}.ask"),
+        volume=int(_required(obj, "volume", label)),
+        volatility=_decimal(_required(obj, "volatility", label), f"{label}.volatility"),
+        tick_size=_decimal(obj.get("tick_size", "0.05"), f"{label}.tick_size"),
+    )
+
+
+def _parse_calibration(raw: Any, label: str):
+    if raw is None:
+        return None
+    obj = _mapping(raw, label)
+    return CalibrationMetrics(
+        sample_count=int(_required(obj, "sample_count", label)),
+        calibrated=bool(_required(obj, "calibrated", label)),
+        method=str(_required(obj, "method", label)),
+        training_cutoff=_date(_required(obj, "training_cutoff", label), f"{label}.training_cutoff"),
+        evaluation_start=_date(_required(obj, "evaluation_start", label), f"{label}.evaluation_start"),
+        evaluation_end=_date(_required(obj, "evaluation_end", label), f"{label}.evaluation_end"),
+        brier_score=_optional_decimal(obj, "brier_score", label),
+        conformal_interval_coverage=_optional_decimal(
+            obj, "conformal_interval_coverage", label
+        ),
+        nominal_interval_coverage=_optional_decimal(
+            obj, "nominal_interval_coverage", label
+        ),
+        mean_absolute_calibration_error=_optional_decimal(
+            obj, "mean_absolute_calibration_error", label
+        ),
+    )
+
+
+def _parse_horizon(raw: Any, index: int, forecast_label: str) -> HorizonForecast:
+    label = f"{forecast_label}.horizons[{index}]"
+    obj = _mapping(raw, label)
+    duration_raw = _mapping(_required(obj, "duration", label), f"{label}.duration")
+    duration = DurationDistribution(
+        expected_sessions=_decimal(
+            _required(duration_raw, "expected_sessions", f"{label}.duration"),
+            f"{label}.duration.expected_sessions",
+        ),
+        q10_sessions=_decimal(
+            _required(duration_raw, "q10_sessions", f"{label}.duration"),
+            f"{label}.duration.q10_sessions",
+        ),
+        q50_sessions=_decimal(
+            _required(duration_raw, "q50_sessions", f"{label}.duration"),
+            f"{label}.duration.q50_sessions",
+        ),
+        q90_sessions=_decimal(
+            _required(duration_raw, "q90_sessions", f"{label}.duration"),
+            f"{label}.duration.q90_sessions",
+        ),
+        probability_thesis_invalidated_before_horizon=_optional_decimal(
+            duration_raw, "probability_thesis_invalidated_before_horizon",
+            f"{label}.duration",
+        ),
+    )
+    quantiles = tuple(
+        QuantileEstimate(
+            level=_decimal(_required(_mapping(point, f"{label}.quantiles[{i}]"), "level", f"{label}.quantiles[{i}]"), f"{label}.quantiles[{i}].level"),
+            value=_decimal(_required(_mapping(point, f"{label}.quantiles[{i}]"), "value", f"{label}.quantiles[{i}]"), f"{label}.quantiles[{i}].value"),
+        )
+        for i, point in enumerate(_list(_required(obj, "quantiles", label), f"{label}.quantiles"))
+    )
+    return HorizonForecast(
+        horizon_sessions=int(_required(obj, "horizon_sessions", label)),
+        expected_return=_decimal(_required(obj, "expected_return", label), f"{label}.expected_return"),
+        median_return=_decimal(_required(obj, "median_return", label), f"{label}.median_return"),
+        quantiles=quantiles,
+        expected_shortfall_05=_decimal(
+            _required(obj, "expected_shortfall_05", label), f"{label}.expected_shortfall_05"
+        ),
+        probability_positive=_decimal(
+            _required(obj, "probability_positive", label), f"{label}.probability_positive"
+        ),
+        duration=duration,
+        calibration=_parse_calibration(obj.get("calibration"), f"{label}.calibration"),
+        probability_right_tail=_optional_decimal(obj, "probability_right_tail", label),
+        right_tail_threshold=_optional_decimal(obj, "right_tail_threshold", label),
+    )
+
+
+def _parse_forecast(raw: Any, index: int) -> DistributionalForecast:
+    label = f"forecasts[{index}]"
+    obj = _mapping(raw, label)
+    try:
+        grade = ForecastDataGrade(str(_required(obj, "data_grade", label)))
+    except ValueError as exc:
+        raise PaperBundleError(
+            f"{label}.data_grade must be one of {[item.value for item in ForecastDataGrade]}"
+        ) from exc
+    horizons = tuple(
+        _parse_horizon(item, i, label)
+        for i, item in enumerate(_list(_required(obj, "horizons", label), f"{label}.horizons"))
+    )
+    forecast_values = dict(
+        instrument_id=_uuid(_required(obj, "instrument_id", label), f"{label}.instrument_id"),
+        cutoff_at=_datetime(_required(obj, "cutoff_at", label), f"{label}.cutoff_at"),
+        model_version=str(_required(obj, "model_version", label)),
+        feature_version=str(_required(obj, "feature_version", label)),
+        snapshot_id=_uuid(_required(obj, "snapshot_id", label), f"{label}.snapshot_id"),
+        data_grade=grade,
+        out_of_distribution_score=_decimal(
+            _required(obj, "out_of_distribution_score", label),
+            f"{label}.out_of_distribution_score",
+        ),
+        estimated_round_trip_cost=_decimal(
+            _required(obj, "estimated_round_trip_cost", label),
+            f"{label}.estimated_round_trip_cost",
+        ),
+        horizons=horizons,
+        invalidation_triggers=tuple(str(x) for x in obj.get("invalidation_triggers", [])),
+    )
+    if obj.get("forecast_id") is not None:
+        forecast_values["forecast_id"] = _uuid(obj["forecast_id"], f"{label}.forecast_id")
+    return DistributionalForecast(**forecast_values)
+
+
+def _parse_panel(raw: Any) -> PITHistoricalReturnPanel:
+    label = "return_panel"
+    obj = _mapping(raw, label)
+    instrument_ids = tuple(
+        _uuid(item, f"{label}.instrument_ids[{i}]")
+        for i, item in enumerate(_list(_required(obj, "instrument_ids", label), f"{label}.instrument_ids"))
+    )
+    observations = []
+    for index, raw_row in enumerate(_list(_required(obj, "observations", label), f"{label}.observations")):
+        row_label = f"{label}.observations[{index}]"
+        row = _mapping(raw_row, row_label)
+        raw_returns = _mapping(
+            _required(row, "instrument_returns", row_label),
+            f"{row_label}.instrument_returns",
+        )
+        parsed_returns = {
+            _uuid(key, f"{row_label}.instrument_returns key"):
+                _decimal(value, f"{row_label}.instrument_returns[{key}]")
+            for key, value in raw_returns.items()
+        }
+        observations.append(HistoricalReturnObservation(
+            session_date=_date(_required(row, "session_date", row_label), f"{row_label}.session_date"),
+            cash_return=_decimal(_required(row, "cash_return", row_label), f"{row_label}.cash_return"),
+            instrument_returns=parsed_returns,
+        ))
+    return PITHistoricalReturnPanel(
+        snapshot_id=_uuid(_required(obj, "snapshot_id", label), f"{label}.snapshot_id"),
+        cutoff_at=_datetime(_required(obj, "cutoff_at", label), f"{label}.cutoff_at"),
+        provenance_ref=str(_required(obj, "provenance_ref", label)),
+        instrument_ids=instrument_ids,
+        observations=tuple(observations),
+    )
+
+
+def load_paper_cycle_bundle(path: str | Path) -> PaperCycleBundle:
+    """Read and validate a JSON bundle prepared by the licensed data/model layer."""
+    bundle_path = Path(path)
+    try:
+        raw = json.loads(bundle_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise PaperBundleError(f"cannot read bundle {bundle_path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise PaperBundleError(
+            f"bundle is not valid JSON (line {exc.lineno}, column {exc.colno})"
+        ) from exc
+
+    obj = _mapping(raw, "bundle")
+    if int(_required(obj, "schema_version", "bundle")) != 1:
+        raise PaperBundleError("unsupported bundle schema_version; expected 1")
+    exchange = str(_required(obj, "exchange", "bundle")).strip().upper()
+    if exchange not in {"NSE", "BSE"}:
+        raise PaperBundleError("exchange must be NSE or BSE")
+    as_of = _datetime(_required(obj, "as_of", "bundle"), "bundle.as_of")
+    quotes = tuple(
+        _parse_quote(item, i)
+        for i, item in enumerate(_list(_required(obj, "quotes", "bundle"), "bundle.quotes"))
+    )
+    forecasts = tuple(
+        _parse_forecast(item, i)
+        for i, item in enumerate(_list(_required(obj, "forecasts", "bundle"), "bundle.forecasts"))
+    )
+    panel = _parse_panel(_required(obj, "return_panel", "bundle"))
+    sectors_raw = _mapping(obj.get("sectors", {}), "bundle.sectors")
+    tax_raw = _mapping(obj.get("tax_cost_rate_on_sales", {}), "bundle.tax_cost_rate_on_sales")
+    sectors = {
+        _uuid(key, "bundle.sectors key"): str(value)
+        for key, value in sectors_raw.items()
+    }
+    taxes = {
+        _uuid(key, "bundle.tax_cost_rate_on_sales key"):
+            _decimal(value, f"bundle.tax_cost_rate_on_sales[{key}]")
+        for key, value in tax_raw.items()
+    }
+    for index, quote in enumerate(quotes):
+        if quote.exchange != exchange:
+            raise PaperBundleError(
+                f"quotes[{index}] exchange {quote.exchange} does not match bundle exchange {exchange}"
+            )
+    return PaperCycleBundle(
+        exchange=exchange,
+        as_of=as_of,
+        quotes=quotes,
+        forecasts=forecasts,
+        return_panel=panel,
+        sector_by_security=sectors,
+        tax_cost_rate_on_sales=taxes,
+    )

@@ -1,0 +1,174 @@
+"""Input-bundle and operator CLI contract tests."""
+import json
+from dataclasses import replace
+from datetime import date, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+
+from quant_next.bot.cli import _validate_calendar, build_parser
+from quant_next.bot.input_bundle import PaperBundleError, load_paper_cycle_bundle
+from quant_next.portfolio.scenario_generation import (
+    HistoricalReturnObservation,
+    PITHistoricalReturnPanel,
+)
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _bundle_payload():
+    instrument_id = str(uuid4())
+    snapshot_id = str(uuid4())
+    return {
+        "schema_version": 1,
+        "exchange": "NSE",
+        "as_of": "2025-01-03T15:30:00+05:30",
+        "quotes": [{
+            "security_id": instrument_id,
+            "symbol": "TEST",
+            "exchange": "NSE",
+            "timestamp": "2025-01-03T15:29:30+05:30",
+            "last_price": "100.00",
+            "bid": "99.95",
+            "ask": "100.05",
+            "volume": 100000,
+            "volatility": "0.02",
+            "tick_size": "0.05",
+        }],
+        "forecasts": [{
+            "instrument_id": instrument_id,
+            "cutoff_at": "2025-01-03T15:00:00+05:30",
+            "model_version": "calibrated-v1",
+            "feature_version": "pit-features-v1",
+            "snapshot_id": snapshot_id,
+            "data_grade": "verified_pit",
+            "out_of_distribution_score": "0.05",
+            "estimated_round_trip_cost": "0.001",
+            "horizons": [{
+                "horizon_sessions": 63,
+                "expected_return": "0.06",
+                "median_return": "0.06",
+                "quantiles": [
+                    {"level": "0.05", "value": "-0.08"},
+                    {"level": "0.25", "value": "-0.02"},
+                    {"level": "0.50", "value": "0.06"},
+                    {"level": "0.75", "value": "0.10"},
+                    {"level": "0.95", "value": "0.16"},
+                ],
+                "expected_shortfall_05": "-0.12",
+                "probability_positive": "0.65",
+                "duration": {
+                    "expected_sessions": "63",
+                    "q10_sessions": "21",
+                    "q50_sessions": "63",
+                    "q90_sessions": "126",
+                },
+                "calibration": {
+                    "sample_count": 250,
+                    "calibrated": True,
+                    "method": "chronological_oof_plus_conformal",
+                    "training_cutoff": "2023-12-31",
+                    "evaluation_start": "2024-01-01",
+                    "evaluation_end": "2024-12-31",
+                    "conformal_interval_coverage": "0.90",
+                    "nominal_interval_coverage": "0.90",
+                    "brier_score": "0.19",
+                },
+            }],
+        }],
+        "return_panel": {
+            "snapshot_id": snapshot_id,
+            "cutoff_at": "2025-01-03T15:00:00+05:30",
+            "provenance_ref": "licensed-provider:snapshot-123",
+            "instrument_ids": [instrument_id],
+            "observations": [{
+                "session_date": "2025-01-02",
+                "cash_return": "0.0001",
+                "instrument_returns": {instrument_id: "0.01"},
+            }],
+        },
+        "sectors": {instrument_id: "TECH"},
+        "tax_cost_rate_on_sales": {},
+    }
+
+
+def test_bundle_loader_builds_typed_paper_cycle_inputs(tmp_path):
+    bundle_path = tmp_path / "paper-cycle.json"
+    bundle_path.write_text(json.dumps(_bundle_payload()), encoding="utf-8")
+
+    bundle = load_paper_cycle_bundle(bundle_path)
+
+    assert bundle.exchange == "NSE"
+    assert bundle.as_of.isoformat() == "2025-01-03T15:30:00+05:30"
+    assert len(bundle.quotes) == 1
+    assert bundle.quotes[0].symbol == "TEST"
+    assert len(bundle.forecasts) == 1
+    assert bundle.forecasts[0].horizon(63).calibration.sample_count == 250
+    assert len(bundle.return_panel.observations) == 1
+    assert bundle.return_panel.observations[0].instrument_returns
+    assert list(bundle.sector_by_security.values()) == ["TECH"]
+
+
+def test_bundle_loader_rejects_timezone_naive_decision_time(tmp_path):
+    payload = _bundle_payload()
+    payload["as_of"] = "2025-01-03T15:30:00"
+    bundle_path = tmp_path / "paper-cycle.json"
+    bundle_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(PaperBundleError, match="timezone"):
+        load_paper_cycle_bundle(bundle_path)
+
+
+def test_bundle_loader_rejects_unknown_schema_version(tmp_path):
+    payload = _bundle_payload()
+    payload["schema_version"] = 2
+    bundle_path = tmp_path / "paper-cycle.json"
+    bundle_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(PaperBundleError, match="schema_version"):
+        load_paper_cycle_bundle(bundle_path)
+
+
+def test_calendar_validation_checks_weekends_and_records_hash(tmp_path):
+    bundle_path = tmp_path / "paper-cycle.json"
+    bundle_path.write_text(json.dumps(_bundle_payload()), encoding="utf-8")
+    bundle = load_paper_cycle_bundle(bundle_path)
+    calendar_path = tmp_path / "nse-holidays.csv"
+    calendar_path.write_text("date\n2025-01-01\n", encoding="utf-8")
+
+    digest = _validate_calendar(bundle, calendar_path, "date")
+    assert len(digest) == 64
+
+    weekend_panel = PITHistoricalReturnPanel(
+        snapshot_id=bundle.return_panel.snapshot_id,
+        cutoff_at=bundle.return_panel.cutoff_at,
+        provenance_ref="test:weekend",
+        instrument_ids=bundle.return_panel.instrument_ids,
+        observations=(
+            HistoricalReturnObservation(
+                session_date=date(2024, 12, 28),
+                cash_return=Decimal("0"),
+                instrument_returns={
+                    bundle.return_panel.instrument_ids[0]: Decimal("0")
+                },
+            ),
+        ),
+    )
+    weekend_bundle = replace(bundle, return_panel=weekend_panel)
+    with pytest.raises(ValueError, match="not recognized"):
+        _validate_calendar(weekend_bundle, calendar_path, "date")
+
+
+def test_operator_cli_exposes_run_and_status_commands():
+    parser = build_parser()
+    run_args = parser.parse_args([
+        "run",
+        "--bundle", "cycle.json",
+        "--calendar-csv", "nse-holidays.csv",
+    ])
+    status_args = parser.parse_args(["status"])
+
+    assert run_args.command == "run"
+    assert run_args.initial_cash == Decimal("1000000")
+    assert status_args.command == "status"

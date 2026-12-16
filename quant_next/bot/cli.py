@@ -1,0 +1,349 @@
+"""Command-line runner for one-session QUANT-M2 paper trading."""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import yaml
+
+from quant_next.bot.input_bundle import PaperBundleError, load_paper_cycle_bundle
+from quant_next.bot.paper_bot import PaperBotConfig, PaperTradingBot
+from quant_next.paper.trading_engine import PaperTradingEngine
+from quant_next.truth.exchange_calendar import CalendarGrade, ExchangeCalendar
+
+logger = logging.getLogger("quant_next.bot")
+
+
+def _decimal_argument(value: str) -> Decimal:
+    try:
+        result = Decimal(value)
+    except InvalidOperation as exc:
+        raise argparse.ArgumentTypeError("must be a decimal number") from exc
+    if not result.is_finite() or result <= 0:
+        raise argparse.ArgumentTypeError("must be positive and finite")
+    return result
+
+
+def _load_config(path: Path | None) -> PaperBotConfig:
+    if path is None:
+        return PaperBotConfig()
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except OSError as exc:
+        raise ValueError(f"cannot read config {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ValueError("config root must be a YAML object")
+    values = raw.get("paper_bot", raw)
+    if not isinstance(values, dict):
+        raise ValueError("paper_bot config must be a YAML object")
+    allowed = {
+        "horizon_sessions", "scenario_count", "block_length",
+        "minimum_history_sessions", "scenario_seed",
+        "max_quote_age_seconds", "max_forecast_age_seconds", "max_panel_age_seconds",
+        "min_cash_reserve", "max_sector_weight", "max_position_weight",
+        "max_positions", "risk_aversion", "cvar_level",
+        "minimum_calibration_samples", "maximum_ood_score", "minimum_order_value",
+    }
+    unknown = sorted(set(values) - allowed)
+    if unknown:
+        raise ValueError(f"unknown paper_bot config keys: {', '.join(unknown)}")
+    kwargs: dict[str, Any] = {}
+    for key, value in values.items():
+        if key in {"max_quote_age_seconds", "max_forecast_age_seconds", "max_panel_age_seconds"}:
+            if isinstance(value, bool) or float(value) <= 0:
+                raise ValueError(f"{key} must be positive")
+            kwargs[{
+                "max_quote_age_seconds": "max_quote_age",
+                "max_forecast_age_seconds": "max_forecast_age",
+                "max_panel_age_seconds": "max_panel_age",
+            }[key]] = timedelta(seconds=float(value))
+        elif key in {
+            "min_cash_reserve", "max_sector_weight", "max_position_weight",
+            "risk_aversion", "cvar_level", "maximum_ood_score", "minimum_order_value",
+        }:
+            kwargs[key] = Decimal(str(value))
+        else:
+            kwargs[key] = int(value)
+    return PaperBotConfig(**kwargs)
+
+
+def _validate_calendar(bundle, calendar_csv: Path, date_column: str) -> str:
+    calendar = ExchangeCalendar(exchange=bundle.exchange)
+    digest = calendar.load_holiday_csv(
+        calendar_csv,
+        date_column=date_column,
+        source_id=f"operator-supplied-official-{bundle.exchange}-calendar:{calendar_csv.name}",
+        grade=CalendarGrade.VERIFIED_OFFICIAL,
+        note="Operator-declared official exchange holiday file; hash recorded in session report.",
+    )
+    if not calendar.holidays:
+        raise ValueError("holiday calendar contains no holiday dates; refusing weekend-only coverage")
+    session_dates = [row.session_date for row in bundle.return_panel.observations]
+    session_dates.append(bundle.as_of.date())
+    closed = sorted({day for day in session_dates if not calendar.is_trading_day(day)})
+    if closed:
+        preview = ", ".join(day.isoformat() for day in closed[:10])
+        raise ValueError(
+            f"bundle contains dates not recognized as {bundle.exchange} trading sessions: {preview}"
+        )
+    return digest
+
+
+def _manifest_paths(state_dir: Path) -> tuple[Path, Path]:
+    return state_dir / "paper-execution.sqlite", state_dir / "runtime-manifest.json"
+
+
+def _read_manifest(path: Path, initial_cash: Decimal) -> dict[str, Any]:
+    journal_path = path.parent / "paper-execution.sqlite"
+    if path.exists():
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"runtime manifest is unreadable: {exc}") from exc
+        if manifest.get("schema_version") != 1:
+            raise ValueError("unsupported runtime manifest version")
+        if Decimal(str(manifest.get("initial_cash"))) != initial_cash:
+            raise ValueError(
+                "initial_cash differs from the existing paper account; "
+                "use the original starting amount or a new state directory"
+            )
+        return manifest
+    if journal_path.exists() and journal_path.stat().st_size > 0:
+        raise ValueError(
+            "execution journal exists but runtime manifest is missing; "
+            "refusing to guess the original starting cash"
+        )
+    return {
+        "schema_version": 1,
+        "initial_cash": str(initial_cash),
+        "last_completed_session": None,
+    }
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_suffix(path.suffix + ".tmp")
+    with temp_path.open("w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2, sort_keys=True, default=str)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp_path, path)
+
+
+def _cycle_report(result) -> dict[str, Any]:
+    optimization = result.optimization
+    return {
+        "schema_version": 1,
+        "execution_mode": "PAPER",
+        "trade_date": result.trade_date.isoformat(),
+        "nav_inr": str(result.nav),
+        "cash_weight": str(result.cash_weight),
+        "scenario_set_id": str(result.scenario_set_id),
+        "scenario_horizon_sessions": optimization.horizon_sessions,
+        "expected_terminal_wealth": str(optimization.expected_terminal_wealth),
+        "expected_log_wealth": str(optimization.expected_log_wealth),
+        "cvar_loss": str(optimization.cvar_loss),
+        "objective_value": str(optimization.objective_value),
+        "turnover_weight": str(optimization.turnover_weight),
+        "transaction_cost_weight": str(optimization.transaction_cost_weight),
+        "estimated_tax_cost_weight": str(optimization.estimated_tax_cost_weight),
+        "iterations": optimization.iterations,
+        "settlement": result.settlement.to_dict(),
+        "orders": [
+            {
+                "security_id": str(order.security_id),
+                "symbol": order.symbol,
+                "action": order.action,
+                "quantity": str(order.quantity),
+                "limit_price": str(order.limit_price),
+                "status": order.status,
+                "order_id": str(order.order_id) if order.order_id else None,
+                "reason": order.reason,
+            }
+            for order in result.orders
+        ],
+        "target_portfolio": [
+            {
+                "security_id": str(item.instrument_id),
+                "sector": item.sector,
+                "current_weight": str(item.current_weight),
+                "target_weight": str(item.target_weight),
+                "action": item.action,
+                "reason": item.reason,
+            }
+            for item in optimization.allocations
+        ],
+    }
+
+
+def run_paper_session(args: argparse.Namespace) -> int:
+    bundle = load_paper_cycle_bundle(args.bundle)
+    config = _load_config(args.config)
+    calendar_hash = _validate_calendar(bundle, args.calendar_csv, args.calendar_date_column)
+
+    state_dir = args.state_dir
+    state_dir.mkdir(parents=True, exist_ok=True)
+    journal_path, manifest_path = _manifest_paths(state_dir)
+    manifest = _read_manifest(manifest_path, args.initial_cash)
+    previous_session = manifest.get("last_completed_session")
+    if previous_session and bundle.as_of.date() <= date.fromisoformat(previous_session):
+        raise ValueError(
+            f"session {bundle.as_of.date()} is not after last completed session {previous_session}"
+        )
+
+    report_path = args.report_dir / f"paper-session-{bundle.as_of.date().isoformat()}.json"
+    if report_path.exists():
+        raise ValueError(f"report already exists for session {bundle.as_of.date()}: {report_path}")
+
+    engine = PaperTradingEngine(
+        initial_cash=args.initial_cash,
+        execution_journal_path=str(journal_path),
+    )
+    reconciliation = engine.portfolio.reconcile_accounting()
+    if reconciliation:
+        raise ValueError(
+            "execution journal accounting reconciliation failed: "
+            + "; ".join(reconciliation[:10])
+        )
+    if engine.portfolio.event_store.has_critical_failures():
+        raise ValueError("execution journal has unresolved critical accounting deliveries")
+
+    bot = PaperTradingBot(engine, config)
+    result = bot.run_cycle(
+        as_of=bundle.as_of,
+        quotes=bundle.quotes,
+        forecasts=bundle.forecasts,
+        return_panel=bundle.return_panel,
+        sector_by_security=bundle.sector_by_security,
+        tax_cost_rate_on_sales=bundle.tax_cost_rate_on_sales,
+    )
+
+    integrity_errors = engine.validate_state()
+    if integrity_errors:
+        raise ValueError(
+            "paper account failed post-session integrity checks: "
+            + "; ".join(integrity_errors[:10])
+        )
+
+    report = _cycle_report(result)
+    report["market_data"] = {
+        "exchange": bundle.exchange,
+        "quote_count": len(bundle.quotes),
+        "forecast_count": len(bundle.forecasts),
+        "return_observation_count": len(bundle.return_panel.observations),
+        "return_panel_snapshot_id": str(bundle.return_panel.snapshot_id),
+        "return_panel_provenance": bundle.return_panel.provenance_ref,
+        "calendar_grade": CalendarGrade.VERIFIED_OFFICIAL.value,
+        "calendar_sha256": calendar_hash,
+    }
+    report["account_health"] = {
+        "risk_halted": engine.portfolio.risk_authority.is_halted,
+        "risk_halt_reason": engine.portfolio.risk_authority.halt_reason,
+        "active_orders": len(engine.portfolio.order_manager.get_active_orders()),
+        "accounting_reconciliation": "passed",
+        "portfolio_integrity": "passed",
+    }
+    _write_json_atomic(report_path, report)
+    manifest.update({
+        "initial_cash": str(args.initial_cash),
+        "last_completed_session": result.trade_date.isoformat(),
+        "last_report": str(report_path),
+        "last_calendar_sha256": calendar_hash,
+        "execution_journal": str(journal_path),
+    })
+    _write_json_atomic(manifest_path, manifest)
+    print(json.dumps({"report": str(report_path), "result": report}, indent=2))
+    return 0
+
+
+def show_status(args: argparse.Namespace) -> int:
+    state_dir = args.state_dir
+    journal_path, manifest_path = _manifest_paths(state_dir)
+    if not journal_path.exists():
+        raise ValueError(f"no paper execution journal at {journal_path}")
+    manifest = _read_manifest(manifest_path, args.initial_cash)
+    engine = PaperTradingEngine(
+        initial_cash=args.initial_cash,
+        execution_journal_path=str(journal_path),
+    )
+    positions = engine.portfolio.get_positions()
+    status = {
+        "execution_mode": "PAPER",
+        "last_completed_session": manifest.get("last_completed_session"),
+        "journal_events": len(engine.portfolio.event_store.get_all_events()),
+        "active_orders": [
+            {
+                "order_id": str(order.order_id),
+                "security_id": str(order.security_id),
+                "side": order.side.value,
+                "remaining_quantity": str(order.remaining_quantity),
+                "status": order.status.value,
+            }
+            for order in engine.portfolio.order_manager.get_active_orders()
+        ],
+        "positions": {
+            str(security_id): {
+                "quantity": str(position["quantity"]),
+                "cost_basis": str(position["cost_basis"]),
+            }
+            for security_id, position in positions.items()
+        },
+        "settled_cash_inr": str(engine.portfolio.cash_ledger.get_position().settled_cash),
+        "available_cash_inr": str(engine.portfolio.available_cash),
+        "risk_halted": engine.portfolio.risk_authority.is_halted,
+        "accounting_reconciliation": engine.portfolio.reconcile_accounting(),
+    }
+    print(json.dumps(status, indent=2))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m quant_next.bot",
+        description="QUANT-M2 operational paper-trading runner (paper only).",
+    )
+    parser.add_argument("--log-level", default="INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR"))
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    run_parser = subparsers.add_parser("run", help="validate inputs and run one paper session")
+    run_parser.add_argument("--bundle", type=Path, required=True, help="JSON market/forecast bundle")
+    run_parser.add_argument("--calendar-csv", type=Path, required=True, help="official exchange holiday CSV")
+    run_parser.add_argument("--calendar-date-column", default="date")
+    run_parser.add_argument("--config", type=Path)
+    run_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))
+    run_parser.add_argument("--report-dir", type=Path, default=Path("reports/paper"))
+    run_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
+    run_parser.set_defaults(handler=run_paper_session)
+
+    status_parser = subparsers.add_parser("status", help="inspect the persisted paper account")
+    status_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))
+    status_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
+    status_parser.set_defaults(handler=show_status)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=getattr(logging, args.log_level),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    try:
+        return args.handler(args)
+    except (PaperBundleError, ValueError, OSError) as exc:
+        logger.error("Paper session stopped: %s", exc)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
