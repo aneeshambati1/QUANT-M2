@@ -163,3 +163,86 @@ class TestPaperBroker:
             assert result1['fill_price'] == result2['fill_price']
             assert result1['fill_quantity'] == result2['fill_quantity']
             assert result1['fees'] == result2['fees']
+
+
+    def test_limit_buy_never_fills_above_limit(self):
+        config = PaperBrokerConfig(
+            limit_fill_probability=Decimal('1'),
+            partial_fill_probability=Decimal('0'),
+            base_spread_bps=Decimal('0'),
+            base_slippage_bps=Decimal('0'),
+            slippage_uncertainty_bps=Decimal('0'),
+            impact_coefficient=Decimal('0'),
+            random_seed=7
+        )
+        broker = PaperBroker(config=config)
+        result = broker.simulate_fill(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal('100'),
+            limit_price=Decimal('99'),
+            reference_price=Decimal('100'),
+            daily_volume=100000,
+            volatility=Decimal('0')
+        )
+        assert result['filled'] is False
+
+    def test_limit_sell_never_fills_below_limit(self):
+        config = PaperBrokerConfig(
+            limit_fill_probability=Decimal('1'),
+            partial_fill_probability=Decimal('0'),
+            base_spread_bps=Decimal('0'),
+            base_slippage_bps=Decimal('0'),
+            slippage_uncertainty_bps=Decimal('0'),
+            impact_coefficient=Decimal('0'),
+            random_seed=7
+        )
+        broker = PaperBroker(config=config)
+        result = broker.simulate_fill(
+            security_id=self.security_id,
+            side=OrderSide.SELL,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal('100'),
+            limit_price=Decimal('101'),
+            reference_price=Decimal('100'),
+            daily_volume=100000,
+            volatility=Decimal('0')
+        )
+        assert result['filled'] is False
+
+    def test_marketable_limit_order_respects_price_cap(self):
+        config = PaperBrokerConfig(
+            limit_fill_probability=Decimal('1'),
+            partial_fill_probability=Decimal('0'),
+            base_spread_bps=Decimal('0'),
+            base_slippage_bps=Decimal('0'),
+            slippage_uncertainty_bps=Decimal('0'),
+            impact_coefficient=Decimal('0'),
+            random_seed=7
+        )
+        broker = PaperBroker(config=config)
+        buy = broker.simulate_fill(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal('100'),
+            limit_price=Decimal('101'),
+            reference_price=Decimal('100'),
+            daily_volume=100000,
+            volatility=Decimal('0')
+        )
+        sell = broker.simulate_fill(
+            security_id=self.security_id,
+            side=OrderSide.SELL,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal('100'),
+            limit_price=Decimal('99'),
+            reference_price=Decimal('100'),
+            daily_volume=100000,
+            volatility=Decimal('0')
+        )
+        assert buy['filled'] is True
+        assert buy['fill_price'] <= Decimal('101')
+        assert sell['filled'] is True
+        assert sell['fill_price'] >= Decimal('99')
