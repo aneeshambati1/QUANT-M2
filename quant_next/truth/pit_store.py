@@ -10,6 +10,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from uuid import uuid4
 import duckdb
 from quant_next.truth.pit_model import (
     PITRevision, TemporalMode, select_revision, reconstruct_history, to_utc,
@@ -264,6 +265,110 @@ class PersistentPITStore:
             f"INSERT INTO fact_eod_ohlcv_raw ({','.join(cols)}, row_fingerprint) "
             f"VALUES ({','.join(['?']*len(cols))}, ?)", vals + [fp])
         return True
+
+    def record_ingestion_run(
+        self,
+        run_id: Optional[str] = None,
+        source_id: str = "unknown",
+        started_at: Optional[datetime] = None,
+        finished_at: Optional[datetime] = None,
+        parser_version: Optional[str] = None,
+        schema_version: str = SCHEMA_VERSION,
+        files_seen: int = 0,
+        rows_ok: int = 0,
+        rows_error: int = 0,
+        git_commit: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> str:
+        """Create or finish an ingestion-run record (idempotent by run_id).
+
+        Counts and timestamps are operational evidence; a run with no rows is
+        still recorded. A repeated run_id updates its terminal counts/status but
+        cannot change the original start time or source identity.
+        """
+        if not source_id or not source_id.strip():
+            raise ValueError("source_id must be non-empty")
+        if min(files_seen, rows_ok, rows_error) < 0:
+            raise ValueError("ingestion counts cannot be negative")
+        run_id = run_id or uuid4().hex
+        started_at = started_at or datetime.now(timezone.utc)
+        if finished_at is not None and to_utc(finished_at) < to_utc(started_at):
+            raise ValueError("finished_at cannot precede started_at")
+
+        existing = self.con.execute(
+            "SELECT source_id, started_at FROM fact_ingestion_runs WHERE run_id=?",
+            [run_id],
+        ).fetchone()
+        if existing is None:
+            self.con.execute(
+                """INSERT INTO fact_ingestion_runs
+                   (run_id, started_at, finished_at, source_id, parser_version,
+                    schema_version, files_seen, rows_ok, rows_error, git_commit, notes)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                [run_id, _ts(started_at), _ts(finished_at), source_id,
+                 parser_version, schema_version, files_seen, rows_ok, rows_error,
+                 git_commit, notes],
+            )
+        else:
+            if existing[0] != source_id or _from_ts(existing[1]) != to_utc(started_at):
+                raise ValueError("run_id already belongs to a different source or start time")
+            self.con.execute(
+                """UPDATE fact_ingestion_runs
+                   SET finished_at=?, parser_version=?, schema_version=?,
+                       files_seen=?, rows_ok=?, rows_error=?, git_commit=?, notes=?
+                   WHERE run_id=?""",
+                [_ts(finished_at), parser_version, schema_version, files_seen,
+                 rows_ok, rows_error, git_commit, notes, run_id],
+            )
+        return run_id
+
+    def get_ingestion_run(self, run_id: str) -> Optional[Dict[str, Any]]:
+        row = self.con.execute(
+            """SELECT run_id, started_at, finished_at, source_id, parser_version,
+                      schema_version, files_seen, rows_ok, rows_error, git_commit, notes
+               FROM fact_ingestion_runs WHERE run_id=?""",
+            [run_id],
+        ).fetchone()
+        if row is None:
+            return None
+        columns = [
+            "run_id", "started_at", "finished_at", "source_id", "parser_version",
+            "schema_version", "files_seen", "rows_ok", "rows_error", "git_commit", "notes",
+        ]
+        result = dict(zip(columns, row))
+        result["started_at"] = _from_ts(result["started_at"])
+        result["finished_at"] = _from_ts(result["finished_at"])
+        return result
+
+    def list_ingestion_runs(self, source_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        if limit < 1 or limit > 10000:
+            raise ValueError("limit must be between 1 and 10000")
+        if source_id is None:
+            rows = self.con.execute(
+                """SELECT run_id, started_at, finished_at, source_id, parser_version,
+                          schema_version, files_seen, rows_ok, rows_error, git_commit, notes
+                   FROM fact_ingestion_runs ORDER BY started_at DESC LIMIT ?""",
+                [limit],
+            ).fetchall()
+        else:
+            rows = self.con.execute(
+                """SELECT run_id, started_at, finished_at, source_id, parser_version,
+                          schema_version, files_seen, rows_ok, rows_error, git_commit, notes
+                   FROM fact_ingestion_runs WHERE source_id=?
+                   ORDER BY started_at DESC LIMIT ?""",
+                [source_id, limit],
+            ).fetchall()
+        columns = [
+            "run_id", "started_at", "finished_at", "source_id", "parser_version",
+            "schema_version", "files_seen", "rows_ok", "rows_error", "git_commit", "notes",
+        ]
+        result = []
+        for row in rows:
+            item = dict(zip(columns, row))
+            item["started_at"] = _from_ts(item["started_at"])
+            item["finished_at"] = _from_ts(item["finished_at"])
+            result.append(item)
+        return result
 
     def record_quality_issue(self, entity_key, severity, category, detail,
                              source_file_hash=None, raw_row=None):
