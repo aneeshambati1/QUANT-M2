@@ -480,6 +480,43 @@ class TestOutcomeRecording:
         orch.run_day(AS_OF, prices, universe, current_prices, instrument_ids=instrument_ids)
         stats = orch.registry.get_statistics()
         assert isinstance(stats, dict)
+        records = orch.registry.get_by_date(AS_OF)
+        assert records
+        for record in records:
+            spec_id = orch._mechanism_spec_ids[record.family]
+            spec = orch.mechanism_registry.get(spec_id)
+            assert spec is not None
+            assert record.mechanism_spec_id == spec_id
+            assert record.mechanism_spec_id != record.opportunity_id
+            assert record.metadata["mechanism_spec_version"] == spec.version
+            assert record.metadata["mechanism_content_hash"] == spec.content_hash
+            assert record.metadata["estimated_capacity_status"] == "unknown_not_provided"
+            assert record.estimated_capacity == Decimal("0")
+            assert record.discovered_at.tzinfo is not None
+
+    def test_concrete_families_register_complete_specs(self):
+        from quant_next.discovery.rotation_family import RotationFamily
+        from quant_next.discovery.volatility_timing_family import VolatilityTimingFamily
+
+        families = [
+            MomentumFamily(), ReversalFamily(),
+            RotationFamily(), VolatilityTimingFamily(),
+        ]
+        orchestrator = TradingOrchestrator(
+            OrchestratorConfig(), families=families
+        )
+        orchestrator.initialize(
+            PaperTradingEngine(initial_cash=Decimal("1000000"))
+        )
+
+        assert set(orchestrator._mechanism_spec_ids) == {
+            family.family_name for family in families
+        }
+        for family in families:
+            spec_id = orchestrator._mechanism_spec_ids[family.family_name]
+            spec = orchestrator.mechanism_registry.get(spec_id)
+            assert spec is not None
+            assert spec.validate_completeness() == []
 
 
 class TestConfigFlags:
