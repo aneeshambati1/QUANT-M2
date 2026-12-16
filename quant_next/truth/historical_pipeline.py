@@ -1,4 +1,11 @@
-"""Historical ingestion pipeline: raw exchange files → PIT-adjusted price store.
+"""LEGACY symbol-keyed historical pipeline retained for compatibility.
+
+This module still uses the BiTemporal facade and legacy symbol-keyed universe
+builder. Do not use it for new backtests or production decisions. New code must
+use quant_next.truth.canonical_pipeline.CanonicalHistoricalPipeline, which is
+availability-aware and instrument-keyed. Existing callers are migrated in
+separate, tested changes before this compatibility module is retired.
+"""
 
 Wires the Phase 3A components into one production path:
 
@@ -50,6 +57,7 @@ class IngestionSummary:
 
 
 class HistoricalIngestionPipeline:
+    """Deprecated compatibility facade; not point-in-time canonical."""
     """End-to-end historical data pipeline over provider adapters."""
 
     def __init__(self, licence_tag: str = "UNVERIFIED",
