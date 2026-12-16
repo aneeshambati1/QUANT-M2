@@ -74,6 +74,7 @@ class PaperTradingEngine:
         self._security_prices: Dict[UUID, Decimal] = {}
         self._security_volumes: Dict[UUID, int] = {}
         self._security_volatilities: Dict[UUID, Decimal] = {}
+        self._order_submission_dates: Dict[UUID, date] = {}
         self._daily_results: List[TradingDayResult] = []
         self._strategy_callback: Optional[Callable] = None
         self._is_running: bool = False
@@ -112,12 +113,12 @@ class PaperTradingEngine:
             volatilities: Recent volatilities (optional)
         """
         self._current_date = trade_date
-        self._security_prices = prices
-        
-        if volumes:
-            self._security_volumes = volumes
-        if volatilities:
-            self._security_volatilities = volatilities
+        self._security_prices = dict(prices)
+        # Missing volume/volatility is unknown, never silently replaced by a
+        # fabricated liquid market or volatility estimate.
+        self._security_volumes = dict(volumes or {})
+        self._security_volatilities = dict(volatilities or {})
+        self.portfolio.update_market_prices(self._security_prices, trade_date)
         
         logger.debug(f"Market data updated for {trade_date}: {len(prices)} securities")
     
@@ -149,9 +150,14 @@ class PaperTradingEngine:
             side=side,
             quantity=quantity,
             price=price,
-            order_type=order_type
+            order_type=order_type,
+            security_prices=self._security_prices,
+            as_of=self._current_date
         )
         
+        if order_id is not None and self._current_date is not None:
+            self._order_submission_dates[order_id] = self._current_date
+
         if order_id is None:
             self._total_rejections += 1
         
@@ -195,17 +201,29 @@ class PaperTradingEngine:
             if order.security_id not in self._security_prices:
                 continue
             
+            # Orders may only fill from a later supplied trading session.
+            # This prevents same-close signal/fill look-ahead.
+            submitted_on = self._order_submission_dates.get(order.order_id)
+            if submitted_on is None or submitted_on >= self._current_date:
+                continue
+
             ref_price = self._security_prices[order.security_id]
-            volume = self._security_volumes.get(order.security_id, 1000000)
-            vol = self._security_volatilities.get(order.security_id, Decimal('0.02'))
-            
-            # Simulate fill
+            volume = self._security_volumes.get(order.security_id)
+            vol = self._security_volatilities.get(order.security_id)
+            if volume is None or volume <= 0 or vol is None or vol < 0:
+                logger.warning(
+                    "Skipping paper fill for %s: valid volume and volatility are required",
+                    order.order_id
+                )
+                continue
+
+            # Simulate the next-session fill using the order's stored limit.
             result = self.broker.simulate_fill(
                 security_id=order.security_id,
                 side=order.side,
                 order_type=order.order_type,
                 quantity=order.remaining_quantity,
-                limit_price=None,  # Would get from order
+                limit_price=self.portfolio.get_order_limit_price(order.order_id),
                 reference_price=ref_price,
                 daily_volume=volume,
                 volatility=vol
