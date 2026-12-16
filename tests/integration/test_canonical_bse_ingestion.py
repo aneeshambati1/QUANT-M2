@@ -72,6 +72,13 @@ def test_bse_file_is_raw_archived_and_persisted_under_canonical_identity(tmp_pat
     ).fetchone()
     assert row is not None
     instrument_id = UUID(row[0])
+    identity_source = store.con.execute(
+        "SELECT source_id FROM pit_revisions "
+        "WHERE record_type='security_master' AND entity_key=?",
+        [instrument_id.hex],
+    ).fetchone()
+    assert identity_source is not None
+    assert identity_source[0] == "bse_bhavcopy"
     assert row[1].tzinfo is None  # DuckDB UTC storage is normalized on write
     assert row[2].tzinfo is None
     history = pipeline.raw_eod_history(
