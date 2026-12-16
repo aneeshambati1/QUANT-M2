@@ -384,3 +384,127 @@ def compute_market_state_axes(
         liquidity_surveillance=liquidity_surveillance,
         input_snapshot_id=input_snapshot_id,
     )
+
+
+@dataclass(frozen=True)
+class AxisTransition:
+    axis_name: str
+    previous_value: Optional[Decimal]
+    current_value: Optional[Decimal]
+    smoothed_value: Optional[Decimal]
+    delta: Optional[Decimal]
+
+
+@dataclass(frozen=True)
+class HysteresisResult:
+    active: Optional[bool]
+    changed: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class NoveltyDiagnostic:
+    value: Optional[Decimal]
+    sample_count: int
+    quality_flag: str
+
+
+def smooth_axis(
+    previous_value: Optional[Decimal],
+    current_value: Optional[Decimal],
+    alpha: Decimal = Decimal("0.25"),
+) -> Optional[Decimal]:
+    """Causal exponential smoothing; missing current data remains missing."""
+    if not Decimal("0") < alpha <= Decimal("1"):
+        raise ValueError("alpha must be in (0, 1]")
+    if current_value is None:
+        return None
+    if previous_value is None:
+        return current_value
+    return (alpha * current_value) + ((Decimal("1") - alpha) * previous_value)
+
+
+def transition_for_axis(
+    axis_name: str,
+    previous_value: Optional[Decimal],
+    current_value: Optional[Decimal],
+    alpha: Decimal = Decimal("0.25"),
+) -> AxisTransition:
+    smoothed = smooth_axis(previous_value, current_value, alpha)
+    delta = (
+        current_value - previous_value
+        if current_value is not None and previous_value is not None
+        else None
+    )
+    return AxisTransition(
+        axis_name=axis_name,
+        previous_value=previous_value,
+        current_value=current_value,
+        smoothed_value=smoothed,
+        delta=delta,
+    )
+
+
+def apply_hysteresis(
+    previous_active: Optional[bool],
+    value: Optional[Decimal],
+    enter_above: Decimal,
+    exit_below: Decimal,
+) -> HysteresisResult:
+    """Apply explicit two-threshold hysteresis without changing the continuous axis.
+
+    The function returns a diagnostic state only. It must not be used to
+    automatically set portfolio weights or cash reserves.
+    """
+    if not Decimal("0") <= exit_below < enter_above <= Decimal("1"):
+        raise ValueError("thresholds must satisfy 0 <= exit_below < enter_above <= 1")
+    if value is None:
+        return HysteresisResult(
+            active=previous_active,
+            changed=False,
+            reason="axis unavailable; retained prior diagnostic state",
+        )
+    if not Decimal("0") <= value <= Decimal("1"):
+        raise ValueError("hysteresis input must be in [0, 1]")
+    if previous_active is None:
+        active = value >= enter_above
+        return HysteresisResult(active, active, "initialized from enter threshold")
+    if not previous_active and value >= enter_above:
+        return HysteresisResult(True, True, "crossed enter threshold")
+    if previous_active and value <= exit_below:
+        return HysteresisResult(False, True, "crossed exit threshold")
+    return HysteresisResult(previous_active, False, "inside hysteresis band")
+
+
+def compute_novelty_diagnostic(
+    value: Optional[Decimal],
+    reference_values: Sequence[Decimal],
+    minimum_samples: int = 30,
+) -> NoveltyDiagnostic:
+    """Robust empirical out-of-distribution diagnostic using prior observations.
+
+    A value near the expanding historical median maps toward zero; values
+    outside the historical 5th/95th percentile range move toward one. The
+    diagnostic is descriptive and requires a caller-supplied prior-only
+    reference window; it is not a calibrated probability.
+    """
+    if minimum_samples < 5:
+        raise ValueError("minimum_samples must be at least 5")
+    if value is None:
+        return NoveltyDiagnostic(None, len(reference_values), "current_axis_missing")
+    clean = sorted(Decimal(item) for item in reference_values)
+    if len(clean) < minimum_samples:
+        return NoveltyDiagnostic(None, len(clean), "insufficient_reference_history")
+    q05 = clean[max(0, int(0.05 * (len(clean) - 1)))]
+    q50 = clean[len(clean) // 2]
+    q95 = clean[min(len(clean) - 1, int(0.95 * (len(clean) - 1)))]
+    scale = max(q50 - q05, q95 - q50)
+    if scale <= 0:
+        novelty = Decimal("0") if value == q50 else Decimal("1")
+    elif value < q05:
+        novelty = min(Decimal("1"), (q05 - value) / scale)
+    elif value > q95:
+        novelty = min(Decimal("1"), (value - q95) / scale)
+    else:
+        novelty = Decimal("0")
+    return NoveltyDiagnostic(novelty, len(clean), "prior_reference_window")
