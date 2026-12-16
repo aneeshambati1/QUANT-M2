@@ -1,0 +1,127 @@
+"""BSE local ingestion into the canonical PIT store."""
+from datetime import date, datetime, timezone, timedelta
+from decimal import Decimal
+from uuid import UUID
+
+import pytest
+duckdb = pytest.importorskip("duckdb")
+
+from quant_next.truth.canonical_pipeline import CanonicalHistoricalPipeline
+from quant_next.truth.exchange_calendar import ExchangeCalendar
+from quant_next.truth.pit_security_master import PITSecurityMaster
+from quant_next.truth.pit_store import PersistentPITStore
+from quant_next.truth.providers.bse_bhav import BSEBhavcopyProvider
+from quant_next.truth.providers.nse_ingestion import NSEIngestionEngine
+from quant_next.truth.providers.raw_archive import RawArchive
+from quant_next.truth.identity_resolver import PITIdentityResolver
+from quant_next.truth.universe_instrument import PITInstrumentUniverseBuilder
+
+
+BSE_HEADER = (
+    "SC_CODE,SC_NAME,SC_GROUP,SC_ID,DATE,OPEN,HIGH,LOW,CLOSE,LAST,"
+    "PREVCLOSE,NO_SH_SHD,NET_TRDVAL,NO_TRADES,DELIV_PER,ISIN_CODE\n"
+)
+BSE_ROW = (
+    "500325,RELIANCE,A,500325,01-Jan-2024,2500,2550,2480,2540,2538,"
+    "2495,1000000,2500000000,5000,60.5,INE002A01018\n"
+)
+
+
+@pytest.fixture
+def service(tmp_path):
+    store = PersistentPITStore(tmp_path / "pit")
+    master = PITSecurityMaster(store)
+    identity = PITIdentityResolver(store=store)
+    ingestion = NSEIngestionEngine(
+        archive=RawArchive(tmp_path / "raw"),
+        pit_store=store,
+        identity_resolver=identity,
+    )
+    bse = BSEBhavcopyProvider(licence_tag="OPERATOR-VERIFIED-TEST")
+    universe = PITInstrumentUniverseBuilder(
+        master, ExchangeCalendar("BSE")
+    )
+    pipeline = CanonicalHistoricalPipeline(
+        store, ingestion, master, universe, bse_provider=bse
+    )
+    try:
+        yield store, pipeline
+    finally:
+        store.close()
+
+
+def test_bse_file_is_raw_archived_and_persisted_under_canonical_identity(tmp_path, service):
+    store, pipeline = service
+    directory = tmp_path / "bse"
+    directory.mkdir()
+    (directory / "20240101.csv").write_text(
+        BSE_HEADER + BSE_ROW, encoding="utf-8"
+    )
+
+    result = pipeline.ingest_bse_directory(
+        directory, date(2024, 1, 1), date(2024, 1, 1)
+    )
+    assert len(result) == 1
+    assert result[0].observations == 1
+    assert result[0].rows_persisted == 1
+    assert not result[0].quarantined
+
+    row = store.con.execute(
+        "SELECT instrument_id, public_available_at, system_ingested_at "
+        "FROM fact_eod_ohlcv_raw WHERE exchange='BSE'"
+    ).fetchone()
+    assert row is not None
+    instrument_id = UUID(row[0])
+    assert row[1].tzinfo is None  # DuckDB UTC storage is normalized on write
+    assert row[2].tzinfo is None
+    history = pipeline.raw_eod_history(
+        instrument_id,
+        date(2024, 1, 1),
+        date(2024, 1, 1),
+        datetime(2024, 1, 2, 12, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+    )
+    assert len(history) == 1
+    assert history[0].exchange == "BSE"
+    assert history[0].close == Decimal("2540")
+    assert history[0].series == "A"
+
+
+def test_bse_duplicate_file_is_skipped_and_not_double_counted(tmp_path, service):
+    store, pipeline = service
+    directory = tmp_path / "bse"
+    directory.mkdir()
+    (directory / "20240101.csv").write_text(BSE_HEADER + BSE_ROW, encoding="utf-8")
+
+    first = pipeline.ingest_bse_directory(
+        directory, date(2024, 1, 1), date(2024, 1, 1)
+    )
+    second = pipeline.ingest_bse_directory(
+        directory, date(2024, 1, 1), date(2024, 1, 1)
+    )
+    assert first[0].rows_persisted == 1
+    assert second[0].skipped_duplicate
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_eod_ohlcv_raw WHERE exchange='BSE'"
+    ).fetchone()[0] == 1
+
+
+def test_bse_internal_date_mismatch_is_archived_but_quarantined(tmp_path, service):
+    store, pipeline = service
+    directory = tmp_path / "bse"
+    directory.mkdir()
+    (directory / "20240102.csv").write_text(BSE_HEADER + BSE_ROW, encoding="utf-8")
+
+    result = pipeline.ingest_bse_directory(
+        directory, date(2024, 1, 2), date(2024, 1, 2)
+    )
+    assert result[0].quarantined
+    assert result[0].rows_persisted == 0
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_source_files"
+    ).fetchone()[0] == 1
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_eod_ohlcv_raw WHERE exchange='BSE'"
+    ).fetchone()[0] == 0
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_data_quality_issues WHERE category='date_mismatch'"
+    ).fetchone()[0] == 1
