@@ -72,6 +72,8 @@ class ReversalFamily(DiscoveryFamily):
             sizing_approach="Equal-weight within signal-strength tier; tighter than momentum",
             execution_requirements="Next-day open; limit orders essential due to illiquidity",
             validation_plan="Walk-forward vs ZCB; compare against T2 momentum complementarity",
+            baseline_comparison=("Cash, broad/sector beta-matched exposure, and "
+                                 "simple 20-session reversal baselines."),
         )
 
     def scan(self, market_data: Dict[str, Any],
