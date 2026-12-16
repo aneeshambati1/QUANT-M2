@@ -5,10 +5,13 @@ requires an official, versioned holiday file for the exchange and year.
 """
 from __future__ import annotations
 
+import csv
+import hashlib
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from enum import Enum
-from typing import Iterable, Optional, Sequence
+from pathlib import Path
+from typing import Iterable, Optional
 
 
 class CalendarGrade(str, Enum):
@@ -85,8 +88,8 @@ class ExchangeCalendar:
         if not isinstance(grade, CalendarGrade):
             grade = CalendarGrade(grade)
         values = set(holidays)
-        if any(not isinstance(d, date) for d in values):
-            raise TypeError("all holidays must be datetime.date values")
+        if any(type(d) is not date for d in values):
+            raise TypeError("holidays must be datetime.date values, not datetimes")
         self._holidays.update(values)
         self._sources[source_id.strip()] = grade
         ranks = {
@@ -97,6 +100,50 @@ class ExchangeCalendar:
         best = max(self._sources.values(), key=lambda g: ranks[g])
         self._grade = best
         self._note = note or f"Holiday dates loaded from: {', '.join(sorted(self._sources))}."
+
+    def load_holiday_csv(
+        self,
+        path: str | Path,
+        date_column: str,
+        source_id: str,
+        grade: CalendarGrade,
+        note: str = "",
+    ) -> str:
+        """Load an operator-selected holiday CSV and retain its content hash.
+
+        The caller must choose the grade explicitly; the loader never assumes
+        that a local file is official. The returned source hash can be placed
+        in the evidence register and deployment manifest.
+        """
+        file_path = Path(path)
+        raw = file_path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        with file_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if not reader.fieldnames:
+                raise ValueError("holiday CSV must have a header row")
+            lookup = {name.strip().lower(): name for name in reader.fieldnames}
+            column = lookup.get(date_column.strip().lower())
+            if column is None:
+                raise ValueError(f"holiday CSV is missing date column {date_column!r}")
+            holidays = []
+            for row_number, row in enumerate(reader, start=2):
+                raw_value = (row.get(column) or "").strip()
+                if not raw_value:
+                    raise ValueError(f"empty holiday date at CSV row {row_number}")
+                try:
+                    holidays.append(date.fromisoformat(raw_value))
+                except ValueError as exc:
+                    raise ValueError(
+                        f"invalid ISO holiday date {raw_value!r} at CSV row {row_number}"
+                    ) from exc
+        self.add_holidays(
+            holidays,
+            source_id=source_id,
+            grade=grade,
+            note=note or f"Loaded {len(holidays)} holiday rows; sha256={digest}",
+        )
+        return digest
 
     def is_trading_day(self, day: date) -> bool:
         return day.weekday() < 5 and day not in self._holidays
