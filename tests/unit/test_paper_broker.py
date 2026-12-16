@@ -150,6 +150,7 @@ class TestPaperBroker:
             daily_volume=1000000,
             volatility=Decimal("0.02"),
             trade_date=date(2024, 6, 1),
+            exchange="NSE",
         )
         assert result["filled"] is True
         assert result["fee_model"] == "effective_dated_schedule"
@@ -244,6 +245,7 @@ class TestPaperBroker:
             daily_volume=1000000,
             volatility=Decimal("0.02"),
             trade_date=date(2024, 6, 1),
+            exchange="NSE",
         )
         assert result["filled"] is False
         assert "not broker-reconciled" in result["reason"]
