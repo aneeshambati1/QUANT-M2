@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Dict, Optional, List
+from typing import Dict, Optional, List, Mapping
 from uuid import UUID
 from dataclasses import dataclass
 import logging
@@ -123,7 +123,8 @@ class NAVCalculator:
     
     def calculate_nav(self, as_of: date,
                      security_prices: Dict[UUID, Decimal],
-                     allow_incomplete: bool = False) -> NAVSnapshot:
+                     allow_incomplete: bool = False,
+                     position_quantities: Optional[Mapping[UUID, Decimal]] = None) -> NAVSnapshot:
         """Calculate NAV at a specific date.
         
         Args:
@@ -136,6 +137,11 @@ class NAVCalculator:
                 explicitly flagged ``valuation_complete=False`` with the
                 missing securities listed. Default False raises
                 IncompleteValuationError.
+            position_quantities: Optional point-in-time economic position
+                quantities keyed by canonical instrument ID. Supply the
+                output of PositionHistory.positions_as_of() for historical NAV.
+                When omitted, current mutable tax-lot quantities are used and
+                must not be treated as a historical quantity reconstruction.
             
         Returns:
             NAV snapshot
@@ -165,16 +171,28 @@ class NAVCalculator:
         securities_value = Decimal('0')
         position_count = 0
         
-        # Get all securities with positions
-        all_lots = self.tax_lot_ledger._lots.values()
-        securities_with_positions = set(
-            lot.security_id for lot in all_lots 
-            if lot.remaining_quantity > 0
-        )
-        
+        # A supplied point-in-time position map takes precedence over the
+        # mutable current tax-lot view. It is the required path for historical
+        # NAV reconstruction after the PositionHistory coverage gate passes.
+        if position_quantities is None:
+            quantities = {
+                lot.security_id: self.tax_lot_ledger.get_total_position(lot.security_id)
+                for lot in self.tax_lot_ledger._lots.values()
+            }
+        else:
+            quantities = dict(position_quantities)
+            for security_id, quantity in quantities.items():
+                if not isinstance(security_id, UUID):
+                    raise TypeError("position quantity keys must be canonical UUIDs")
+                if quantity < 0:
+                    raise ValueError("position quantities cannot be negative")
+        securities_with_positions = {
+            security_id for security_id, quantity in quantities.items() if quantity > 0
+        }
+
         missing: List[UUID] = []
         for security_id in sorted(securities_with_positions, key=str):
-            quantity = self.tax_lot_ledger.get_total_position(security_id)
+            quantity = quantities[security_id]
             if quantity > 0:
                 price = security_prices.get(security_id)
                 if price is None:
