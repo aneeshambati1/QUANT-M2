@@ -48,6 +48,7 @@ def _validate_market_inputs(
     as_of: date,
     adjusted_prices: Dict[str, list],
     current_prices: Dict[str, Decimal],
+    universe: set,
 ) -> None:
     """Reject malformed daily-price snapshots before state or discovery use.
 
@@ -62,6 +63,8 @@ def _validate_market_inputs(
         raise TypeError("adjusted_prices must be a symbol-to-series mapping")
     if not isinstance(current_prices, dict):
         raise TypeError("current_prices must be a symbol-to-Decimal mapping")
+    if not isinstance(universe, (set, frozenset)):
+        raise TypeError("universe must be a set of PIT-eligible symbols")
 
     for symbol, series in adjusted_prices.items():
         if not isinstance(symbol, str) or not symbol.strip():
@@ -95,6 +98,28 @@ def _validate_market_inputs(
         if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
             raise ValueError(
                 f"current price for {symbol} must be a positive finite Decimal"
+            )
+
+    # The current mark has no independent timestamp in this interface. For
+    # every universe symbol it must therefore equal the latest historical
+    # observation eligible at the decision cutoff. This prevents a future
+    # close being smuggled into sizing through a separate price dictionary.
+    for symbol in universe:
+        if symbol not in current_prices:
+            continue  # Missing price means the candidate is not priceable today.
+        eligible = [
+            (observation_date, price)
+            for observation_date, price in adjusted_prices.get(symbol, [])
+            if observation_date <= as_of
+        ]
+        if not eligible:
+            raise ValueError(
+                f"current price for {symbol} has no point-in-time history on or before {as_of}"
+            )
+        if current_prices[symbol] != eligible[-1][1]:
+            raise ValueError(
+                f"current price for {symbol} does not match the latest point-in-time "
+                f"close on or before {as_of}"
             )
 
 
@@ -248,7 +273,7 @@ class TradingOrchestrator:
         if self._engine is None:
             raise RuntimeError("Must call initialize() before run_day()")
 
-        _validate_market_inputs(as_of, adjusted_prices, current_prices)
+        _validate_market_inputs(as_of, adjusted_prices, current_prices, universe)
 
         # Step 1: Market state
         market_state = None
