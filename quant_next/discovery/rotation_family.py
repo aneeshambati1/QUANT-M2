@@ -64,6 +64,8 @@ class RotationFamily(DiscoveryFamily):
             sizing_approach="Equal-weight within sector; cap sector at 30%",
             execution_requirements="Next-day open; stagger entries across sector",
             validation_plan="Walk-forward vs ZCB; compare against T2 momentum complementarity",
+            baseline_comparison=("Equal-weight broad-market and equal-weight sector "
+                                 "buy-and-hold baselines."),
         )
 
     def scan(self, market_data: Dict[str, Any],
