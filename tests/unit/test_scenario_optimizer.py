@@ -43,13 +43,13 @@ def make_forecast(instrument_id, expected_return=Decimal("0.05"), *, calibrated=
         expected_return=expected_return,
         median_return=expected_return,
         quantiles=(
-            QuantileEstimate(Decimal("0.05"), Decimal("-0.20")),
-            QuantileEstimate(Decimal("0.25"), Decimal("-0.05")),
+            QuantileEstimate(Decimal("0.05"), expected_return - Decimal("0.10")),
+            QuantileEstimate(Decimal("0.25"), expected_return - Decimal("0.05")),
             QuantileEstimate(Decimal("0.50"), expected_return),
             QuantileEstimate(Decimal("0.75"), expected_return + Decimal("0.05")),
             QuantileEstimate(Decimal("0.95"), expected_return + Decimal("0.15")),
         ),
-        expected_shortfall_05=Decimal("-0.25"),
+        expected_shortfall_05=expected_return - Decimal("0.15"),
         probability_positive=Decimal("0.60"),
         duration=DurationDistribution(
             expected_sessions=Decimal("63"),
