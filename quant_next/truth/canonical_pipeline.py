@@ -17,7 +17,7 @@ from typing import Optional, Sequence
 from uuid import UUID, uuid4
 
 from quant_next.truth.pit_model import to_utc
-from quant_next.truth.identity_resolver import resolve_identity
+from quant_next.truth.identity_resolver import resolve_identity, PITIdentityResolver
 from quant_next.truth.pit_store import PersistentPITStore
 from quant_next.truth.providers.nse_ingestion import NSEIngestionEngine
 from quant_next.truth.providers.bse_bhav import BSEBhavcopyProvider
@@ -172,6 +172,9 @@ class CanonicalHistoricalPipeline:
             notes=f"Started local BSE directory ingestion: {root}",
         )
 
+        # Keep BSE identity revisions attributed to the BSE feed; do not reuse
+        # the NSE engine's resolver whose source ID is intentionally NSE.
+        bse_identity_resolver = PITIdentityResolver(store=self.store, source_id=source_id)
         results: list[BSEFileIngestResult] = []
         rows_persisted = 0
         rows_error = 0
@@ -259,7 +262,7 @@ class CanonicalHistoricalPipeline:
                             observation.isin,
                             observation.symbol,
                         )
-                        self.ingestion_engine.identity_resolver.register(
+                        bse_identity_resolver.register(
                             identity,
                             observation.trade_date,
                             source_file_hash=file_hash,
