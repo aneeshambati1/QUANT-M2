@@ -1,0 +1,247 @@
+"""Point-in-time position reconstruction from fills and corporate actions.
+
+The ledger is deliberately separate from the mutable current tax-lot book.
+It replays immutable fills plus explicit corporate-action transformations.
+A history is usable for historical NAV only when the operator has attested
+that fill and corporate-action coverage is complete for the requested date.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from enum import Enum
+from typing import Iterable, Mapping, Optional, Tuple
+from uuid import UUID
+
+from quant_next.execution.events import FillReceivedEvent, OrderSide
+
+
+class PositionHistoryIncompleteError(RuntimeError):
+    """Raised when a point-in-time position answer lacks complete source coverage."""
+
+
+class PositionSide(str, Enum):
+    BUY = "buy"
+    SELL = "sell"
+
+
+@dataclass(frozen=True)
+class PositionFill:
+    fill_id: UUID
+    security_id: UUID
+    trade_date: date
+    side: PositionSide
+    quantity: Decimal
+    sequence_number: int
+
+    def __post_init__(self) -> None:
+        if self.quantity <= 0:
+            raise ValueError("fill quantity must be positive")
+        if self.sequence_number < 0:
+            raise ValueError("sequence_number cannot be negative")
+
+
+@dataclass(frozen=True)
+class PositionCorporateAction:
+    """A verified quantity transformation effective before that session's fills.
+
+    Same-security actions (split/bonus) multiply the share quantity in place.
+    Cross-security actions can retain the source (demerger) or replace it
+    (merger/conversion). Rights subscriptions should be represented as a BUY
+    fill only when an actual allotment has occurred.
+    """
+
+    action_id: str
+    effective_date: date
+    source_security_id: UUID
+    target_security_id: UUID
+    quantity_ratio: Decimal
+    retain_source: bool
+    source_id: str
+    source_hash: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if not self.action_id.strip() or not self.source_id.strip():
+            raise ValueError("corporate action ID and source ID are required")
+        if self.quantity_ratio <= 0:
+            raise ValueError("corporate-action quantity ratio must be positive")
+
+
+@dataclass(frozen=True)
+class PositionHistorySnapshot:
+    as_of: date
+    positions: Tuple[Tuple[UUID, Decimal], ...]
+    source_coverage_verified: bool
+    coverage_start: date
+    coverage_end: date
+    applied_action_ids: Tuple[str, ...]
+
+    def quantity(self, security_id: UUID) -> Decimal:
+        return dict(self.positions).get(security_id, Decimal("0"))
+
+    @property
+    def total_positions(self) -> int:
+        return sum(1 for _, quantity in self.positions if quantity > 0)
+
+
+class PositionHistory:
+    """Reconstruct settled/economic share quantities as-of a trade date.
+
+    The output is an economic position view, not a broker-settlement ledger.
+    Fill side and trade date are taken from immutable execution events. The
+    caller must supply a verified corporate-action history and explicitly
+    attest source coverage; otherwise historical NAV use fails closed.
+    """
+
+    def __init__(
+        self,
+        fills: Iterable[PositionFill],
+        corporate_actions: Iterable[PositionCorporateAction],
+        coverage_start: date,
+        coverage_end: date,
+        coverage_verified: bool,
+    ) -> None:
+        if coverage_end < coverage_start:
+            raise ValueError("position-history coverage interval is reversed")
+        fill_list = tuple(fills)
+        action_list = tuple(corporate_actions)
+        fill_ids = [item.fill_id for item in fill_list]
+        action_ids = [item.action_id for item in action_list]
+        if len(set(fill_ids)) != len(fill_ids):
+            raise ValueError("duplicate fill IDs in position history")
+        if len(set(action_ids)) != len(action_ids):
+            raise ValueError("duplicate corporate-action IDs in position history")
+        if any(not coverage_start <= item.trade_date <= coverage_end for item in fill_list):
+            raise ValueError("fill lies outside declared source coverage")
+        if any(not coverage_start <= item.effective_date <= coverage_end for item in action_list):
+            raise ValueError("corporate action lies outside declared source coverage")
+        self._fills = tuple(sorted(
+            fill_list, key=lambda item: (item.trade_date, item.sequence_number, str(item.fill_id))
+        ))
+        self._actions = tuple(sorted(
+            action_list, key=lambda item: (item.effective_date, item.action_id)
+        ))
+        self.coverage_start = coverage_start
+        self.coverage_end = coverage_end
+        self.coverage_verified = bool(coverage_verified)
+
+    @classmethod
+    def from_event_store(
+        cls,
+        event_store,
+        corporate_actions: Iterable[PositionCorporateAction],
+        coverage_start: date,
+        coverage_end: date,
+        coverage_verified: bool,
+        trade_dates_by_fill_id: Optional[Mapping[UUID, date]] = None,
+    ) -> "PositionHistory":
+        """Build fill rows from the execution event store.
+
+        A broker-confirmed trade-date override may be supplied by fill ID.
+        Without it, the event timestamp's calendar date is used; timezone-aware
+        timestamps are required and the conversion policy remains explicit.
+        """
+        overrides = dict(trade_dates_by_fill_id or {})
+        fills = []
+        for event in event_store.get_all_events():
+            if not isinstance(event, FillReceivedEvent):
+                continue
+            state = event_store.get_order_state(event.order_id)
+            if state is None:
+                raise PositionHistoryIncompleteError(
+                    f"execution fill {event.fill_id} has no order-side metadata"
+                )
+            timestamp = event.timestamp
+            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                if event.fill_id not in overrides:
+                    raise PositionHistoryIncompleteError(
+                        f"fill {event.fill_id} has a naive timestamp and no broker trade-date override"
+                    )
+            trade_date = overrides.get(event.fill_id, timestamp.date())
+            side = PositionSide.BUY if state.side is OrderSide.BUY else PositionSide.SELL
+            fills.append(PositionFill(
+                fill_id=event.fill_id,
+                security_id=event.security_id,
+                trade_date=trade_date,
+                side=side,
+                quantity=event.fill_quantity,
+                sequence_number=event.sequence_number,
+            ))
+        return cls(
+            fills=fills,
+            corporate_actions=corporate_actions,
+            coverage_start=coverage_start,
+            coverage_end=coverage_end,
+            coverage_verified=coverage_verified,
+        )
+
+    def positions_as_of(
+        self,
+        as_of: date,
+        require_complete: bool = True,
+    ) -> PositionHistorySnapshot:
+        if as_of < self.coverage_start or as_of > self.coverage_end:
+            raise PositionHistoryIncompleteError(
+                f"requested date {as_of} is outside position-history coverage "
+                f"[{self.coverage_start}, {self.coverage_end}]"
+            )
+        if require_complete and not self.coverage_verified:
+            raise PositionHistoryIncompleteError(
+                "fill/corporate-action source coverage has not been verified"
+            )
+
+        positions: dict[UUID, Decimal] = {}
+        actions_by_date: dict[date, list[PositionCorporateAction]] = {}
+        fills_by_date: dict[date, list[PositionFill]] = {}
+        for action in self._actions:
+            if action.effective_date <= as_of:
+                actions_by_date.setdefault(action.effective_date, []).append(action)
+        for fill in self._fills:
+            if fill.trade_date <= as_of:
+                fills_by_date.setdefault(fill.trade_date, []).append(fill)
+
+        applied: list[str] = []
+        timeline = sorted(set(actions_by_date) | set(fills_by_date))
+        for session_date in timeline:
+            # Corporate actions are effective before that session's executions.
+            for action in actions_by_date.get(session_date, []):
+                source_quantity = positions.get(action.source_security_id, Decimal("0"))
+                if source_quantity <= 0:
+                    applied.append(action.action_id)
+                    continue
+                transferred = source_quantity * action.quantity_ratio
+                if action.source_security_id == action.target_security_id:
+                    positions[action.source_security_id] = transferred
+                else:
+                    positions[action.target_security_id] = (
+                        positions.get(action.target_security_id, Decimal("0")) + transferred
+                    )
+                    if not action.retain_source:
+                        positions[action.source_security_id] = Decimal("0")
+                applied.append(action.action_id)
+
+            for fill in fills_by_date.get(session_date, []):
+                current = positions.get(fill.security_id, Decimal("0"))
+                if fill.side is PositionSide.BUY:
+                    positions[fill.security_id] = current + fill.quantity
+                else:
+                    if current < fill.quantity:
+                        raise PositionHistoryIncompleteError(
+                            f"sell fill {fill.fill_id} exceeds reconstructed position "
+                            f"({current} available, {fill.quantity} sold)"
+                        )
+                    positions[fill.security_id] = current - fill.quantity
+
+        normalized = tuple(sorted(
+            ((security_id, quantity) for security_id, quantity in positions.items() if quantity > 0),
+            key=lambda item: str(item[0]),
+        ))
+        return PositionHistorySnapshot(
+            as_of=as_of,
+            positions=normalized,
+            source_coverage_verified=self.coverage_verified,
+            coverage_start=self.coverage_start,
+            coverage_end=self.coverage_end,
+            applied_action_ids=tuple(applied),
+        )
