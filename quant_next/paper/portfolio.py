@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Any
 from uuid import UUID
 from dataclasses import dataclass, field
 import logging
@@ -257,7 +257,8 @@ class PaperPortfolio:
         """Return the submitted order's original limit price, if any."""
         return self._order_limit_prices.get(order_id)
     def record_fill(self, order_id: UUID, fill_quantity: Decimal,
-                   fill_price: Decimal, fees: Decimal = Decimal('0')) -> bool:
+                   fill_price: Decimal, fees: Decimal = Decimal('0'),
+                   execution_metadata: Optional[Dict[str, Any]] = None) -> bool:
         """Record a fill against an authorized order.
         
         Args:
@@ -324,7 +325,8 @@ class PaperPortfolio:
                 order_id=order_id,
                 fill_quantity=fill_quantity,
                 fill_price=fill_price,
-                fees=fees
+                fees=fees,
+                metadata=execution_metadata,
             )
         except (DuplicateEventError, ExecutionError) as e:
             # Ordinary rejection (duplicate fill / terminal order).
