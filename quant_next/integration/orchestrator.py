@@ -36,6 +36,10 @@ class OrchestratorConfig:
     enable_adaptive_exits: bool = True
     enable_market_state: bool = True
     record_outcomes: bool = True
+    # Legacy DiscoverySignal.estimated_edge is an uncalibrated heuristic. It
+    # is diagnostic by default and cannot submit new-risk orders unless an
+    # operator explicitly opts into a synthetic/research benchmark run.
+    allow_legacy_heuristic_execution: bool = False
 
 
 class TradingOrchestrator:
@@ -128,24 +132,34 @@ class TradingOrchestrator:
         opt_result = optimizer.optimize(all_signals, exit_signals, market_state, current_prices)
         self._last_optimization = opt_result
 
-        # Step 5: Execute through engine (Risk Kernel gates every order)
+        # Step 5: Execute through engine (Risk Kernel gates every order).
+        # The existing ranker consumes uncalibrated estimated_edge, so it is
+        # quarantined from new-risk execution unless the caller explicitly opts
+        # into this legacy benchmark path. Calibrated forecasts are not yet wired.
         orders_submitted = 0
-        for alloc in opt_result.allocations:
-            if alloc.action != "BUY" or alloc.target_quantity <= 0:
-                continue
-            price = current_prices.get(alloc.symbol, Decimal("0"))
-            if price <= 0:
-                continue
-            oid = self._engine.submit_order(
-                security_id=alloc.security_id, side="buy",
-                quantity=Decimal(str(alloc.target_quantity)),
-                price=price, order_type="limit",
+        if self.config.allow_legacy_heuristic_execution:
+            for alloc in opt_result.allocations:
+                if alloc.action != "BUY" or alloc.target_quantity <= 0:
+                    continue
+                price = current_prices.get(alloc.symbol, Decimal("0"))
+                if price <= 0:
+                    continue
+                oid = self._engine.submit_order(
+                    security_id=alloc.security_id, side="buy",
+                    quantity=Decimal(str(alloc.target_quantity)),
+                    price=price, order_type="limit",
+                )
+                if oid is not None:
+                    orders_submitted += 1
+                    self._entry_dates[alloc.security_id] = as_of
+                    self._entry_theses[alloc.security_id] = alloc.reason
+                    self._entry_families[alloc.security_id] = alloc.family_name
+        elif opt_result.allocations:
+            logger.warning(
+                "Legacy greedy allocations are diagnostic only: new-risk orders "
+                "are disabled until calibrated DistributionalForecasts feed the "
+                "joint portfolio engine."
             )
-            if oid is not None:
-                orders_submitted += 1
-                self._entry_dates[alloc.security_id] = as_of
-                self._entry_theses[alloc.security_id] = alloc.reason
-                self._entry_families[alloc.security_id] = alloc.family_name
 
         # Process exits
         for es in exit_signals:
