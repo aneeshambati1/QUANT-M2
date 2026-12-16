@@ -281,6 +281,50 @@ class PITSecurityMaster:
         ).fetchall()
         return [str(row[0]) for row in rows]
 
+    def list_securities(
+        self,
+        exchange: str,
+        knowledge_cutoff: datetime,
+        effective_at: date | datetime,
+        mode: TemporalMode = TemporalMode.HISTORICAL_PUBLIC,
+        allowed_series: Optional[set[str]] = None,
+    ) -> list[PITSecurity]:
+        """List instruments visible at the knowledge cutoff and active at effective_at.
+
+        Listing/delisting dates are required to determine active status. Unknown
+        listing dates are retained only when allowed_series is not filtering;
+        callers building a tradable universe should normally exclude them.
+        """
+        ex = exchange.strip().upper()
+        if not ex:
+            raise ValueError("exchange must be non-empty")
+        effective_day = _as_date(effective_at)
+        if effective_day is None:
+            raise ValueError("effective_at is required")
+        normalized_series = (
+            {value.strip().upper() for value in allowed_series}
+            if allowed_series is not None else None
+        )
+        result: list[PITSecurity] = []
+        for instrument_id in self._candidate_instrument_ids():
+            record = self.get_security(
+                instrument_id,
+                knowledge_cutoff=knowledge_cutoff,
+                effective_at=effective_at,
+                mode=mode,
+            )
+            if record is None or record.exchange != ex:
+                continue
+            if record.listing_date is not None and record.listing_date > effective_day:
+                continue
+            if record.delisting_date is not None and record.delisting_date <= effective_day:
+                continue
+            if normalized_series is not None:
+                if record.series is None or record.series not in normalized_series:
+                    continue
+            result.append(record)
+        return sorted(result, key=lambda item: item.instrument_id)
+
     def lookup_by_symbol(
         self,
         exchange: str,
