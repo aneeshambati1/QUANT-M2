@@ -22,11 +22,11 @@ import math
 import logging
 
 from quant_next.discovery.base import DiscoveryFamily
-
-_SYNTHETIC_ID_NAMESPACE = UUID("6f1c2a4e-9b7d-4e3a-8c5f-2d9a1b0c7e42")
 from quant_next.integration.orchestrator import TradingOrchestrator, OrchestratorConfig
 from quant_next.integration.simulation import SimulationHarness
 from quant_next.paper.trading_engine import PaperTradingEngine
+
+_SYNTHETIC_ID_NAMESPACE = UUID("6f1c2a4e-9b7d-4e3a-8c5f-2d9a1b0c7e42")
 
 logger = logging.getLogger(__name__)
 
