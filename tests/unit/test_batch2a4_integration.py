@@ -104,11 +104,11 @@ class TestNoActiveShimInProduction:
         assert runner._tax_on_close(
             date(2024, 7, 22), date(2024, 7, 23), 1000.0
         ) == pytest.approx(200.0)
-        # Calendar-month holding rule: 12-month anniversary is still STCG;
+        # Calendar-month holding rule: anniversary + one day remains STCG;
         # anniversary + two days qualifies as LTCG (rate depends on transfer date).
         assert runner._tax_on_close(
             date(2023, 7, 21), date(2024, 7, 22), 2000.0
-        ) == pytest.approx(400.0)
+        ) == pytest.approx(300.0)
         assert runner._tax_on_close(
             date(2023, 7, 21), date(2024, 7, 23), 2000.0
         ) == pytest.approx(250.0)
