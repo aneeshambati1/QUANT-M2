@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Mapping, Optional, Tuple
 
@@ -19,8 +19,8 @@ class TableCoverage:
     table_name: str
     record_count: int
     date_column: Optional[str]
-    first_date: Optional[datetime]
-    last_date: Optional[datetime]
+    first_date: Optional[date | datetime]
+    last_date: Optional[date | datetime]
     grade: CoverageGrade
     note: str
 
