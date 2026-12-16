@@ -1,0 +1,309 @@
+"""Bitemporal, source-attributed tax policy registry.
+
+This module intentionally contains no default tax rates or legal conclusions.
+Operators load effective-dated rules from primary legislation/authority
+materials, record when those rules became public and when this system ingested
+them, and select an explicit verification grade. The registry supports
+historical "known as of" queries and fails closed on missing/under-verified
+inputs.
+
+It is a policy-data boundary, not a tax opinion or a substitute for legal review.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from enum import Enum
+from typing import Iterable, Optional, Sequence, Tuple
+
+
+class TaxPolicyGrade(str, Enum):
+    UNVERIFIED = "unverified"
+    SOURCE_VERIFIED = "source_verified"
+    PROFESSIONAL_REVIEWED = "professional_reviewed"
+
+    @property
+    def rank(self) -> int:
+        return {
+            TaxPolicyGrade.UNVERIFIED: 0,
+            TaxPolicyGrade.SOURCE_VERIFIED: 1,
+            TaxPolicyGrade.PROFESSIONAL_REVIEWED: 2,
+        }[self]
+
+
+class TaxPolicySourceKind(str, Enum):
+    PRIMARY_LEGISLATION = "primary_legislation"
+    TAX_AUTHORITY = "tax_authority"
+    PROFESSIONAL_OPINION = "professional_opinion"
+    SECONDARY_REFERENCE = "secondary_reference"
+    OPERATOR_NOTE = "operator_note"
+
+
+@dataclass(frozen=True)
+class TaxPolicySource:
+    field_name: str
+    source_id: str
+    locator: str
+    kind: TaxPolicySourceKind
+    publication_date: Optional[date] = None
+
+    def __post_init__(self) -> None:
+        if not self.field_name.strip():
+            raise ValueError("source field_name is required")
+        if not self.source_id.strip() or not self.locator.strip():
+            raise ValueError("source_id and locator are required")
+        object.__setattr__(self, "kind", TaxPolicySourceKind(self.kind))
+
+
+@dataclass(frozen=True)
+class TaxPolicy:
+    """One immutable revision of a policy family over a legal effective range.
+
+    effective_to is exclusive. Rates are decimal fractions (0.10 means 10%).
+    A None value means the field is not populated; resolution with that field
+    in required_fields will fail closed. Tax rules can vary by jurisdiction,
+    asset class, and policy scope.
+    """
+
+    policy_id: str
+    family_id: str
+    revision_number: int
+    jurisdiction: str
+    asset_class: str
+    policy_scope: str
+    effective_from: date
+    effective_to: Optional[date]
+    public_available_at: datetime
+    system_ingested_at: datetime
+    grade: TaxPolicyGrade
+    sources: Tuple[TaxPolicySource, ...]
+    stcg_rate: Optional[Decimal] = None
+    ltcg_rate: Optional[Decimal] = None
+    ltcg_annual_exemption: Optional[Decimal] = None
+    surcharge_cap_rate: Optional[Decimal] = None
+    cess_rate: Optional[Decimal] = None
+    long_term_holding_months: Optional[int] = None
+    loss_carry_forward_years: Optional[int] = None
+    stcl_offsets_stcg: Optional[bool] = None
+    stcl_offsets_ltcg: Optional[bool] = None
+    ltcl_offsets_ltcg: Optional[bool] = None
+    ltcl_offsets_stcg: Optional[bool] = None
+    professional_review_ref: Optional[str] = None
+
+    RATE_FIELDS = (
+        "stcg_rate",
+        "ltcg_rate",
+        "surcharge_cap_rate",
+        "cess_rate",
+    )
+    AMOUNT_FIELDS = ("ltcg_annual_exemption",)
+    OTHER_FIELDS = (
+        "long_term_holding_months",
+        "loss_carry_forward_years",
+        "stcl_offsets_stcg",
+        "stcl_offsets_ltcg",
+        "ltcl_offsets_ltcg",
+        "ltcl_offsets_stcg",
+    )
+
+    def __post_init__(self) -> None:
+        for name in ("policy_id", "family_id", "jurisdiction", "asset_class", "policy_scope"):
+            if not getattr(self, name).strip():
+                raise ValueError(f"{name} must be non-empty")
+        if self.revision_number < 1:
+            raise ValueError("revision_number must be positive")
+        if self.effective_to is not None and self.effective_to <= self.effective_from:
+            raise ValueError("effective_to must be later than effective_from (exclusive)")
+        for name in ("public_available_at", "system_ingested_at"):
+            value = getattr(self, name)
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
+        if self.system_ingested_at < self.public_available_at:
+            # This registry stores public legal material; the system cannot
+            # ingest it before the declared public-availability timestamp.
+            raise ValueError("system_ingested_at cannot precede public_available_at")
+        object.__setattr__(self, "grade", TaxPolicyGrade(self.grade))
+        object.__setattr__(self, "sources", tuple(self.sources))
+        for name in self.RATE_FIELDS:
+            value = getattr(self, name)
+            if value is not None and not Decimal("0") <= value <= Decimal("1"):
+                raise ValueError(f"{name} must be in [0, 1]")
+        for name in self.AMOUNT_FIELDS:
+            value = getattr(self, name)
+            if value is not None and value < 0:
+                raise ValueError(f"{name} cannot be negative")
+        if self.long_term_holding_months is not None and self.long_term_holding_months < 1:
+            raise ValueError("long_term_holding_months must be positive")
+        if self.loss_carry_forward_years is not None and self.loss_carry_forward_years < 0:
+            raise ValueError("loss_carry_forward_years cannot be negative")
+
+        populated = {
+            name for name in self.RATE_FIELDS + self.AMOUNT_FIELDS + self.OTHER_FIELDS
+            if getattr(self, name) is not None
+        }
+        source_fields = {source.field_name for source in self.sources}
+        if self.grade.rank >= TaxPolicyGrade.SOURCE_VERIFIED.rank:
+            missing_sources = populated - source_fields
+            if missing_sources:
+                raise ValueError(
+                    "source-verified policy fields lack source references: "
+                    + ", ".join(sorted(missing_sources))
+                )
+            sources_by_field = {
+                name: [source for source in self.sources if source.field_name == name]
+                for name in populated
+            }
+            non_primary = [
+                name for name, refs in sources_by_field.items()
+                if not any(
+                    source.kind in {
+                        TaxPolicySourceKind.PRIMARY_LEGISLATION,
+                        TaxPolicySourceKind.TAX_AUTHORITY,
+                    }
+                    for source in refs
+                )
+            ]
+            if non_primary:
+                raise ValueError(
+                    "source-verified fields require primary legislation or tax-authority evidence: "
+                    + ", ".join(sorted(non_primary))
+                )
+        if (
+            self.grade is TaxPolicyGrade.PROFESSIONAL_REVIEWED
+            and not (self.professional_review_ref or "").strip()
+        ):
+            raise ValueError("professional-reviewed policy requires professional_review_ref")
+
+    def is_effective_on(self, day: date) -> bool:
+        return self.effective_from <= day and (
+            self.effective_to is None or day < self.effective_to
+        )
+
+    def require_complete(
+        self,
+        required_fields: Sequence[str],
+        minimum_grade: TaxPolicyGrade = TaxPolicyGrade.SOURCE_VERIFIED,
+    ) -> "TaxPolicy":
+        if self.grade.rank < TaxPolicyGrade(minimum_grade).rank:
+            raise TaxPolicyUnavailable(
+                f"policy grade {self.grade.value} is below required "
+                f"{TaxPolicyGrade(minimum_grade).value}"
+            )
+        missing = [
+            name for name in required_fields
+            if name not in self.RATE_FIELDS + self.AMOUNT_FIELDS + self.OTHER_FIELDS
+            or getattr(self, name) is None
+        ]
+        if missing:
+            raise TaxPolicyUnavailable(
+                "tax policy is missing required fields: " + ", ".join(missing)
+            )
+        return self
+
+    def as_metadata(self) -> dict:
+        return {
+            "policy_id": self.policy_id,
+            "family_id": self.family_id,
+            "revision_number": self.revision_number,
+            "jurisdiction": self.jurisdiction,
+            "asset_class": self.asset_class,
+            "policy_scope": self.policy_scope,
+            "effective_from": self.effective_from.isoformat(),
+            "effective_to": self.effective_to.isoformat() if self.effective_to else None,
+            "public_available_at": self.public_available_at.isoformat(),
+            "system_ingested_at": self.system_ingested_at.isoformat(),
+            "grade": self.grade.value,
+            "professional_review_ref": self.professional_review_ref,
+            "sources": [
+                {
+                    "field_name": source.field_name,
+                    "source_id": source.source_id,
+                    "locator": source.locator,
+                    "kind": source.kind.value,
+                    "publication_date": (
+                        source.publication_date.isoformat()
+                        if source.publication_date else None
+                    ),
+                }
+                for source in self.sources
+            ],
+        }
+
+
+class TaxPolicyUnavailable(RuntimeError):
+    """Raised when no sufficiently trusted policy exists for a transaction."""
+
+
+class TaxPolicyAmbiguous(RuntimeError):
+    """Raised when equally ranked policy revisions are visible at one cutoff."""
+
+
+class TaxPolicyRegistry:
+    """Append-only in-memory registry with effective-time and knowledge-time selection.
+
+    Production persistence is intentionally a separate adapter concern. The
+    registry itself is deterministic and can be backed by an immutable store.
+    """
+
+    def __init__(self, policies: Iterable[TaxPolicy] = ()) -> None:
+        self._policies: list[TaxPolicy] = []
+        self._policy_ids: set[str] = set()
+        for policy in policies:
+            self.register(policy)
+
+    def register(self, policy: TaxPolicy) -> None:
+        if not isinstance(policy, TaxPolicy):
+            raise TypeError("policy must be a TaxPolicy")
+        if policy.policy_id in self._policy_ids:
+            raise ValueError(f"duplicate tax policy ID: {policy.policy_id}")
+        family_revisions = [
+            item.revision_number for item in self._policies
+            if item.family_id == policy.family_id
+        ]
+        if family_revisions and policy.revision_number <= max(family_revisions):
+            raise ValueError("new policy revision_number must increase within its family")
+        self._policies.append(policy)
+        self._policy_ids.add(policy.policy_id)
+
+    def resolve(
+        self,
+        jurisdiction: str,
+        asset_class: str,
+        policy_scope: str,
+        transfer_date: date,
+        knowledge_cutoff: datetime,
+        required_fields: Sequence[str],
+        minimum_grade: TaxPolicyGrade = TaxPolicyGrade.SOURCE_VERIFIED,
+    ) -> TaxPolicy:
+        if knowledge_cutoff.tzinfo is None or knowledge_cutoff.utcoffset() is None:
+            raise ValueError("knowledge_cutoff must be timezone-aware")
+        if not jurisdiction.strip() or not asset_class.strip() or not policy_scope.strip():
+            raise ValueError("jurisdiction, asset_class and policy_scope are required")
+
+        cutoff_utc = knowledge_cutoff.astimezone(__import__("datetime").timezone.utc)
+        candidates = [
+            policy for policy in self._policies
+            if policy.jurisdiction.casefold() == jurisdiction.casefold()
+            and policy.asset_class.casefold() == asset_class.casefold()
+            and policy.policy_scope.casefold() == policy_scope.casefold()
+            and policy.is_effective_on(transfer_date)
+            and policy.public_available_at <= cutoff_utc
+            and policy.system_ingested_at <= cutoff_utc
+        ]
+        if not candidates:
+            raise TaxPolicyUnavailable(
+                "no tax policy is effective for the transaction and knowable "
+                "by the requested cutoff"
+            )
+
+        highest_revision = max(policy.revision_number for policy in candidates)
+        newest = [
+            policy for policy in candidates
+            if policy.revision_number == highest_revision
+        ]
+        if len(newest) != 1:
+            raise TaxPolicyAmbiguous(
+                "multiple equally ranked tax policy revisions match this transaction"
+            )
+        return newest[0].require_complete(required_fields, minimum_grade)
