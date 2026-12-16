@@ -454,7 +454,7 @@ class PaperTradingBot:
                 continue
 
             order_state = self.engine.portfolio.order_manager.get_order(order_id)
-            approved_quantity = order_state.quantity if order_state is not None else abs(delta)
+            approved_quantity = order_state.original_quantity if order_state is not None else abs(delta)
             decisions.append(PaperOrderDecision(
                 security_id=security_id, symbol=quote.symbol,
                 action=side.upper(), quantity=approved_quantity,

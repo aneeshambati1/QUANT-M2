@@ -153,7 +153,7 @@ def test_paper_bot_optimizes_and_submits_risk_authorized_target_order():
     assert decision.order_id is not None
     active = engine.portfolio.order_manager.get_active_orders()
     assert len(active) == 1
-    assert active[0].quantity == decision.quantity
+    assert active[0].original_quantity == decision.quantity
     assert engine.portfolio._authorized_order_quantities[decision.order_id] == decision.quantity
     # Orders are submitted after today's settlement and cannot fill on the signal close.
     assert result.settlement.orders_filled == 0
