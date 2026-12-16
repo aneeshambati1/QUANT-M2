@@ -1,6 +1,7 @@
 """Tests for bitemporal tax policy selection and provenance gates."""
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from dataclasses import replace
 
 import pytest
 
@@ -153,6 +154,24 @@ def test_new_revision_is_not_visible_until_public_and_system_clocks_pass():
     assert old_view.policy_id == "policy-r1"
     assert new_view.policy_id == "policy-r2"
     assert new_view.stcg_rate == Decimal("0.18")
+
+
+def test_resolver_rejects_multiple_policy_families_for_same_tax_scope():
+    first = policy("policy-family-a", 1)
+    second = replace(
+        policy("policy-family-b", 1),
+        family_id="IN-listed-equity-special-regime",
+    )
+    registry = TaxPolicyRegistry([first, second])
+    with pytest.raises(TaxPolicyAmbiguous, match="multiple tax policy families"):
+        registry.resolve(
+            "IN",
+            "listed_equity",
+            "capital_gains",
+            date(2024, 3, 1),
+            datetime(2024, 1, 13, tzinfo=UTC),
+            REQUIRED,
+        )
 
 
 def test_unverified_policy_is_not_eligible_for_source_verified_calculation():
