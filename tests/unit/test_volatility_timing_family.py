@@ -1,10 +1,14 @@
 """Unit tests for T4 Volatility Timing discovery family."""
-import pytest, math
+
+import pytest
+import math
 from datetime import date, timedelta
 from decimal import Decimal
+from uuid import UUID, uuid5
+
 from quant_next.discovery.volatility_timing_family import VolatilityTimingFamily
 from quant_next.discovery.base import SignalStrength
-from uuid import UUID, uuid5
+
 
 TEST_INSTRUMENT_NAMESPACE = UUID("6f1c2a4e-9b7d-4e3a-8c5f-2d9a1b0c7e42")
 
@@ -16,7 +20,6 @@ def _with_test_instrument_ids(market_data):
         for symbol in market_data.get("universe", set())
     }
     return market_data
-
 
 
 AS_OF = date(2024, 12, 31)
