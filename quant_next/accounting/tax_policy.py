@@ -230,6 +230,64 @@ class TaxPolicy:
             ],
         }
 
+    def to_payload(self) -> dict:
+        """Serialize all rule parameters for immutable durable storage."""
+        payload = self.as_metadata()
+        for name in self.RATE_FIELDS + self.AMOUNT_FIELDS:
+            value = getattr(self, name)
+            payload[name] = str(value) if value is not None else None
+        for name in self.OTHER_FIELDS:
+            payload[name] = getattr(self, name)
+        return payload
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> "TaxPolicy":
+        """Reconstruct and revalidate a stored policy payload."""
+        decimal_fields = cls.RATE_FIELDS + cls.AMOUNT_FIELDS
+        values = {
+            name: (
+                Decimal(payload[name])
+                if payload.get(name) is not None else None
+            )
+            for name in decimal_fields
+        }
+        source_records = tuple(
+            TaxPolicySource(
+                field_name=item["field_name"],
+                source_id=item["source_id"],
+                locator=item["locator"],
+                kind=TaxPolicySourceKind(item["kind"]),
+                publication_date=(
+                    date.fromisoformat(item["publication_date"])
+                    if item.get("publication_date") else None
+                ),
+            )
+            for item in payload.get("sources", ())
+        )
+        return cls(
+            policy_id=payload["policy_id"],
+            family_id=payload["family_id"],
+            revision_number=int(payload["revision_number"]),
+            jurisdiction=payload["jurisdiction"],
+            asset_class=payload["asset_class"],
+            policy_scope=payload["policy_scope"],
+            effective_from=date.fromisoformat(payload["effective_from"]),
+            effective_to=(
+                date.fromisoformat(payload["effective_to"])
+                if payload.get("effective_to") else None
+            ),
+            public_available_at=datetime.fromisoformat(payload["public_available_at"]),
+            system_ingested_at=datetime.fromisoformat(payload["system_ingested_at"]),
+            grade=TaxPolicyGrade(payload["grade"]),
+            sources=source_records,
+            professional_review_ref=payload.get("professional_review_ref"),
+            **values,
+            **{
+                name: payload.get(name)
+                for name in cls.OTHER_FIELDS
+            },
+        )
+
 
 class TaxPolicyUnavailable(RuntimeError):
     """Raised when no sufficiently trusted policy exists for a transaction."""
@@ -246,11 +304,33 @@ class TaxPolicyRegistry:
     registry itself is deterministic and can be backed by an immutable store.
     """
 
-    def __init__(self, policies: Iterable[TaxPolicy] = ()) -> None:
+    def __init__(
+        self,
+        policies: Iterable[TaxPolicy] = (),
+        store=None,
+    ) -> None:
         self._policies: list[TaxPolicy] = []
         self._policy_ids: set[str] = set()
+        self.store = store
+        if store is not None:
+            if not hasattr(store, "list_tax_policy_revisions") or not hasattr(store, "append_tax_policy_revision"):
+                raise TypeError("store must support immutable tax policy revision storage")
+            for payload in store.list_tax_policy_revisions():
+                self._add_in_memory(TaxPolicy.from_payload(payload))
         for policy in policies:
             self.register(policy)
+
+    def _add_in_memory(self, policy: TaxPolicy) -> None:
+        if policy.policy_id in self._policy_ids:
+            raise ValueError(f"duplicate tax policy ID: {policy.policy_id}")
+        family_revisions = [
+            item.revision_number for item in self._policies
+            if item.family_id == policy.family_id
+        ]
+        if family_revisions and policy.revision_number <= max(family_revisions):
+            raise ValueError("new policy revision_number must increase within its family")
+        self._policies.append(policy)
+        self._policy_ids.add(policy.policy_id)
 
     def register(self, policy: TaxPolicy) -> None:
         if not isinstance(policy, TaxPolicy):
@@ -263,8 +343,9 @@ class TaxPolicyRegistry:
         ]
         if family_revisions and policy.revision_number <= max(family_revisions):
             raise ValueError("new policy revision_number must increase within its family")
-        self._policies.append(policy)
-        self._policy_ids.add(policy.policy_id)
+        if self.store is not None:
+            self.store.append_tax_policy_revision(policy.to_payload())
+        self._add_in_memory(policy)
 
     def resolve(
         self,
