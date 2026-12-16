@@ -25,7 +25,9 @@ def test_empty_store_reports_all_tables_as_empty_and_unverified(pit_store):
     assert rows["fact_eod_ohlcv_raw"].record_count == 0
     assert rows["fact_eod_ohlcv_raw"].grade is CoverageGrade.CONSERVATIVE_LAG
     assert rows["fact_fundamental_values_pit"].grade is CoverageGrade.UNVERIFIED
-    assert len(rows) >= 17
+    assert rows["tax_policy_revisions"].record_count == 0
+    assert rows["tax_policy_revisions"].grade is CoverageGrade.UNVERIFIED
+    assert len(rows) >= 18
 
 
 def test_eod_coverage_reports_actual_date_range_and_never_self_promotes(pit_store):
