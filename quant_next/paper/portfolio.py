@@ -90,23 +90,48 @@ class PaperPortfolio:
         self.risk_authority = RiskAuthority(
             self.tax_lots, self.cash_ledger, self.nav_calculator
         )
+        # Pending orders are part of risk exposure. The current order is
+        # excluded by ID inside RiskAuthority so it is not double-counted.
+        self.risk_authority.order_manager = self.order_manager
         
         # State tracking
         self._initial_nav = initial_cash
         self._peak_nav = initial_cash
         self._snapshots: List[PortfolioSnapshot] = []
         self._trade_date: Optional[date] = None
+        self._valuation_date: Optional[date] = None
+        self._valuation_prices: Dict[UUID, Decimal] = {}
+        self._authorized_order_quantities: Dict[UUID, Decimal] = {}
+        self._order_limit_prices: Dict[UUID, Optional[Decimal]] = {}
         
         logger.info(f"PaperPortfolio initialized with cash={initial_cash}")
     
+    def update_market_prices(self, security_prices: Dict[UUID, Decimal],
+                             valuation_date: date) -> None:
+        """Store the latest explicit marks used for NAV and pre-trade risk."""
+        self._valuation_prices = dict(security_prices)
+        self._valuation_date = valuation_date
+
     @property
     def current_nav(self) -> Decimal:
-        """Get current NAV estimate (uses last known prices)."""
-        position = self.cash_ledger.get_position()
-        # Simplified: cash only until prices are provided
-        return position.settled_cash + position.unsettled_receivables
-    
-    @property
+        """Return NAV from cash and fully marked open positions.
+
+        An incomplete valuation is not silently replaced with cash-only NAV.
+        It returns zero so sizing logic fails closed until every holding is marked.
+        """
+        as_of = self._valuation_date or date.today()
+        try:
+            snapshot = self.nav_calculator.calculate_nav(
+                as_of, self._valuation_prices, allow_incomplete=False
+            )
+        except Exception as exc:
+            if self.get_positions():
+                logger.error("Current NAV unavailable due to incomplete marks: %s", exc)
+                return Decimal('0')
+            position = self.cash_ledger.get_position()
+            return position.settled_cash + position.unsettled_receivables
+        return snapshot.nav
+        @property
     def available_cash(self) -> Decimal:
         """Ledger-available cash (settled minus restricted).
         
@@ -129,25 +154,36 @@ class PaperPortfolio:
     
     def submit_order(self, security_id: UUID, side: str,
                     quantity: Decimal, price: Decimal,
-                    order_type: str = "limit") -> Optional[UUID]:
-        """Submit an order through risk authority.
-        
-        Args:
-            security_id: Security to trade
-            side: 'buy' or 'sell'
-            quantity: Order quantity
-            price: Limit price (or reference price for market)
-            order_type: 'limit' or 'market'
-            
-        Returns:
-            Order ID if authorized, None if rejected
+                    order_type: str = "limit",
+                    security_prices: Optional[Dict[UUID, Decimal]] = None,
+                    as_of: Optional[date] = None) -> Optional[UUID]:
+        """Create, risk-authorize, and only then submit an order.
+
+        If risk clips size, the original CREATED order is cancelled and a new
+        order is created at the approved quantity. That replacement is
+        independently re-authorized before submission. The submitted order's
+        immutable original quantity therefore equals the approved quantity.
         """
         from quant_next.execution.events import OrderSide, OrderType
-        
-        side_enum = OrderSide.BUY if side.lower() == 'buy' else OrderSide.SELL
-        type_enum = OrderType.LIMIT if order_type == 'limit' else OrderType.MARKET
-        
-        # Create order
+
+        side_key = side.lower()
+        type_key = order_type.lower()
+        if side_key not in {"buy", "sell"}:
+            raise ValueError("side must be 'buy' or 'sell'")
+        if type_key not in {"limit", "market"}:
+            raise ValueError("order_type must be 'limit' or 'market'")
+        if quantity <= 0 or price <= 0:
+            raise ValueError("quantity and reference price must be positive")
+
+        side_enum = OrderSide.BUY if side_key == "buy" else OrderSide.SELL
+        type_enum = OrderType.LIMIT if type_key == "limit" else OrderType.MARKET
+        valuation_prices = dict(
+            self._valuation_prices if security_prices is None else security_prices
+        )
+        valuation_date = as_of or self._valuation_date or date.today()
+
+        # First create a non-routable CREATED order. Risk must approve it
+        # before OrderSubmittedEvent can exist.
         order_id = self.order_manager.create_order(
             security_id=security_id,
             side=side_enum,
@@ -155,39 +191,72 @@ class PaperPortfolio:
             quantity=quantity,
             price=price if type_enum == OrderType.LIMIT else None
         )
-        
-        # Submit to venue
-        self.order_manager.submit_order(order_id)
-        
-        # Get order state for risk check
         order_state = self.order_manager.get_order(order_id)
-        
-        # Authorize through risk authority
         auth = self.risk_authority.authorize_order(
             order_state=order_state,
-            current_price=price
+            current_price=price,
+            security_prices=valuation_prices,
+            as_of=valuation_date
         )
-        
-        if not auth.authorized:
-            logger.warning(
-                f"Order {order_id} rejected by risk: {auth.reason}"
-            )
-            self.order_manager.cancel_order(order_id, reason="Risk rejection")
+
+        if not auth.authorized or auth.approved_quantity <= 0 or auth.approved_quantity > quantity:
+            self.order_manager.reject_order(order_id, reason=f"Risk rejection: {auth.reason}")
+            logger.warning("Order %s rejected by risk: %s", order_id, auth.reason)
             return None
-        
-        # If modified, update order (in production, would amend)
-        if auth.is_modified:
-            logger.info(
-                f"Order {order_id} modified: {auth.original_quantity} -> "
-                f"{auth.approved_quantity}"
+
+        approved_quantity = auth.approved_quantity
+        if approved_quantity < quantity:
+            # The original order is never submitted and can never be filled.
+            self.order_manager.cancel_order(
+                order_id,
+                reason=f"Risk clipped {quantity} to {approved_quantity}; replace before submit"
             )
-            # Note: In full implementation, would cancel and recreate
-            # For now, log the modification
-        
-        logger.info(f"Order {order_id} authorized: {side} {quantity} @ {price}")
+            replacement_id = self.order_manager.create_order(
+                security_id=security_id,
+                side=side_enum,
+                order_type=type_enum,
+                quantity=approved_quantity,
+                price=price if type_enum == OrderType.LIMIT else None
+            )
+            replacement_state = self.order_manager.get_order(replacement_id)
+            replacement_auth = self.risk_authority.authorize_order(
+                order_state=replacement_state,
+                current_price=price,
+                security_prices=valuation_prices,
+                as_of=valuation_date
+            )
+            if (not replacement_auth.authorized or
+                    replacement_auth.approved_quantity != approved_quantity):
+                if replacement_auth.authorized:
+                    self.order_manager.cancel_order(
+                        replacement_id,
+                        reason="Risk revalidation produced a second clip; fail closed"
+                    )
+                else:
+                    self.order_manager.reject_order(
+                        replacement_id,
+                        reason=f"Risk revalidation failed: {replacement_auth.reason}"
+                    )
+                logger.error("Clipped order %s failed replacement revalidation", order_id)
+                return None
+            order_id = replacement_id
+
+        # This is the first point at which the order becomes executable.
+        self._authorized_order_quantities[order_id] = approved_quantity
+        self._order_limit_prices[order_id] = (
+            price if type_enum == OrderType.LIMIT else None
+        )
+        self.order_manager.submit_order(order_id)
+        logger.info(
+            "Risk-authorized order submitted: %s %s %s @ %s",
+            order_id, side_key, approved_quantity, price
+        )
         return order_id
-    
-    def record_fill(self, order_id: UUID, fill_quantity: Decimal,
+
+    def get_order_limit_price(self, order_id: UUID) -> Optional[Decimal]:
+        """Return the submitted order's original limit price, if any."""
+        return self._order_limit_prices.get(order_id)
+        def record_fill(self, order_id: UUID, fill_quantity: Decimal,
                    fill_price: Decimal, fees: Decimal = Decimal('0')) -> bool:
         """Record a fill against an authorized order.
         
@@ -208,6 +277,18 @@ class PaperPortfolio:
                 failed delivery remains visible in the event store and
                 is retryable after correction (fail-stop).
         """
+        # The paper execution boundary accepts only orders approved and
+        # submitted through this portfolio's independent risk authority.
+        authorized_quantity = self._authorized_order_quantities.get(order_id)
+        state = self.order_manager.get_order(order_id)
+        if (authorized_quantity is None or state is None or
+                state.status.value not in {"submitted", "partially_filled"}):
+            logger.error("Fill rejected for order without active risk authorization: %s", order_id)
+            return False
+        if fill_quantity <= 0 or state.filled_quantity + fill_quantity > authorized_quantity:
+            logger.error("Fill quantity exceeds risk-authorized remainder for order %s", order_id)
+            return False
+
         # Fail-stop: do not compound divergence on top of an unresolved
         # accounting failure from an earlier fill.
         if self.event_store.has_critical_failures():
@@ -270,6 +351,8 @@ class PaperPortfolio:
         Returns:
             PortfolioSnapshot
         """
+        # Keep the valuation map used by both portfolio reporting and risk.
+        self.update_market_prices(security_prices, trade_date)
         # Calculate NAV
         nav_snapshot = self.nav_calculator.calculate_nav(trade_date, security_prices)
         
