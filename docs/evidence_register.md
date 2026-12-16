@@ -4,7 +4,7 @@ Last reviewed: 2026-12-16
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `fd1a26aff1e40b9e89fdfcc16232965a0cd9c625`
+Latest code-tested head: `3a3d7d3090070c5d21feeb076c8b81086f068588`
 
 ## Evidence policy
 
@@ -20,11 +20,11 @@ Latest code-tested head: `fd1a26aff1e40b9e89fdfcc16232965a0cd9c625`
 
 <badge color="success">Full suite passed</badge>
 
-At code head `fd1a26aff1e40b9e89fdfcc16232965a0cd9c625`, GitHub Actions push run `49808952346` completed successfully:
+At code head `3a3d7d3090070c5d21feeb076c8b81086f068588`, GitHub Actions push run `49810557854` completed successfully:
 
-- Full regression suite: **1,161 passed, 1 skipped**.
+- Full regression suite: **1,177 passed, 1 skipped**.
 - Critical risk/execution regression job: **passed**.
-- This head includes the paired-search scenario optimizer, cash-only scenarios, PIT legacy-universe protections, the strict annual tax API, lot-specific grandfathering FMV, and fill-reference idempotency coverage.
+- This head includes corporate-action timeline revision/knowledge-clock guards, fail-closed demerger allocation terms, explicit demerger tax-lot cost-basis transfers, post-demerger partial-sale basis, and cross-action-ID replay protections.
 
 The run includes the clipped-order, pending-buy, NAV-mark, halt-exit, deterministic-paper-simulation, PIT, BSE-ingestion, universe, market-state, forecast-contract, fee-schedule, fill-metadata, accounting-reconciliation, and tax-policy registry/store tests.
 
@@ -51,7 +51,8 @@ Test counts describe synthetic/unit/integration validation only. They do not est
 | Canonical local BSE ingestion | Raw archive before parsing, duplicate detection, internal-date mismatch quarantine, quality issues, persistent run counts, canonical instrument identity and BSE-attributed identity revisions | Local fixture integration is covered. Actual exchange sample/licence review remains open. |
 | Canonical raw EOD query | Latest eligible correction per instrument/session/series; both public availability and system-ingestion clocks must be within cutoff; carries raw values and provenance | PIT correction/future-revision and BSE readback tests passed. Returns raw prices only; no unverified adjusted prices. |
 | Coverage report | Per-table record counts, date bounds, source grades, explicit grade overrides | DuckDB coverage tests passed. Grades are not automatically promoted. |
-| Historical positions | Immutable fill/action replay with split/bonus quantity transforms and explicit merger/demerger-like share transformations; requires attested source coverage | Unit tests passed. This is a quantity reconstruction layer, not a full accounting-cost-basis corporate-action engine. |
+| Historical positions and corporate-action basis | Immutable fill/action quantity replay with split/bonus/merger/demerger-like share transformations; TaxLotLedger also provides an explicit demerger basis allocator using source-attributed allocation %, official-source SHA-256, eligible lot IDs and caller-specified child acquisition/STT treatment. Parent prior disposal basis is retained; successor lots are idempotently referenced and later partial sells use residual basis. | Corporate-action timeline and tax-lot regression tests pass. The demerger allocator is not automatically orchestrated from the action feed or wired into every PositionHistory/NAV consumer; snapshots still require caller-owned persistence. Rights/merger basis logic and complete real-source coverage remain open. |
+| Corporate-action timeline | Latest known action revision is selected before ex-date filtering; public and system-ingestion clocks must be before decision cutoff; conflicting revisions and invalid ratios fail closed; demerger cost allocation cannot default to 50/50 | Timeline revision/clock tests and explicit demerger tax-lot basis tests pass. Actual corporate-action feed samples, licensed source provenance, complete rights/merger transforms, and event-journal/position/NAV wiring remain open. |
 | Historical NAV interface | NAV calculator accepts reconstructed as-of quantities and explicit as-of price marks | NAV unit test passed. Not yet wired through every NAV consumer/portfolio reporting path. |
 | Forecast contract | Versioned multi-horizon forecast, ordered quantiles, ES, duration, OOD, generic costs, calibration metrics and a fail-closed allocation eligibility check | Contract tests passed. No trained/calibrated forecasting model or feature store is wired yet. Calibration evidence must end before its forecast cutoff. |
 | Tax policy registry and accounting paths | Immutable DuckDB/Parquet revisions; bitemporal selection; per-field primary-source SHA-256 fingerprints; grade and ambiguity gates; opt-in annual policy-driven calculations with full-FY, STT, holding-period, revision consistency, set-off and residual-only carry-forward controls. Legacy TaxAwarePnLComputer now exposes a strict full-FY registry path; its old per-trade summary is explicitly diagnostic, default surcharge is zero unless supplied, fill refs are idempotent, and grandfathering FMV is keyed per lot. | Registry persistence, policy calculator, tax P&L, fill-reference and FMV lot-binding tests pass. No statutory schedule is bundled or professionally reviewed; policy-driven tax is not yet wired through every consumer. |
@@ -65,7 +66,7 @@ Test counts describe synthetic/unit/integration validation only. They do not est
 - **No fully realistic paper execution yet.** Paper fills use supplied next-session reference/bar prices with simplified spread/impact assumptions. Opening-auction/VWAP, realistic participation/market impact, circuits/bands, ASM/GSM/ESM/T2T, and exchange suspensions remain outstanding.
 - **Fee schedule interface is implemented, but no verified production schedule is configured.** Fee rates are supplied by an operator with per-line source references and effective dates. The broker can require a broker-reconciled grade and will fail closed if the schedule, trade date, exchange, or product type does not match. The legacy fallback remains explicitly labelled unverified; statutory rates and applicability still require primary-source verification and contract-note reconciliation.
 - **Tax regime and holding-period interpretations still need legal evidence review.** The opt-in PolicyDrivenTaxCalculator now uses the durable bitemporal registry for complete-FY calculations, but no statutory tax-policy schedule is loaded or professionally reviewed. It defaults to PROFESSIONAL_REVIEWED, rejects missing/ambiguous/mixed-FY policy data, and carries forward only unabsorbed losses. TaxAwarePnLComputer exposes that strict path, but its compatibility per-trade summary remains diagnostic and its default surcharge is zero unless a verified rate is explicitly supplied. The legacy TaxCalculator remains in compatibility use by older callers; policy-driven tax is not enabled in the default trading workflow. Transfer-side STT evidence, non-listed instruments, partial-FY threshold allocation and full consumer migration remain open.
-- **Corporate-action adjusted price convention is not promoted.** The canonical raw history path intentionally returns raw prices only until CA-v2 factors and ratio direction are verified against real samples.
+- **Corporate-action adjusted price convention is not promoted.** The timeline now handles latest-known revisions and bitemporal availability, and the tax-lot ledger has an explicit demerger cost allocator, but neither proves complete exchange data coverage. The canonical raw history path intentionally returns raw prices only until CA-v2 factors and ratio direction are verified against real samples; full rights/merger cost-basis, durable replay and NAV integration remain incomplete.
 - **Data licences and operational sources are not cleared.** NSE/BSE downloaders remain disabled; there is no official holiday feed, delivery feed, surveillance feed, filing capture, constituent history, or PIT fundamental-vintage feed in production.
 - **Legacy historical data paths remain.** The old symbol-keyed/BiTemporal pipeline is marked compatibility-only, but callers are not fully migrated or retired.
 - **Market-state integration is incomplete.** The continuous axes are not yet connected to forecasts/orchestration; missing inputs correctly remain unavailable.
