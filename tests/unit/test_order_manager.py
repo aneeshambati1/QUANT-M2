@@ -1,6 +1,7 @@
 """Unit tests for order manager."""
 
 import pytest
+from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -157,6 +158,44 @@ class TestOrderManager:
         ]
         assert len(fill_events) == 1
         assert fill_events[0].metadata == metadata
+
+    def test_fill_event_uses_explicit_timezone_aware_timestamp(self):
+        order_id = self.manager.create_order(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("10"),
+        )
+        self.manager.submit_order(order_id)
+        fill_time = datetime(2024, 6, 4, 15, 30, tzinfo=timezone.utc)
+        self.manager.record_fill(
+            order_id,
+            Decimal("10"),
+            Decimal("100"),
+            fill_timestamp=fill_time,
+        )
+        event = next(
+            item for item in self.store.get_all_events()
+            if item.event_type.value == "FILL_RECEIVED"
+        )
+        assert event.timestamp == fill_time
+        assert event.timestamp.tzinfo is not None
+
+    def test_fill_event_rejects_naive_explicit_timestamp(self):
+        order_id = self.manager.create_order(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("10"),
+        )
+        self.manager.submit_order(order_id)
+        with pytest.raises(ExecutionError, match="timezone-aware"):
+            self.manager.record_fill(
+                order_id,
+                Decimal("10"),
+                Decimal("100"),
+                fill_timestamp=datetime(2024, 6, 4, 15, 30),
+            )
 
     def test_partial_fill(self):
         """Test partial fill handling."""
