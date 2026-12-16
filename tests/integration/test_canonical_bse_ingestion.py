@@ -78,7 +78,7 @@ def test_bse_file_is_raw_archived_and_persisted_under_canonical_identity(tmp_pat
         instrument_id,
         date(2024, 1, 1),
         date(2024, 1, 1),
-        datetime(2024, 1, 2, 12, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+        datetime.now(timezone.utc) + timedelta(seconds=1),
     )
     assert len(history) == 1
     assert history[0].exchange == "BSE"
