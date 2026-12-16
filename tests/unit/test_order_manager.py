@@ -154,7 +154,7 @@ class TestOrderManager:
         )
         fill_events = [
             event for event in self.store.get_all_events()
-            if event.event_type.value == "FILL_RECEIVED"
+            if event.event_type.value == "fill_received"
         ]
         assert len(fill_events) == 1
         assert fill_events[0].metadata == metadata
