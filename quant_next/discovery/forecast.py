@@ -7,12 +7,12 @@ eligible, even when its fields are otherwise syntactically valid.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 from typing import Optional, Tuple
-from uuid import UUID
+from uuid import UUID, uuid4
 
 
 SUPPORTED_HORIZONS: Tuple[int, ...] = (21, 63, 126, 189, 252, 378)
@@ -157,7 +157,7 @@ class DistributionalForecast:
     estimated_round_trip_cost: Decimal
     horizons: Tuple[HorizonForecast, ...]
     invalidation_triggers: Tuple[str, ...] = ()
-    forecast_id: UUID = UUID(int=0)
+    forecast_id: UUID = field(default_factory=uuid4)
 
     def __post_init__(self) -> None:
         if self.cutoff_at.tzinfo is None or self.cutoff_at.utcoffset() is None:
