@@ -349,11 +349,19 @@ class ScenarioPortfolioOptimizer:
                             best_metrics = metrics
                             left_options = {
                                 max(_ZERO, current_left - step),
-                                min(left.max_weight, self.max_position_weight, current_left + step),
+                                min(
+                                    left.max_weight,
+                                    self.max_position_weight if self.max_position_weight is not None else Decimal("1"),
+                                    current_left + step,
+                                ),
                             }
                             right_options = {
                                 max(_ZERO, current_right - step),
-                                min(right.max_weight, self.max_position_weight, current_right + step),
+                                min(
+                                    right.max_weight,
+                                    self.max_position_weight if self.max_position_weight is not None else Decimal("1"),
+                                    current_right + step,
+                                ),
                             }
                             for proposed_left in sorted(left_options):
                                 for proposed_right in sorted(right_options):
@@ -382,7 +390,11 @@ class ScenarioPortfolioOptimizer:
                     options = {
                         current,
                         max(_ZERO, current - step),
-                        min(candidate.max_weight, self.max_position_weight, current + step),
+                        min(
+                            candidate.max_weight,
+                            self.max_position_weight if self.max_position_weight is not None else Decimal("1"),
+                            current + step,
+                        ),
                     }
                     for proposed in sorted(options):
                         if proposed == current:
