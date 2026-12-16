@@ -215,7 +215,11 @@ class TestRiskAuthorityEventIdentity:
         ids = []
         for _ in range(5):
             order = self._create_order_state(quantity=Decimal('100'))
-            auth = self.authority.authorize_order(order, current_price=Decimal('50'))
+            auth = self.authority.authorize_order(
+                order, current_price=Decimal('50'),
+                security_prices={self.sell_security_id: Decimal('55')},
+                as_of=datetime.utcnow().date()
+            )
             assert auth.authorized
             ids.append(auth.event_id)
         assert len(set(ids)) == 5
@@ -275,7 +279,11 @@ class TestRiskAuthorityEventIdentity:
         orders = [self._create_order_state(quantity=Decimal('100')) for _ in range(4)]
         returned_ids = []
         for order in orders:
-            auth = self.authority.authorize_order(order, current_price=Decimal('50'))
+            auth = self.authority.authorize_order(
+                order, current_price=Decimal('50'),
+                security_prices={self.sell_security_id: Decimal('55')},
+                as_of=datetime.utcnow().date()
+            )
             assert auth.authorized
             returned_ids.append(auth.event_id)
 
