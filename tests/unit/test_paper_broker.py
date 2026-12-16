@@ -6,6 +6,9 @@ from uuid import uuid4
 
 from quant_next.paper.broker import PaperBroker, PaperBrokerConfig
 from quant_next.execution.events import OrderSide, OrderType
+from quant_next.accounting.fee_schedule import (
+    FeeBasis, FeeRate, FeeSchedule, FeeScheduleGrade, FeeSide,
+)
 
 
 class TestPaperBroker:
@@ -110,6 +113,106 @@ class TestPaperBroker:
         assert result['fill_quantity'] < Decimal('100')
         assert result['fill_quantity'] >= Decimal('50')
     
+    def test_configured_fee_schedule_is_itemized_and_effective_dated(self):
+        schedule = FeeSchedule(
+            schedule_id="test-broker-reconciled",
+            exchange="NSE",
+            product_type="cash_delivery",
+            grade=FeeScheduleGrade.BROKER_RECONCILED,
+            rates=(
+                FeeRate("brokerage", FeeSide.BOTH, date(2020, 1, 1),
+                        Decimal("0.0003"), FeeBasis.NOTIONAL_PERCENT,
+                        "broker-contract-note-v3", maximum=Decimal("20")),
+                FeeRate("stt", FeeSide.BOTH, date(2020, 1, 1),
+                        Decimal("0.001"), FeeBasis.NOTIONAL_PERCENT,
+                        "test-tax-source"),
+            ),
+            required_codes_buy=("brokerage", "stt"),
+            required_codes_sell=("brokerage", "stt"),
+        )
+        config = PaperBrokerConfig(
+            market_fill_probability=Decimal("1"),
+            partial_fill_probability=Decimal("0"),
+            random_seed=9,
+            fee_schedule=schedule,
+            require_reconciled_fee_schedule=True,
+            minimum_fee_schedule_grade=FeeScheduleGrade.SOURCE_VERIFIED,
+        )
+        broker = PaperBroker(config=config)
+        result = broker.simulate_fill(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("100"),
+            limit_price=None,
+            reference_price=Decimal("100"),
+            daily_volume=1000000,
+            volatility=Decimal("0.02"),
+            trade_date=date(2024, 6, 1),
+        )
+        assert result["filled"] is True
+        assert result["fee_model"] == "effective_dated_schedule"
+        assert result["fee_breakdown"]["schedule_id"] == "test-broker-reconciled"
+        assert result["fee_breakdown"]["schedule_grade"] == "broker_reconciled"
+        assert sum(
+            Decimal(line["amount"]) for line in result["fee_breakdown"]["lines"]
+        ) == result["fees"]
+
+    def test_required_reconciled_schedule_fails_closed_when_missing(self):
+        config = PaperBrokerConfig(
+            market_fill_probability=Decimal("1"),
+            partial_fill_probability=Decimal("0"),
+            require_reconciled_fee_schedule=True,
+            random_seed=9,
+        )
+        broker = PaperBroker(config=config)
+        result = broker.simulate_fill(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("100"),
+            limit_price=None,
+            reference_price=Decimal("100"),
+            daily_volume=1000000,
+            volatility=Decimal("0.02"),
+            trade_date=date(2024, 6, 1),
+        )
+        assert result["filled"] is False
+        assert "fee schedule is required" in result["reason"].lower()
+
+    def test_required_reconciled_schedule_rejects_unverified_schedule(self):
+        schedule = FeeSchedule(
+            schedule_id="unverified",
+            exchange="NSE",
+            product_type="cash_delivery",
+            grade=FeeScheduleGrade.UNVERIFIED,
+            rates=(
+                FeeRate("brokerage", FeeSide.BOTH, date(2020, 1, 1),
+                        Decimal("0.001"), FeeBasis.NOTIONAL_PERCENT, "unverified"),
+            ),
+            required_codes_buy=("brokerage",),
+            required_codes_sell=("brokerage",),
+        )
+        broker = PaperBroker(config=PaperBrokerConfig(
+            market_fill_probability=Decimal("1"),
+            partial_fill_probability=Decimal("0"),
+            fee_schedule=schedule,
+            require_reconciled_fee_schedule=True,
+        ))
+        result = broker.simulate_fill(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("100"),
+            limit_price=None,
+            reference_price=Decimal("100"),
+            daily_volume=1000000,
+            volatility=Decimal("0.02"),
+            trade_date=date(2024, 6, 1),
+        )
+        assert result["filled"] is False
+        assert "not broker-reconciled" in result["reason"]
+
     def test_fill_statistics(self):
         """Test fill statistics tracking."""
         config = PaperBrokerConfig(
