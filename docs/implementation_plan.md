@@ -1,9 +1,9 @@
 # QUANT-M2 completion plan
 
 **Status:** approved for phased implementation on 16 December 2026; each phase remains gated by its acceptance criteria.  
-**Repository review:** 16 December 2026.  
-**Latest code-tested head observed:** 53e9d9afb5bbf78b79808b092eabe57a841d8f15.  
-**Latest full regression evidence observed:** 1,203 passed, 1 skipped; critical risk/execution CI passed (run `49826918145`).  
+**Repository review:** 17 December 2026.  
+**Latest code-tested application head observed:** 3c65d0b8502df7dc829687ef1c98c3ef7cb8732b.  
+**Latest full regression evidence observed:** 1,256 passed, 1 skipped; critical risk/execution CI 61 passed (run `49910762074`).  
 **Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
 
 This plan turns the target architecture into an ordered programme. It separates
@@ -11,6 +11,31 @@ data, execution/accounting, forecasting, optimisation, research, AI, and
 operations. It does not assume every existing module should be expanded;
 some legacy paths should be retired after migration. The system remains
 research/paper-only throughout this plan.
+
+## 0.1 Current implementation snapshot — 17 December 2026
+
+This is the current verified state, not a declaration that the target programme
+is complete. The latest application-code head has a green full suite and
+critical-safety suite. CI evidence applies to the exact code-tested commit
+listed above; later evidence/plan-only edits do not change application logic.
+
+| Workstream | Delivered in repository | Still required before promotion |
+|---|---|---|
+| Operator/runtime | Paper-only `quant-m2-paper` run/status CLI; strict versioned bundle; persistent local order/fill journal and manifest; session report; restart/accounting checks | Real data/forecast producer, long prospective paper run, complete snapshot/backup/restore, production monitoring |
+| EOD truth | Local `quant-m2-data` importer for operator-supplied NSE/BSE files; raw archive, stable identity resolution, date quarantine, coverage/run diagnostics | Licensed source rights, official complete session files, delisted/constituent coverage, corporate-action-adjusted history and verified public/ingestion timing |
+| Market feeds | Provider boundary and strict freshness/order/heartbeat/reconnect guard; RSS adapter marked research-only | Licensed quote-grade NSE/BSE market-data provider, exchange timestamps, live feed integration, delivery/surveillance/corporate-action feeds |
+| Accounting/risk | Independent hard RiskAuthority; paper order/fill revalidation; optional local event journal; historical position replay can feed NAV directly through verified PositionHistory | Full cash/position/action snapshot history, durable corporate-action replay, professional tax/fee policy and broker reconciliation, production persistence |
+| State/discovery | Four continuous market-state axes and mechanism/opportunity provenance contracts; legacy execution loop quarantined | PIT feature pipeline, state-to-forecast integration, durable trial/opportunity registry and measured mechanism promotion |
+| Forecasts | Versioned distributional forecast contract, calibration/OOD gates | No model is trained or connected. Need PIT feature snapshots, mature labels, chronological OOF calibration, per-horizon quality evidence and forecast registry |
+| Scenarios/optimiser | PIT moving-block bootstrap foundation and shared-capital expected-log-wealth/CVaR prototype; paper runtime uses its targets; paper caps derive only from active hard RiskAuthority limits; no fixed target stock count | Validate dependence/tails on holdouts, stronger solver/convergence/stability tests, production-calibrated forecasts/scenarios, full pending-order/settlement/lot-tax integration |
+| Research/governance | Walk-forward/purging foundations and experiment/evidence contracts | Nested selection, trial ledger, DSR/PBO/SPA, sealed holdout, Ex-Top-k attribution and reproducible prospective paper record |
+| AI | Provider credentials protected from URL leakage; bounded retry/circuit breaker/cache/response size; sentiment range validation; advisory-only | Prompt/model/training provenance, source/quote verification, cost budgets, strict QUANT_ONLY fallback and auditable downstream influence |
+
+**Hard boundary:** no real-money order path exists or is enabled. No automatic
+market-data downloader or trained forecast service is claimed. Local-file
+ingestion and a paper CLI do not turn unverified data into production-grade
+evidence. Missing evidence must remain ineligible, not be filled with synthetic
+prices, default forecasts or optimistic provenance.
 
 ## 1. Dependency order
 

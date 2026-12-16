@@ -26,6 +26,7 @@ accounting reconciliation failures. Active orders are not duplicated.
 ~~~bash
 python -m pip install -e ".[dev]"
 python -m quant_next.bot --help
+quant-m2-data --help
 ~~~
 
 ## Run it as an operator
