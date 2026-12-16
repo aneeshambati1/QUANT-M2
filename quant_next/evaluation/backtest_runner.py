@@ -706,7 +706,7 @@ class BacktestRunner:
             trades=trades,
             bucket_breakdown=bucket_breakdown,
             disclaimer=(
-                "LEGACY IN-SAMPLE DIAGNOSTIC ONLY. Simplified tax path; "
+                "IN-SAMPLE LEGACY DIAGNOSTIC ONLY. Simplified tax path; "
                 "does not allocate the annual s.112A exemption or perform "
                 "complete loss set-off. Not canonical tax/backtest evidence."
             ),
