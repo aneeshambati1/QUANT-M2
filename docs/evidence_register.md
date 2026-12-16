@@ -82,3 +82,10 @@ Test counts describe synthetic/unit/integration validation only. They do not est
 **Status: engineering branch / structural research validation only. Not approved for real-money trading.**
 
 A paper-to-live progression requires, in order, complete PIT and licensing coverage, correct accounting and tax reconciliation, realistic deterministic execution, calibrated forecasts, the joint optimizer, robust out-of-sample evidence, sealed-holdout discipline, and a monitored prospective paper period.
+
+## Historical audit and external-report provenance
+
+- The Stage 0 audit totals and findings reproduced in project discussions are historical findings from the audit report supplied by the project owner. They are not a fresh test run of the current working branch. Current branch claims must be tied to the exact commits and CI runs above.
+- A separate Batch 1A report described 112 targeted passes and a larger regression run with failures in an isolated patched sandbox. The complete patch was not delivered in that exchange, so those sandbox counts are not credited as repository implementation or CI evidence.
+- The current branch's BSE ingestion, PIT identity, and canonical persistence work is assessed independently from that external report. Synthetic/local-fixture tests do not establish complete exchange coverage, source licensing, or production readiness; actual permitted exchange samples and operational source verification remain required.
+- When evidence sources disagree, prefer reproducible repository artifacts and CI tied to an exact commit. Preserve external reports as context, not as proof that code was merged, deployed, or validated here.
