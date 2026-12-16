@@ -182,37 +182,26 @@ class JointPortfolioOptimizer:
         # immediately spendable cash: settlement and fill confirmation belong
         # to execution/accounting, not this research allocator.
         freed_capital = Decimal("0")
-        planned_exit_value = Decimal("0")
         processed_exits: List[ExitSignal] = []
-        fully_exited_ids = set()
+        seen_exit_ids = set()
         for exit_signal in exit_signals:
             if not Decimal("0") < exit_signal.fraction_to_exit <= Decimal("1"):
                 raise ValueError("exit fraction must be in (0, 1]")
             position = self.existing_positions.get(exit_signal.security_id)
-            if not position or exit_signal.security_id in {
-                item.security_id for item in processed_exits
-            }:
+            if not position or exit_signal.security_id in seen_exit_ids:
                 continue
             quantity = position.get("quantity", Decimal("0"))
             price = prices.get(exit_signal.symbol)
             if quantity <= 0 or not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
                 continue
-            exit_value = quantity * exit_signal.fraction_to_exit * price
-            freed_capital += exit_value
-            planned_exit_value += exit_value
-            sector = self.sector_map.get(exit_signal.symbol, "UNKNOWN")
-            sector_weights[sector] = max(
-                Decimal("0"),
-                sector_weights.get(sector, Decimal("0")) - exit_value / self.nav,
-            )
+            freed_capital += quantity * exit_signal.fraction_to_exit * price
             processed_exits.append(exit_signal)
-            if exit_signal.fraction_to_exit == Decimal("1"):
-                fully_exited_ids.add(exit_signal.security_id)
+            seen_exit_ids.add(exit_signal.security_id)
 
-        n_positions -= len(fully_exited_ids)
-        remaining_existing_value = max(
-            Decimal("0"), existing_market_value - planned_exit_value
-        )
+        # A proposed exit is not a completed fill. Keep incumbent exposure,
+        # sector weight, position count, and available cash unchanged until the
+        # execution/accounting projections confirm the actual disposal.
+        remaining_existing_value = existing_market_value
 
         # The usable buy budget is limited by BOTH actual available cash after
         # reserve and remaining portfolio capacity. Do not add hypothetical
