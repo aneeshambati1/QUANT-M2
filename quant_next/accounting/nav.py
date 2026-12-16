@@ -9,6 +9,7 @@ import logging
 
 from quant_next.accounting.cash_ledger import CashLedger
 from quant_next.accounting.tax_lots import TaxLotLedger
+from quant_next.accounting.position_history import PositionHistory
 
 logger = logging.getLogger(__name__)
 
@@ -253,7 +254,7 @@ class NAVCalculator:
         self,
         as_of: date,
         security_prices: Dict[UUID, Decimal],
-        position_history,
+        position_history: PositionHistory,
         allow_incomplete: bool = False,
     ) -> NAVSnapshot:
         """Calculate historical NAV using verified point-in-time fill/action history.
@@ -263,10 +264,7 @@ class NAVCalculator:
         then passes the resulting as-of quantities into the ordinary NAV
         calculator. It never substitutes today's mutable tax-lot quantities.
         """
-        from quant_next.accounting.position_history import (
-            PositionHistory,
-            PositionHistoryIncompleteError,
-        )
+        from quant_next.accounting.position_history import PositionHistoryIncompleteError
 
         if not isinstance(position_history, PositionHistory):
             raise TypeError("position_history must be a PositionHistory instance")

@@ -42,13 +42,14 @@ def action(action_id, day, source, target, ratio, retain):
     )
 
 
-def history(fills, actions=(), verified=True):
+def history(fills, actions=(), verified=True, opening_positions=None):
     return PositionHistory(
         fills=fills,
         corporate_actions=actions,
         coverage_start=START,
         coverage_end=END,
         coverage_verified=verified,
+        opening_positions=opening_positions,
     )
 
 
@@ -144,3 +145,51 @@ def test_duplicate_fill_and_action_ids_are_rejected():
     duplicate_action = action("same", date(2024, 2, 1), security, security, "2", True)
     with pytest.raises(ValueError, match="duplicate corporate-action"):
         history([], [duplicate_action, duplicate_action])
+
+
+def test_opening_positions_seed_history_before_start_day_actions_and_fills():
+    security, successor = uuid4(), uuid4()
+    h = history(
+        fills=[
+            fill(security, date(2024, 1, 2), PositionSide.SELL, "3", 1),
+        ],
+        actions=[
+            action("opening-split", date(2024, 1, 1), security, security, "2", True),
+            action("opening-demerger", date(2024, 1, 1), security, successor, "0.25", True),
+        ],
+        opening_positions={security: Decimal("10")},
+    )
+    snap = h.positions_as_of(date(2024, 1, 2))
+    # Opening 10 -> split 20 -> demerger retains 20 and adds 5 -> sell 3.
+    assert snap.quantity(security) == Decimal("17")
+    assert snap.quantity(successor) == Decimal("5")
+    assert snap.applied_action_ids == ("opening-demerger", "opening-split") or set(snap.applied_action_ids) == {
+        "opening-demerger", "opening-split"
+    }
+
+
+def test_opening_position_quantities_are_strictly_validated():
+    security = uuid4()
+    with pytest.raises(ValueError, match="non-negative Decimals"):
+        history([], opening_positions={security: Decimal("-1")})
+    with pytest.raises(ValueError, match="non-negative Decimals"):
+        history([], opening_positions={security: Decimal("NaN")})
+    with pytest.raises(TypeError, match="canonical UUIDs"):
+        history([], opening_positions={"RELIANCE": Decimal("10")})
+
+
+def test_event_store_constructor_accepts_opening_positions():
+    # The event-store adapter must preserve the same seed semantics as direct
+    # PositionHistory construction, even when the captured window starts mid-life.
+    from quant_next.execution.event_store import EventStore
+
+    security = uuid4()
+    position_history = PositionHistory.from_event_store(
+        EventStore(),
+        corporate_actions=(),
+        coverage_start=START,
+        coverage_end=END,
+        coverage_verified=True,
+        opening_positions={security: Decimal("7")},
+    )
+    assert position_history.positions_as_of(date(2024, 1, 2)).quantity(security) == Decimal("7")

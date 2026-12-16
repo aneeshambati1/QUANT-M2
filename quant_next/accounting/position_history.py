@@ -90,8 +90,11 @@ class PositionHistory:
 
     The output is an economic position view, not a broker-settlement ledger.
     Fill side and trade date are taken from immutable execution events. The
-    caller must supply a verified corporate-action history and explicitly
-    attest source coverage; otherwise historical NAV use fails closed.
+    caller must supply a verified corporate-action history, explicit opening
+    positions at the start of its coverage window (when the account was not
+    flat), and attest complete source coverage; otherwise historical NAV use
+    fails closed. Opening quantities represent holdings immediately before
+    actions and fills on coverage_start.
     """
 
     def __init__(
@@ -101,6 +104,7 @@ class PositionHistory:
         coverage_start: date,
         coverage_end: date,
         coverage_verified: bool,
+        opening_positions: Optional[Mapping[UUID, Decimal]] = None,
     ) -> None:
         if coverage_end < coverage_start:
             raise ValueError("position-history coverage interval is reversed")
@@ -122,6 +126,19 @@ class PositionHistory:
         self._actions = tuple(sorted(
             action_list, key=lambda item: (item.effective_date, item.action_id)
         ))
+        seed_positions: dict[UUID, Decimal] = {}
+        for security_id, quantity in (opening_positions or {}).items():
+            if not isinstance(security_id, UUID):
+                raise TypeError("opening position keys must be canonical UUIDs")
+            if (
+                not isinstance(quantity, Decimal)
+                or not quantity.is_finite()
+                or quantity < 0
+            ):
+                raise ValueError("opening position quantities must be finite non-negative Decimals")
+            if quantity > 0:
+                seed_positions[security_id] = quantity
+        self._opening_positions = seed_positions
         self.coverage_start = coverage_start
         self.coverage_end = coverage_end
         self.coverage_verified = bool(coverage_verified)
@@ -135,6 +152,7 @@ class PositionHistory:
         coverage_end: date,
         coverage_verified: bool,
         trade_dates_by_fill_id: Optional[Mapping[UUID, date]] = None,
+        opening_positions: Optional[Mapping[UUID, Decimal]] = None,
     ) -> "PositionHistory":
         """Build fill rows from the execution event store.
 
@@ -174,6 +192,7 @@ class PositionHistory:
             coverage_start=coverage_start,
             coverage_end=coverage_end,
             coverage_verified=coverage_verified,
+            opening_positions=opening_positions,
         )
 
     def positions_as_of(
@@ -191,7 +210,7 @@ class PositionHistory:
                 "fill/corporate-action source coverage has not been verified"
             )
 
-        positions: dict[UUID, Decimal] = {}
+        positions: dict[UUID, Decimal] = dict(self._opening_positions)
         actions_by_date: dict[date, list[PositionCorporateAction]] = {}
         fills_by_date: dict[date, list[PositionFill]] = {}
         for action in self._actions:
