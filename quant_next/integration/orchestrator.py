@@ -50,6 +50,9 @@ class OrchestratorConfig:
     max_positions: int = 20
     min_cash_reserve: Decimal = Decimal("0.05")
     enable_adaptive_exits: bool = True
+    # Rule-based exits remain diagnostics until the joint target-portfolio
+    # optimizer owns the complete decision. Explicit opt-in is benchmark-only.
+    allow_legacy_adaptive_exit_execution: bool = False
     enable_market_state: bool = True
     record_outcomes: bool = True
     # Legacy DiscoverySignal.estimated_edge is an uncalibrated heuristic. It
@@ -221,7 +224,12 @@ class TradingOrchestrator:
             sector_map=self.sector_map, instrument_vols=vols,
             min_cash_reserve=self.config.min_cash_reserve,
         )
-        opt_result = optimizer.optimize(all_signals, exit_signals, market_state, current_prices)
+        optimization_exit_signals = (
+            exit_signals if self.config.allow_legacy_adaptive_exit_execution else []
+        )
+        opt_result = optimizer.optimize(
+            all_signals, optimization_exit_signals, market_state, current_prices
+        )
         self._last_optimization = opt_result
 
         # Step 5: Execute through engine (Risk Kernel gates every order).
@@ -253,18 +261,32 @@ class TradingOrchestrator:
                 "joint portfolio engine."
             )
 
-        # Process exits
-        for es in exit_signals:
-            pos = existing.get(es.security_id)
-            if not pos:
-                continue
-            qty = pos.get("quantity", Decimal("0")) * es.fraction_to_exit
-            price = current_prices.get(es.symbol, Decimal("0"))
-            if qty > 0 and price > 0:
-                self._engine.submit_order(
-                    security_id=es.security_id, side="sell",
-                    quantity=qty, price=price, order_type="limit",
-                )
+        # Rule-based exits are advisory by default. Until the canonical joint
+        # optimizer controls the complete target portfolio, executing these
+        # independently can contradict portfolio-wide allocation decisions.
+        exit_orders_submitted = 0
+        if self.config.allow_legacy_adaptive_exit_execution:
+            for es in exit_signals:
+                pos = existing.get(es.security_id)
+                if not pos:
+                    continue
+                qty = pos.get("quantity", Decimal("0")) * es.fraction_to_exit
+                price = current_prices.get(es.symbol, Decimal("0"))
+                if qty > 0 and price > 0:
+                    order_id = self._engine.submit_order(
+                        security_id=es.security_id, side="sell",
+                        quantity=qty, price=price, order_type="limit",
+                    )
+                    if order_id is not None:
+                        orders_submitted += 1
+                        exit_orders_submitted += 1
+        elif exit_signals:
+            logger.warning(
+                "%d adaptive exit signals retained for diagnostics; independent "
+                "legacy exit execution is disabled until joint portfolio "
+                "optimization is authoritative.",
+                len(exit_signals),
+            )
 
         # Step 6: Record outcomes
         if self.config.record_outcomes:
@@ -283,6 +305,7 @@ class TradingOrchestrator:
             "n_signals": len(all_signals),
             "n_exits": len(exit_signals),
             "n_orders_submitted": orders_submitted,
+            "n_exit_orders_submitted": exit_orders_submitted,
             "cash_weight": float(opt_result.cash_weight),
             "deployed_weight": float(opt_result.total_deployed_weight),
             "market_regime": market_state.regime.value if market_state else "disabled",
