@@ -93,12 +93,16 @@ class JointPortfolioOptimizer:
     def __init__(self, nav: Decimal, available_cash: Decimal,
                  existing_positions: Dict[UUID, Dict],
                  sector_map: Optional[Dict[str, str]] = None,
-                 instrument_vols: Optional[Dict[str, float]] = None):
+                 instrument_vols: Optional[Dict[str, float]] = None,
+                 min_cash_reserve: Decimal = Decimal("0.05")):
         self.nav = nav
         self.available_cash = available_cash
         self.existing_positions = existing_positions
         self.sector_map = sector_map or {}
+        if not Decimal("0") <= min_cash_reserve < Decimal("1"):
+            raise ValueError("min_cash_reserve must be in [0, 1)")
         self.instrument_vols = instrument_vols or {}
+        self.min_cash_reserve = min_cash_reserve
 
     def optimize(self, signals: List[DiscoverySignal],
                  exit_signals: List[ExitSignal],
@@ -268,13 +272,14 @@ class JointPortfolioOptimizer:
         return candidates
 
     def _compute_cash_reserve(self, market_state):
-        if market_state is None:
-            return self.MIN_CASH_RESERVE
-        if market_state.regime == MarketRegime.HIGH_VOLATILITY:
-            return self.HIGH_VOL_CASH_RESERVE
-        if market_state.regime == MarketRegime.TRANSITIONAL:
-            return self.TRANSITIONAL_CASH_RESERVE
-        return self.MIN_CASH_RESERVE
+        """Return only the explicit operator-configured baseline cash reserve.
+
+        Categorical regime labels are descriptive diagnostics, not allocation
+        switches. Continuous state conditioning belongs in the later forecast
+        and joint-risk-budget layers, once those axes have evidence and versioned
+        calibration. Until then cash yield and reserve configuration are explicit.
+        """
+        return self.min_cash_reserve
 
 
 def _median(values):
