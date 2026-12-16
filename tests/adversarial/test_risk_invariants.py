@@ -127,8 +127,7 @@ class TestRiskInvariants:
                     assert not auth.authorized, \
                         f"Buy order passed during halt! qty={qty}"
                 else:
-                    assert auth.authorized, \
-                        f"Risk-reducing sell was blocked during halt! qty={qty}
+                    assert auth.authorized, f"Risk-reducing sell was blocked during halt! qty={qty}"
     
     def test_no_silent_limit_changes(self):
         """Limits cannot be changed silently at runtime."""
