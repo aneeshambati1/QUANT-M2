@@ -182,3 +182,32 @@ class TestPaperPortfolio:
         )
         assert second is None
         assert len(portfolio.order_manager.get_active_orders()) == 1
+
+
+    def test_fill_revalidates_risk_after_order_submission(self):
+        """A later limit tightening cancels a previously approved order."""
+        from quant_next.risk.limits import RiskLimit, LimitType, LimitSeverity
+
+        portfolio = PaperPortfolio(initial_cash=Decimal('1000000'))
+        security_id = uuid4()
+        order_id = portfolio.submit_order(
+            security_id=security_id,
+            side='buy',
+            quantity=Decimal('100'),
+            price=Decimal('100')
+        )
+        assert order_id is not None
+
+        tight = RiskLimit(
+            limit_id=uuid4(),
+            limit_type=LimitType.POSITION_SIZE,
+            threshold=Decimal('0.005'),
+            severity=LimitSeverity.HARD,
+            scope='security'
+        )
+        portfolio.risk_authority._limits = {tight.limit_id: tight}
+
+        assert portfolio.record_fill(order_id, Decimal('100'), Decimal('100')) is False
+        state = portfolio.order_manager.get_order(order_id)
+        assert state.status.value == 'cancelled'
+        assert portfolio.tax_lots.get_total_position(security_id) == Decimal('0')
