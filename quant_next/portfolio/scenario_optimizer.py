@@ -14,7 +14,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from math import log
 from types import MappingProxyType
 from typing import Dict, Mapping, Optional, Tuple
 from uuid import UUID
@@ -249,8 +248,48 @@ class ScenarioPortfolioOptimizer:
             )
 
         iterations = 0
+        joint_indices = self._joint_search_indices(items, scenarios)
         for step in self.step_sizes:
-            for _ in range(self.iterations_per_step):
+            for iteration in range(self.iterations_per_step):
+                # Single-coordinate search is fast, but can get trapped at the
+                # all-cash local optimum when diversification is only valuable
+                # after two imperfectly correlated assets enter together. Run a
+                # bounded paired-coordinate pass before the single-name pass.
+                if iteration == 0 and len(joint_indices) > 1:
+                    for left_pos, left_index in enumerate(joint_indices):
+                        for right_index in joint_indices[left_pos + 1:]:
+                            left = items[left_index]
+                            right = items[right_index]
+                            current_left, current_right = weights[left_index], weights[right_index]
+                            best_pair = (current_left, current_right)
+                            best_metrics = metrics
+                            left_options = {
+                                max(_ZERO, current_left - step),
+                                min(left.max_weight, self.max_position_weight, current_left + step),
+                            }
+                            right_options = {
+                                max(_ZERO, current_right - step),
+                                min(right.max_weight, self.max_position_weight, current_right + step),
+                            }
+                            for proposed_left in sorted(left_options):
+                                for proposed_right in sorted(right_options):
+                                    if proposed_left == current_left and proposed_right == current_right:
+                                        continue
+                                    trial = list(weights)
+                                    trial[left_index] = proposed_left
+                                    trial[right_index] = proposed_right
+                                    if not self._is_feasible(items, trial):
+                                        continue
+                                    trial_metrics = self._evaluate(items, scenarios, trial)
+                                    if trial_metrics is not None and (
+                                        trial_metrics["objective"]
+                                        > best_metrics["objective"] + Decimal("0.000000000001")
+                                    ):
+                                        best_pair = (proposed_left, proposed_right)
+                                        best_metrics = trial_metrics
+                            if best_pair != (current_left, current_right):
+                                weights[left_index], weights[right_index] = best_pair
+                                metrics = best_metrics
                 for index, candidate in enumerate(items):
                     iterations += 1
                     current = weights[index]
@@ -318,6 +357,43 @@ class ScenarioPortfolioOptimizer:
             occupation_drag_weight=metrics["occupation_drag_weight"],
             iterations=iterations,
         )
+
+    def _joint_search_indices(
+        self,
+        candidates: Tuple[PortfolioCandidate, ...],
+        scenarios: JointScenarioSet,
+        challenger_limit: int = 32,
+    ) -> list[int]:
+        """Bound paired search to incumbents plus promising challengers.
+
+        All existing positions are retained in the paired search. New entries
+        are screened by scenario-expected return net of forecast trading cost
+        and duration drag, then capped to avoid quadratic work over a large
+        exchange universe.
+        """
+        incumbents = [
+            index for index, candidate in enumerate(candidates)
+            if candidate.current_weight > _EPSILON
+        ]
+        challengers = []
+        for index, candidate in enumerate(candidates):
+            if candidate.current_weight > _EPSILON:
+                continue
+            expected_return = sum(
+                scenario.probability * scenario.instrument_returns[candidate.instrument_id]
+                for scenario in scenarios.scenarios
+            )
+            duration = candidate.forecast.horizon(
+                scenarios.horizon_sessions
+            ).duration.expected_sessions
+            drag = (
+                candidate.forecast.estimated_round_trip_cost
+                + candidate.annual_occupation_drag_rate * duration / Decimal("252")
+            )
+            challengers.append((expected_return - drag, str(candidate.instrument_id), index))
+        challengers.sort(key=lambda item: (-item[0], item[1]))
+        chosen = incumbents + [item[2] for item in challengers[:challenger_limit]]
+        return sorted(set(chosen), key=lambda index: str(candidates[index].instrument_id))
 
     def _initial_weights(self, candidates: Tuple[PortfolioCandidate, ...]) -> list[Decimal]:
         weights = [
@@ -396,7 +472,7 @@ class ScenarioPortfolioOptimizer:
             turnover += change
 
         wealths = []
-        expected_log = 0.0
+        expected_log = _ZERO
         expected_terminal = _ZERO
         for scenario in scenarios.scenarios:
             wealth = cash_weight * (Decimal("1") + scenario.cash_return)
@@ -409,7 +485,7 @@ class ScenarioPortfolioOptimizer:
                 return None
             wealths.append((Decimal("1") - wealth, scenario.probability))
             expected_terminal += scenario.probability * wealth
-            expected_log += float(scenario.probability) * log(float(wealth))
+            expected_log += scenario.probability * wealth.ln()
 
         tail_remaining = self.cvar_level
         tail_sum = _ZERO
@@ -422,7 +498,7 @@ class ScenarioPortfolioOptimizer:
         if tail_remaining > _EPSILON:
             return None
         cvar_loss = max(_ZERO, tail_sum / self.cvar_level)
-        expected_log_decimal = Decimal(str(expected_log))
+        expected_log_decimal = expected_log
         objective = expected_log_decimal - self.risk_aversion * cvar_loss
         return {
             "expected_terminal_wealth": expected_terminal,
