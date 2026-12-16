@@ -97,6 +97,78 @@ def _validate_market_inputs(
             )
 
 
+def _normalize_existing_positions(
+    raw_positions: Dict[Any, Dict[str, Any]],
+    instrument_ids: Optional[Dict[str, UUID]],
+    current_prices: Dict[str, Decimal],
+) -> Dict[UUID, Dict[str, Any]]:
+    """Normalize the paper API's string UUID keys and attach verified marks.
+
+    PaperTradingEngine serializes position keys to strings for inspection and
+    the tax-lot ledger does not persist exchange symbols. The orchestrator must
+    restore canonical UUID keys and resolve each symbol only through the
+    caller's PIT instrument map. Ambiguous or unmarked holdings reject sizing.
+    """
+    if not isinstance(raw_positions, dict):
+        raise TypeError("portfolio positions must be a mapping")
+
+    symbols_by_instrument: Dict[UUID, List[str]] = {}
+    for symbol, raw_id in (instrument_ids or {}).items():
+        try:
+            instrument_id = raw_id if isinstance(raw_id, UUID) else UUID(str(raw_id))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError(
+                f"invalid PIT instrument ID for universe symbol {symbol!r}"
+            ) from exc
+        symbols_by_instrument.setdefault(instrument_id, []).append(symbol)
+
+    normalized: Dict[UUID, Dict[str, Any]] = {}
+    for raw_id, raw_position in raw_positions.items():
+        try:
+            instrument_id = (
+                raw_id if isinstance(raw_id, UUID) else UUID(str(raw_id))
+            )
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError(f"invalid portfolio instrument key: {raw_id!r}") from exc
+        if instrument_id in normalized:
+            raise ValueError(
+                f"duplicate portfolio position for instrument {instrument_id}"
+            )
+        if not isinstance(raw_position, dict):
+            raise TypeError(
+                f"portfolio position {instrument_id} must be a mapping"
+            )
+
+        position = dict(raw_position)
+        symbol = position.get("symbol")
+        if not isinstance(symbol, str) or not symbol.strip():
+            candidates = sorted(
+                candidate
+                for candidate in symbols_by_instrument.get(instrument_id, [])
+                if candidate in current_prices
+            )
+            if len(candidates) != 1:
+                raise ValueError(
+                    f"cannot resolve a unique current PIT symbol/mark for "
+                    f"existing instrument {instrument_id}; candidates={candidates}"
+                )
+            symbol = candidates[0]
+
+        mark = current_prices.get(symbol)
+        if (
+            not isinstance(mark, Decimal)
+            or not mark.is_finite()
+            or mark <= 0
+        ):
+            raise ValueError(
+                f"existing position {instrument_id} has no valid current mark for {symbol}"
+            )
+        position["symbol"] = symbol
+        normalized[instrument_id] = position
+
+    return normalized
+
+
 @dataclass
 class OrchestratorConfig:
     """Configuration for the trading orchestrator."""
@@ -253,10 +325,18 @@ class TradingOrchestrator:
                 seen_signal_ids.add(sig.signal_id)
                 all_signals.append(sig)
 
+        # Normalize the public portfolio-state representation (string UUID
+        # keys) back to canonical IDs and resolve ledger lots to current PIT
+        # symbols/marks before adaptive analysis or portfolio sizing.
+        raw_existing = self._engine.get_portfolio_state().get("positions", {})
+        existing = _normalize_existing_positions(
+            raw_existing, instrument_ids, current_prices
+        )
+
         # Step 3: Adaptive exits
         exit_signals: List[ExitSignal] = []
         if self.config.enable_adaptive_exits:
-            positions = self._engine.get_portfolio_state().get("positions", {})
+            positions = existing
             current_sigs_by_sym = {s.causal_entity_id: s for s in all_signals}
             strong_count = sum(1 for s in all_signals if s.signal_strength.value == "strong")
             exit_engine = AdaptiveExitEngine(
@@ -272,7 +352,6 @@ class TradingOrchestrator:
         # Step 4: Joint optimization
         nav = self._engine.portfolio.current_nav
         cash = self._engine.portfolio.available_cash
-        existing = self._engine.get_portfolio_state().get("positions", {})
         vols = {sym: st.realized_vol_20d for sym, st in instrument_states.items()}
 
         optimizer = JointPortfolioOptimizer(
