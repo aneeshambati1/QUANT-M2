@@ -1,0 +1,261 @@
+"""Tests for bitemporal tax policy selection and provenance gates."""
+from datetime import date, datetime, timezone
+from decimal import Decimal
+
+import pytest
+
+from quant_next.accounting.tax_policy import (
+    TaxPolicy,
+    TaxPolicyAmbiguous,
+    TaxPolicyGrade,
+    TaxPolicyRegistry,
+    TaxPolicySource,
+    TaxPolicySourceKind,
+    TaxPolicyUnavailable,
+)
+
+
+UTC = timezone.utc
+REQUIRED = (
+    "stcg_rate",
+    "ltcg_rate",
+    "ltcg_annual_exemption",
+    "surcharge_cap_rate",
+    "cess_rate",
+)
+
+
+def source(field):
+    return TaxPolicySource(
+        field_name=field,
+        source_id=f"primary:{field}",
+        locator=f"https://official.example/{field}",
+        kind=TaxPolicySourceKind.PRIMARY_LEGISLATION,
+        publication_date=date(2024, 1, 10),
+    )
+
+
+def policy(
+    policy_id="policy-r1",
+    revision=1,
+    *,
+    effective_from=date(2024, 2, 1),
+    effective_to=None,
+    public_at=datetime(2024, 1, 10, tzinfo=UTC),
+    ingested_at=datetime(2024, 1, 12, tzinfo=UTC),
+    grade=TaxPolicyGrade.SOURCE_VERIFIED,
+    rate=Decimal("0.15"),
+    include_sources=True,
+):
+    populated = {
+        "stcg_rate": rate,
+        "ltcg_rate": Decimal("0.10"),
+        "ltcg_annual_exemption": Decimal("100000"),
+        "surcharge_cap_rate": Decimal("0.15"),
+        "cess_rate": Decimal("0.04"),
+        "long_term_holding_months": 12,
+        "loss_carry_forward_years": 8,
+        "stcl_offsets_stcg": True,
+        "stcl_offsets_ltcg": True,
+        "ltcl_offsets_ltcg": True,
+        "ltcl_offsets_stcg": False,
+    }
+    refs = tuple(source(field) for field in populated) if include_sources else ()
+    return TaxPolicy(
+        policy_id=policy_id,
+        family_id="IN-listed-equity-capital-gains",
+        revision_number=revision,
+        jurisdiction="IN",
+        asset_class="listed_equity",
+        policy_scope="capital_gains",
+        effective_from=effective_from,
+        effective_to=effective_to,
+        public_available_at=public_at,
+        system_ingested_at=ingested_at,
+        grade=grade,
+        sources=refs,
+        **populated,
+        professional_review_ref=(
+            "tax-counsel-review-2024" if grade is TaxPolicyGrade.PROFESSIONAL_REVIEWED else None
+        ),
+    )
+
+
+def test_resolve_requires_effective_and_known_as_of_both_clocks():
+    registry = TaxPolicyRegistry([policy()])
+    before_public = datetime(2024, 1, 9, 23, 59, tzinfo=UTC)
+    before_ingestion = datetime(2024, 1, 11, tzinfo=UTC)
+    after_ingestion = datetime(2024, 1, 13, tzinfo=UTC)
+
+    for cutoff in (before_public, before_ingestion):
+        with pytest.raises(TaxPolicyUnavailable):
+            registry.resolve(
+                "IN", "listed_equity", "capital_gains",
+                date(2024, 3, 1), cutoff, REQUIRED,
+            )
+
+    result = registry.resolve(
+        "IN", "listed_equity", "capital_gains",
+        date(2024, 3, 1), after_ingestion, REQUIRED,
+    )
+    assert result.policy_id == "policy-r1"
+    assert result.stcg_rate == Decimal("0.15")
+
+
+def test_effective_to_is_exclusive_and_future_policy_does_not_leak():
+    registry = TaxPolicyRegistry([
+        policy(
+            "policy-r1", 1,
+            effective_from=date(2024, 2, 1),
+            effective_to=date(2024, 4, 1),
+        ),
+        policy(
+            "policy-r2", 2,
+            effective_from=date(2024, 4, 1),
+            rate=Decimal("0.20"),
+        ),
+    ])
+    cutoff = datetime(2024, 5, 1, tzinfo=UTC)
+    before = registry.resolve(
+        "IN", "listed_equity", "capital_gains",
+        date(2024, 3, 31), cutoff, REQUIRED,
+    )
+    on_boundary = registry.resolve(
+        "IN", "listed_equity", "capital_gains",
+        date(2024, 4, 1), cutoff, REQUIRED,
+    )
+    assert before.policy_id == "policy-r1"
+    assert on_boundary.policy_id == "policy-r2"
+    assert on_boundary.stcg_rate == Decimal("0.20")
+
+
+def test_new_revision_is_not_visible_until_public_and_system_clocks_pass():
+    first = policy("policy-r1", 1, rate=Decimal("0.15"))
+    correction = policy(
+        "policy-r2", 2,
+        rate=Decimal("0.18"),
+        public_at=datetime(2024, 5, 1, tzinfo=UTC),
+        ingested_at=datetime(2024, 5, 3, tzinfo=UTC),
+    )
+    registry = TaxPolicyRegistry([first, correction])
+    old_cutoff = datetime(2024, 5, 2, tzinfo=UTC)
+    new_cutoff = datetime(2024, 5, 4, tzinfo=UTC)
+
+    old_view = registry.resolve(
+        "IN", "listed_equity", "capital_gains",
+        date(2024, 3, 1), old_cutoff, REQUIRED,
+    )
+    new_view = registry.resolve(
+        "IN", "listed_equity", "capital_gains",
+        date(2024, 3, 1), new_cutoff, REQUIRED,
+    )
+    assert old_view.policy_id == "policy-r1"
+    assert new_view.policy_id == "policy-r2"
+    assert new_view.stcg_rate == Decimal("0.18")
+
+
+def test_unverified_policy_is_not_eligible_for_source_verified_calculation():
+    registry = TaxPolicyRegistry([
+        policy(grade=TaxPolicyGrade.UNVERIFIED, include_sources=False)
+    ])
+    with pytest.raises(TaxPolicyUnavailable, match="below required"):
+        registry.resolve(
+            "IN", "listed_equity", "capital_gains",
+            date(2024, 3, 1), datetime(2024, 1, 13, tzinfo=UTC), REQUIRED,
+        )
+
+
+def test_policy_with_missing_required_field_fails_closed():
+    incomplete = TaxPolicy(
+        policy_id="incomplete",
+        family_id="test-family",
+        revision_number=1,
+        jurisdiction="IN",
+        asset_class="listed_equity",
+        policy_scope="capital_gains",
+        effective_from=date(2024, 1, 1),
+        effective_to=None,
+        public_available_at=datetime(2024, 1, 1, tzinfo=UTC),
+        system_ingested_at=datetime(2024, 1, 2, tzinfo=UTC),
+        grade=TaxPolicyGrade.UNVERIFIED,
+        sources=(),
+        stcg_rate=Decimal("0.15"),
+    )
+    with pytest.raises(TaxPolicyUnavailable, match="missing required fields"):
+        incomplete.require_complete(("stcg_rate", "ltcg_rate"), TaxPolicyGrade.UNVERIFIED)
+
+
+def test_source_verified_policy_requires_a_primary_reference_for_each_field():
+    with pytest.raises(ValueError, match="source-verified policy fields"):
+        policy(include_sources=False)
+
+    populated = {
+        "stcg_rate": Decimal("0.15"),
+        "ltcg_rate": Decimal("0.10"),
+    }
+    with pytest.raises(ValueError, match="primary legislation or tax-authority"):
+        TaxPolicy(
+            policy_id="secondary-only",
+            family_id="secondary-family",
+            revision_number=1,
+            jurisdiction="IN",
+            asset_class="listed_equity",
+            policy_scope="capital_gains",
+            effective_from=date(2024, 1, 1),
+            effective_to=None,
+            public_available_at=datetime(2024, 1, 1, tzinfo=UTC),
+            system_ingested_at=datetime(2024, 1, 2, tzinfo=UTC),
+            grade=TaxPolicyGrade.SOURCE_VERIFIED,
+            sources=(
+                TaxPolicySource(
+                    field_name="stcg_rate",
+                    source_id="blog",
+                    locator="https://secondary.example",
+                    kind=TaxPolicySourceKind.SECONDARY_REFERENCE,
+                ),
+                source("ltcg_rate"),
+            ),
+            **populated,
+        )
+
+
+def test_professional_review_requires_an_explicit_review_reference():
+    with pytest.raises(ValueError, match="professional_review_ref"):
+        TaxPolicy(
+            policy_id="review-missing",
+            family_id="review-family",
+            revision_number=1,
+            jurisdiction="IN",
+            asset_class="listed_equity",
+            policy_scope="capital_gains",
+            effective_from=date(2024, 1, 1),
+            effective_to=None,
+            public_available_at=datetime(2024, 1, 1, tzinfo=UTC),
+            system_ingested_at=datetime(2024, 1, 2, tzinfo=UTC),
+            grade=TaxPolicyGrade.PROFESSIONAL_REVIEWED,
+            sources=(),
+        )
+
+
+def test_registry_rejects_duplicate_ids_and_non_monotonic_revisions():
+    first = policy("policy-r1", 1)
+    registry = TaxPolicyRegistry([first])
+    with pytest.raises(ValueError, match="duplicate tax policy ID"):
+        registry.register(first)
+    with pytest.raises(ValueError, match="revision_number must increase"):
+        registry.register(policy("policy-r0", 1))
+
+
+def test_naive_cutoff_and_invalid_effective_ranges_are_rejected():
+    registry = TaxPolicyRegistry([policy()])
+    with pytest.raises(ValueError, match="timezone-aware"):
+        registry.resolve(
+            "IN", "listed_equity", "capital_gains",
+            date(2024, 3, 1), datetime(2024, 1, 13), REQUIRED,
+        )
+    with pytest.raises(ValueError, match="later than"):
+        policy(
+            "bad-range", 1,
+            effective_from=date(2024, 3, 1),
+            effective_to=date(2024, 3, 1),
+        )
