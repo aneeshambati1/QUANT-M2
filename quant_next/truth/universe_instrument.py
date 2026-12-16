@@ -10,6 +10,7 @@ are never destroyed.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Dict, List, Set, Optional, FrozenSet, Tuple
@@ -212,12 +213,20 @@ class PITInstrumentUniverseBuilder:
         members: List[PITUniverseMember] = []
         excluded_unknown_listing = 0
         excluded_below_seasoning = 0
+        known_listing_dates = [
+            record.listing_date for record in records if record.listing_date is not None
+        ]
+        full_session_history = (
+            self._calendar.trading_days(min(known_listing_dates), as_of)
+            if known_listing_dates else []
+        )
         for record in records:
             if record.listing_date is None:
                 excluded_unknown_listing += 1
                 continue
+            listing_offset = bisect_left(full_session_history, record.listing_date)
+            listing_age = len(full_session_history) - listing_offset
             active_sessions = tuple(day for day in window_63 if day >= record.listing_date)
-            listing_age = len(active_sessions)
             if listing_age < minimum_listing_sessions:
                 excluded_below_seasoning += 1
                 continue
