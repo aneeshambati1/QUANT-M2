@@ -156,6 +156,33 @@ def test_quantile_values_must_be_monotonic():
         )
 
 
+def test_calibration_evaluation_must_precede_forecast_cutoff():
+    result = forecast(calibration())
+    late_calibration = CalibrationMetrics(
+        sample_count=250,
+        calibrated=True,
+        method="chronological_oof_isotonic_plus_conformal",
+        training_cutoff=date(2024, 12, 1),
+        evaluation_start=date(2025, 1, 1),
+        evaluation_end=date(2025, 1, 2),
+        conformal_interval_coverage=Decimal("0.9"),
+        nominal_interval_coverage=Decimal("0.9"),
+    )
+    late_horizon = horizon(calibration_record=late_calibration)
+    with pytest.raises(ValueError, match="before the forecast cutoff"):
+        DistributionalForecast(
+            instrument_id=result.instrument_id,
+            cutoff_at=result.cutoff_at,
+            model_version=result.model_version,
+            feature_version=result.feature_version,
+            snapshot_id=result.snapshot_id,
+            data_grade=result.data_grade,
+            out_of_distribution_score=result.out_of_distribution_score,
+            estimated_round_trip_cost=result.estimated_round_trip_cost,
+            horizons=(late_horizon,),
+        )
+
+
 def test_calibration_must_be_chronological():
     with pytest.raises(ValueError, match="must precede"):
         CalibrationMetrics(
