@@ -388,6 +388,12 @@ class TaxPolicyRegistry:
                 "no tax policy is effective for the transaction and knowable "
                 "by the requested cutoff"
             )
+        matching_families = {policy.family_id for policy in candidates}
+        if len(matching_families) > 1:
+            raise TaxPolicyAmbiguous(
+                "multiple tax policy families match the same jurisdiction, "
+                "asset class, scope, effective date and knowledge cutoff"
+            )
 
         highest_revision = max(policy.revision_number for policy in candidates)
         newest = [
