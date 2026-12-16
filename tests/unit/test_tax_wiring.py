@@ -55,7 +55,7 @@ class TestFillTaxWiring:
         assert wire.fill_count == 3
 
 
-    def test_source_fill_references_make_buy_and_sell_retries_exactly_once():
+    def test_source_fill_references_make_buy_and_sell_retries_exactly_once(self):
         computer = TaxAwarePnLComputer()
         wire = FillTaxWire(computer)
         wire.on_buy_fill(
@@ -77,7 +77,7 @@ class TestFillTaxWiring:
         assert len(computer.ledger._lots) == 1
         assert len(computer.ledger._disposals) == 1
 
-    def test_reusing_fill_reference_with_different_payload_fails_closed():
+    def test_reusing_fill_reference_with_different_payload_fails_closed(self):
         wire = FillTaxWire(TaxAwarePnLComputer())
         wire.on_buy_fill(
             "REL", date(2024, 1, 1), 10, Decimal("100"), reference_id="same-id"
@@ -87,7 +87,7 @@ class TestFillTaxWiring:
                 "REL", date(2024, 1, 1), 11, Decimal("100"), reference_id="same-id"
             )
 
-    def test_unmatched_observed_sell_fill_raises_instead_of_incrementing_count():
+    def test_unmatched_observed_sell_fill_raises_instead_of_incrementing_count(self):
         wire = FillTaxWire(TaxAwarePnLComputer())
         with pytest.raises(RuntimeError, match="could not be matched to open tax lots"):
             wire.on_sell_fill(
