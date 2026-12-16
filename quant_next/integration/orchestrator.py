@@ -123,6 +123,7 @@ class TradingOrchestrator:
         optimizer = JointPortfolioOptimizer(
             nav=nav, available_cash=cash, existing_positions=existing,
             sector_map=self.sector_map, instrument_vols=vols,
+            min_cash_reserve=self.config.min_cash_reserve,
         )
         opt_result = optimizer.optimize(all_signals, exit_signals, market_state, current_prices)
         self._last_optimization = opt_result
