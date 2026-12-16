@@ -127,13 +127,13 @@ class CanonicalHistoricalPipeline:
     @staticmethod
     def _bse_date_from_filename(filename: str) -> Optional[date]:
         """Extract an explicit YYYYMMDD/ISO date from a local BSE filename."""
-        match = re.search(r"(?<!\\d)(20\\d{6})(?!\\d)", filename)
+        match = re.search(r"(?<!\d)(20\d{6})(?!\d)", filename)
         if match:
             try:
                 return datetime.strptime(match.group(1), "%Y%m%d").date()
             except ValueError:
                 return None
-        match = re.search(r"(?<!\\d)(20\\d{2}-\\d{2}-\\d{2})(?!\\d)", filename)
+        match = re.search(r"(?<!\d)(20\d{2}-\d{2}-\d{2})(?!\d)", filename)
         if match:
             try:
                 return date.fromisoformat(match.group(1))
