@@ -198,6 +198,7 @@ class TestPaperTradingEngine:
             prices={security_id: Decimal("100")},
             volumes={security_id: 500000},
             volatilities={security_id: Decimal("0.02")},
+            exchanges={security_id: "NSE"},
         )
         order_id = engine.submit_order(
             security_id,
@@ -215,6 +216,7 @@ class TestPaperTradingEngine:
             prices={security_id: Decimal("100")},
             volumes={security_id: 500000},
             volatilities={security_id: Decimal("0.02")},
+            exchanges={security_id: "NSE"},
         )
         next_session = engine.process_day()
         assert next_session.orders_filled == 1
