@@ -16,6 +16,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from enum import Enum
 from typing import Iterable, Optional, Sequence, Tuple
+import re
 
 
 class TaxPolicyGrade(str, Enum):
@@ -47,6 +48,7 @@ class TaxPolicySource:
     locator: str
     kind: TaxPolicySourceKind
     publication_date: Optional[date] = None
+    content_sha256: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not self.field_name.strip():
@@ -54,6 +56,10 @@ class TaxPolicySource:
         if not self.source_id.strip() or not self.locator.strip():
             raise ValueError("source_id and locator are required")
         object.__setattr__(self, "kind", TaxPolicySourceKind(self.kind))
+        if self.content_sha256 is not None and not re.fullmatch(
+            r"[0-9a-fA-F]{64}", self.content_sha256
+        ):
+            raise ValueError("content_sha256 must be a 64-character hexadecimal SHA-256 digest")
 
 
 @dataclass(frozen=True)
@@ -161,12 +167,14 @@ class TaxPolicy:
                         TaxPolicySourceKind.PRIMARY_LEGISLATION,
                         TaxPolicySourceKind.TAX_AUTHORITY,
                     }
+                    and source.content_sha256 is not None
                     for source in refs
                 )
             ]
             if non_primary:
                 raise ValueError(
-                    "source-verified fields require primary legislation or tax-authority evidence: "
+                    "source-verified fields require a primary legislation or tax-authority "
+                    "reference with a SHA-256 content hash: "
                     + ", ".join(sorted(non_primary))
                 )
         if (
@@ -221,6 +229,7 @@ class TaxPolicy:
                     "source_id": source.source_id,
                     "locator": source.locator,
                     "kind": source.kind.value,
+                    "content_sha256": source.content_sha256,
                     "publication_date": (
                         source.publication_date.isoformat()
                         if source.publication_date else None
@@ -257,6 +266,7 @@ class TaxPolicy:
                 source_id=item["source_id"],
                 locator=item["locator"],
                 kind=TaxPolicySourceKind(item["kind"]),
+                content_sha256=item.get("content_sha256"),
                 publication_date=(
                     date.fromisoformat(item["publication_date"])
                     if item.get("publication_date") else None
@@ -298,10 +308,11 @@ class TaxPolicyAmbiguous(RuntimeError):
 
 
 class TaxPolicyRegistry:
-    """Append-only in-memory registry with effective-time and knowledge-time selection.
+    """Append-only registry with effective-time and knowledge-time selection.
 
-    Production persistence is intentionally a separate adapter concern. The
-    registry itself is deterministic and can be backed by an immutable store.
+    An optional persistent store retains immutable revisions across restarts.
+    The registry applies the same deterministic bitemporal selection whether
+    backed by memory fixtures or the canonical PIT DuckDB store.
     """
 
     def __init__(
