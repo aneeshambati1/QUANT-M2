@@ -181,6 +181,40 @@ class TestPaperBroker:
         assert result["filled"] is False
         assert "fee schedule is required" in result["reason"].lower()
 
+    def test_fee_schedule_exchange_mismatch_fails_closed(self):
+        schedule = FeeSchedule(
+            schedule_id="nse-only",
+            exchange="NSE",
+            product_type="cash_delivery",
+            grade=FeeScheduleGrade.BROKER_RECONCILED,
+            rates=(
+                FeeRate("brokerage", FeeSide.BOTH, date(2020, 1, 1),
+                        Decimal("0.001"), FeeBasis.NOTIONAL_PERCENT, "broker"),
+            ),
+            required_codes_buy=("brokerage",),
+            required_codes_sell=("brokerage",),
+        )
+        broker = PaperBroker(config=PaperBrokerConfig(
+            market_fill_probability=Decimal("1"),
+            partial_fill_probability=Decimal("0"),
+            fee_schedule=schedule,
+            require_reconciled_fee_schedule=True,
+        ))
+        result = broker.simulate_fill(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("1"),
+            limit_price=None,
+            reference_price=Decimal("100"),
+            daily_volume=100000,
+            volatility=Decimal("0.02"),
+            trade_date=date(2024, 6, 1),
+            exchange="BSE",
+        )
+        assert result["filled"] is False
+        assert "does not match instrument exchange" in result["reason"]
+
     def test_required_reconciled_schedule_rejects_unverified_schedule(self):
         schedule = FeeSchedule(
             schedule_id="unverified",
