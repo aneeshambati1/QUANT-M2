@@ -101,7 +101,7 @@ class TestOrchestratorBasics:
         )
         assert result["n_signals"] >= 0
         assert result["n_orders_submitted"] == 0
-        assert engine.order_manager.get_active_orders() == []
+        assert engine.portfolio.order_manager.get_active_orders() == []
 
     def test_full_pipeline_with_synthetic_data(self):
         prices, universe = _make_universe(10)
