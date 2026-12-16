@@ -258,7 +258,8 @@ class PaperPortfolio:
         return self._order_limit_prices.get(order_id)
     def record_fill(self, order_id: UUID, fill_quantity: Decimal,
                    fill_price: Decimal, fees: Decimal = Decimal('0'),
-                   execution_metadata: Optional[Dict[str, Any]] = None) -> bool:
+                   execution_metadata: Optional[Dict[str, Any]] = None,
+                   fill_timestamp: Optional[datetime] = None) -> bool:
         """Record a fill against an authorized order.
         
         Args:
@@ -327,6 +328,7 @@ class PaperPortfolio:
                 fill_price=fill_price,
                 fees=fees,
                 metadata=execution_metadata,
+                fill_timestamp=fill_timestamp,
             )
         except (DuplicateEventError, ExecutionError) as e:
             # Ordinary rejection (duplicate fill / terminal order).
