@@ -58,19 +58,16 @@ class SimulationHarness:
         report = harness.run(trading_dates, adjusted_prices, universe)
     """
 
-    DEFAULT_VOLUME = 1_000_000
-
     def __init__(self, engine: PaperTradingEngine, orchestrator: TradingOrchestrator):
         self._engine = engine
         self._orchestrator = orchestrator
-        self._uuid_map: Dict[str, UUID] = {}
 
     def run(self, trading_dates: List[date],
             adjusted_prices: Dict[str, List[Tuple[date, Decimal]]],
             universe: set,
             volumes: Optional[Dict[str, int]] = None,
             volatilities: Optional[Dict[str, Decimal]] = None,
-            instrument_ids: Optional[Dict[str, UUID]] = None,
+            instrument_ids: Optional[Dict[str, UUID | str]] = None,
             ) -> SimulationReport:
         """Execute the full multi-day simulation.
 
@@ -80,7 +77,7 @@ class SimulationHarness:
                            lookback windows but not simulated).
             adjusted_prices: symbol -> [(date, adjusted_close)] sorted ascending
             universe: Set of eligible symbols
-            volumes: Optional per-symbol daily volume (defaults applied otherwise)
+            volumes: Optional per-symbol daily volume. Missing values do not fill.
 
         Returns:
             Frozen SimulationReport with NAV curve and diagnostics.
@@ -98,8 +95,22 @@ class SimulationHarness:
         missing_ids = set(universe) - set(instrument_ids)
         if missing_ids:
             raise ValueError(f"Missing canonical IDs for {len(missing_ids)} universe instruments")
-        if any(not isinstance(instrument_ids[sym], UUID) for sym in universe):
-            raise TypeError("instrument_ids values must be UUID objects from the PIT security master")
+        normalized_ids: Dict[str, UUID] = {}
+        for symbol in universe:
+            value = instrument_ids[symbol]
+            if isinstance(value, UUID):
+                normalized_ids[symbol] = value
+            elif isinstance(value, str) and value.strip():
+                try:
+                    normalized_ids[symbol] = UUID(value.strip())
+                except ValueError:
+                    try:
+                        normalized_ids[symbol] = UUID(hex=value.strip())
+                    except ValueError as exc:
+                        raise ValueError(f"Invalid canonical UUID for {symbol}") from exc
+            else:
+                raise TypeError(f"Invalid canonical instrument ID type for {symbol}")
+        instrument_ids = normalized_ids
 
         # Bind orchestrator to engine; register no-op strategy callback so the
         # engine follows its tested code path (orchestrator submits orders itself).
