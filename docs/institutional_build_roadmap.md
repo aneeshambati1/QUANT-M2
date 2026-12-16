@@ -77,7 +77,7 @@ The handoff says this work was written in a Colab cell, but the files were absen
 - Add emergency risk-reducing exits while halted, without opening new risk.
 - Freeze and persist risk authorization/veto decisions; revalidate when order-relevant state changes.
 - Rebuild paper execution around next-session tradability, supplied open/VWAP or clearly labelled OHLC proxy, participation, spreads, impact, partial fills, bands, circuits, surveillance, and deterministic replay.
-- Replace placeholder fees with an effective-dated, source-verified statutory charge schedule and contract-note reconciliation.
+- Configure an effective-dated source-attributed fee schedule from primary sources, achieve broker reconciliation, and add contract-note import/reconciliation. The generic schedule interface exists; no live statutory rates are bundled or approved.
 - Consolidate tax/P&L calculation paths; quarantine or retire the legacy backtester until its rates, annual thresholds, and zero-trade behavior are corrected.
 - Quarantine the legacy fixed-bucket live loop from canonical portfolio decisions.
 
