@@ -65,6 +65,12 @@ def _validate_market_inputs(
         raise TypeError("current_prices must be a symbol-to-Decimal mapping")
     if not isinstance(universe, (set, frozenset)):
         raise TypeError("universe must be a set of PIT-eligible symbols")
+    invalid_symbols = [
+        symbol for symbol in universe
+        if not isinstance(symbol, str) or not symbol.strip()
+    ]
+    if invalid_symbols:
+        raise ValueError("universe contains an empty or invalid symbol")
 
     for symbol, series in adjusted_prices.items():
         if not isinstance(symbol, str) or not symbol.strip():
@@ -273,6 +279,9 @@ class TradingOrchestrator:
         if self._engine is None:
             raise RuntimeError("Must call initialize() before run_day()")
 
+        # Never expose a previous day's optimization as the current result if
+        # this decision day fails input, discovery, or accounting validation.
+        self._last_optimization = None
         _validate_market_inputs(as_of, adjusted_prices, current_prices, universe)
 
         # Step 1: Market state
