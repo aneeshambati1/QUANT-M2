@@ -223,7 +223,15 @@ class JointPortfolioOptimizer:
         transaction_cost_rate = self.COST_BPS_BASELINE / Decimal("10000")
 
         allocations: List[OptimizedAllocation] = []
-        sorted_cands = list(scored_candidates)
+        sorted_cands = sorted(
+            scored_candidates,
+            key=lambda candidate: (
+                -candidate["score"],
+                candidate["signal"].security_id.hex,
+                candidate["signal"].family_name,
+                candidate["signal"].signal_id.hex,
+            ),
+        )
         top_score = sorted_cands[0]["score"] if sorted_cands else 1.0
 
         for candidate in sorted_cands:
