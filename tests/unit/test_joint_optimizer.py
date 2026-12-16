@@ -150,6 +150,44 @@ class TestCashReserveAndCapital:
         assert result.cash_weight >= Decimal("0.05")
 
 
+class TestPositionCountConfiguration:
+    def test_configured_position_count_is_enforced(self):
+        signals = [
+            _make_signal("LIMIT_A", edge="0.20"),
+            _make_signal("LIMIT_B", edge="0.19"),
+            _make_signal("LIMIT_C", edge="0.18"),
+        ]
+        optimizer = JointPortfolioOptimizer(
+            nav=Decimal("1000000"),
+            available_cash=Decimal("1000000"),
+            existing_positions={},
+            max_positions=1,
+        )
+
+        result = optimizer.optimize(
+            signals,
+            [],
+            prices={
+                "LIMIT_A": Decimal("100"),
+                "LIMIT_B": Decimal("100"),
+                "LIMIT_C": Decimal("100"),
+            },
+        )
+
+        assert sum(item.action == "BUY" for item in result.allocations) == 1
+        assert sum(item.action == "SKIP" for item in result.allocations) == 2
+        assert result.n_positions_target == 1
+
+    def test_invalid_position_count_is_rejected(self):
+        with pytest.raises(ValueError, match="positive integer"):
+            JointPortfolioOptimizer(
+                nav=Decimal("1000000"),
+                available_cash=Decimal("1000000"),
+                existing_positions={},
+                max_positions=0,
+            )
+
+
 class TestCashBudgetAndExistingExposure:
     def test_available_cash_and_cash_reserve_cap_buy_notional(self):
         signal = _make_signal("CASH_LIMIT", SignalStrength.STRONG, edge="0.20")
