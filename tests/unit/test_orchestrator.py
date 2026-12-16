@@ -71,6 +71,15 @@ class TestOrchestratorBasics:
         assert result["n_signals"] == 0
         assert result["n_orders_submitted"] == 0
 
+    def test_nonempty_universe_requires_explicit_instrument_ids(self):
+        prices, universe = _make_universe(2)
+        current_prices = {sym: series[-1][1] for sym, series in prices.items()}
+        orch = TradingOrchestrator(OrchestratorConfig(), families=[MomentumFamily()])
+        engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+        orch.initialize(engine)
+        with pytest.raises(ValueError, match="instrument_ids"):
+            orch.run_day(AS_OF, prices, universe, current_prices)
+
     def test_full_pipeline_with_synthetic_data(self):
         prices, universe = _make_universe(10)
         current_prices = {sym: ser[-1][1] for sym, ser in prices.items()}
