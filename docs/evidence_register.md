@@ -4,7 +4,7 @@ Last reviewed: 2026-12-16
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Reviewed branch head: `1909b319ca4bba58597cc3d9d8b1a1abbaadd1a7`
+Reviewed branch head: `94991e88378086114dfc6df9df9ac7a8671c4302`
 
 ## Evidence policy
 
@@ -37,7 +37,7 @@ CI has not exercised real NSE/BSE exchange files, a real brokerage account, a pr
 | Pending-buy exposure | Active pending buys are aggregated while excluding the order under review | Unit/integration tests passed. |
 | NAV for risk | Risk NAV uses an explicit per-instrument mark map; missing marks invalidate NAV rather than being replaced by cash-only NAV or the candidate's price | Risk tests passed. |
 | Halt behavior | Halt blocks new buys; sell quantity is limited to owned inventory, allowing risk-reducing exits | Unit/adversarial safety tests passed. |
-| Paper timing and terms | Orders can fill only on a later supplied session; supplied volume/volatility are required; stored limit price is enforced after modeled spread/impact/slippage | Structural tests passed. This is not an exchange opening-auction/VWAP simulator. |
+| Paper timing and terms | Orders can fill only on a later supplied session; supplied volume/volatility are required; stored limit price is enforced; fill events use the supplied IST session date at the daily-bar EOD proxy | Structural tests passed. This is not an exchange opening-auction/VWAP simulator. |
 | Reproducibility | Paper broker uses a deterministic default random seed | Tests passed. |
 | Heuristic execution quarantine | Legacy `estimated_edge` ranker is diagnostic only by default; no new BUY order is submitted unless explicit legacy/research opt-in is configured | Orchestrator test verifies zero default BUY submissions. |
 | Legacy fixed-bucket loop | Legacy `LiveTradingLoop` no longer manufactures ticker hash IDs and does not submit bucket allocations by default | It remains a quarantined compatibility path, not the canonical allocator. |
@@ -59,8 +59,8 @@ CI has not exercised real NSE/BSE exchange files, a real brokerage account, a pr
 
 - **No profitability or forecast calibration claim.** The forecast package is a contract only; no per-stock model is yet trained, calibrated, or connected to allocations.
 - **No canonical joint portfolio brain yet.** The existing greedy ranker remains a labelled benchmark. It does not yet do shared-capital expected-log-wealth/CVaR optimization, shrunk covariance scenarios, incumbent/challenger competition, tax-lot switching option value, capital occupation, or dynamic breadth.
-- **No fully realistic paper execution yet.** Paper fills use supplied next-session reference/bar prices with simplified cost assumptions. Opening-auction/VWAP, realistic participation/impact, circuits/bands, ASM/GSM/ESM/T2T, exchange suspensions, and contract-note reconciliation remain outstanding.
-- **Fee schedule is not legally/broker verified.** Existing statutory charge code has source notes but the current rates and applicability have not been independently verified against primary legal/exchange schedules and broker contract notes. The paper broker still has a simplified fee path.
+- **No fully realistic paper execution yet.** Paper fills use supplied next-session reference/bar prices with simplified spread/impact assumptions. Opening-auction/VWAP, realistic participation/market impact, circuits/bands, ASM/GSM/ESM/T2T, and exchange suspensions remain outstanding.
+- **Fee schedule interface is implemented, but no verified production schedule is configured.** Fee rates are supplied by an operator with per-line source references and effective dates. The broker can require a broker-reconciled grade and will fail closed if the schedule, trade date, exchange, or product type does not match. The legacy fallback remains explicitly labelled unverified; statutory rates and applicability still require primary-source verification and contract-note reconciliation.
 - **Tax regime and holding-period interpretations still need legal evidence review.** Effective-dated tax helpers exist, but source verification and comprehensive FY-wide tax/loss-setoff integration remain open.
 - **Corporate-action adjusted price convention is not promoted.** The canonical raw history path intentionally returns raw prices only until CA-v2 factors and ratio direction are verified against real samples.
 - **Data licences and operational sources are not cleared.** NSE/BSE downloaders remain disabled; there is no official holiday feed, delivery feed, surveillance feed, filing capture, constituent history, or PIT fundamental-vintage feed in production.
