@@ -68,6 +68,8 @@ class VolatilityTimingFamily(DiscoveryFamily):
             sizing_approach="Reduced size vs directional families; vol-of-vol uncertainty",
             execution_requirements="Limit orders essential; wide spreads during transition",
             validation_plan="Walk-forward vs ZCB; measure hit rate of compression→expansion",
+            baseline_comparison=("Cash, unconditional volatility exposure, and "
+                                 "simple rolling-volatility threshold baselines."),
         )
 
     def scan(self, market_data: Dict[str, Any],
