@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 import logging
 
 from quant_next.discovery.base import (
-    DiscoveryFamily, DiscoverySignal, SignalStrength,
+    DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid,
 )
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismStatus, MechanismHorizon,
@@ -112,9 +112,13 @@ class ReversalFamily(DiscoveryFamily):
             else:
                 strength = SignalStrength.MODERATE
 
+            instrument_uuid = resolve_instrument_uuid(market_data, sym)
+            if instrument_uuid is None:
+                logger.warning("Skipping %s reversal signal: no canonical PIT instrument ID", sym)
+                continue
             signals.append(DiscoverySignal(
                 signal_id=uuid4(),
-                security_id=UUID(int=hash(sym) % (2**128)),
+                security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
                 signal_strength=strength,
