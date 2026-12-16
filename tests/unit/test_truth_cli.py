@@ -144,7 +144,7 @@ def test_local_bse_ingestion_uses_canonical_pipeline_and_preserves_delivery(tmp_
     store = PersistentPITStore(store_dir)
     try:
         row = store.con.execute(
-            "SELECT exchange, volume, delivery_qty, delivery_pct "
+            "SELECT exchange, volume, deliverable_qty, delivery_pct "
             "FROM fact_eod_ohlcv_raw"
         ).fetchone()
         assert row == ("BSE", 1000000, 605000, 60.5)
