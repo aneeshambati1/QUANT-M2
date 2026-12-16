@@ -31,6 +31,22 @@ CREATE TABLE IF NOT EXISTS pit_revisions (
     availability_uncertain BOOLEAN NOT NULL DEFAULT FALSE, schema_version VARCHAR NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pit_entity ON pit_revisions(entity_key, record_type);
+CREATE TABLE IF NOT EXISTS tax_policy_revisions (
+    policy_id VARCHAR PRIMARY KEY,
+    family_id VARCHAR NOT NULL,
+    revision_number INTEGER NOT NULL,
+    jurisdiction VARCHAR NOT NULL,
+    asset_class VARCHAR NOT NULL,
+    policy_scope VARCHAR NOT NULL,
+    effective_from DATE NOT NULL,
+    effective_to DATE,
+    public_available_at TIMESTAMP NOT NULL,
+    system_ingested_at TIMESTAMP NOT NULL,
+    grade VARCHAR NOT NULL,
+    payload_json VARCHAR NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tax_policy_lookup
+ON tax_policy_revisions(jurisdiction, asset_class, policy_scope, effective_from, effective_to);
 CREATE TABLE IF NOT EXISTS fact_source_files (
     file_hash VARCHAR PRIMARY KEY, source_id VARCHAR NOT NULL, requested_date DATE,
     internal_date DATE, original_name VARCHAR, byte_length BIGINT NOT NULL,
@@ -265,6 +281,86 @@ class PersistentPITStore:
             f"INSERT INTO fact_eod_ohlcv_raw ({','.join(cols)}, row_fingerprint) "
             f"VALUES ({','.join(['?']*len(cols))}, ?)", vals + [fp])
         return True
+
+
+    def append_tax_policy_revision(self, policy: Dict[str, Any]) -> str:
+        """Append one immutable tax-policy revision.
+
+        The payload is JSON data produced by TaxPolicy.to_payload(). Reusing an
+        ID with different content is an integrity error, not an update.
+        """
+        required = (
+            "policy_id", "family_id", "revision_number", "jurisdiction",
+            "asset_class", "policy_scope", "effective_from", "effective_to",
+            "public_available_at", "system_ingested_at", "grade",
+        )
+        missing = [key for key in required if key not in policy]
+        if missing:
+            raise ValueError(
+                "tax policy payload missing fields: " + ", ".join(missing)
+            )
+        policy_id = str(policy["policy_id"])
+        if not policy_id.strip():
+            raise ValueError("policy_id must be non-empty")
+        payload_json = json.dumps(policy, sort_keys=True, separators=(",", ":"))
+        existing = self.con.execute(
+            "SELECT payload_json FROM tax_policy_revisions WHERE policy_id=?",
+            [policy_id],
+        ).fetchone()
+        if existing is not None:
+            if existing[0] != payload_json:
+                raise ValueError(
+                    f"tax policy revision {policy_id} is immutable and already exists with different content"
+                )
+            return policy_id
+        self.con.execute(
+            """INSERT INTO tax_policy_revisions
+               (policy_id, family_id, revision_number, jurisdiction, asset_class,
+                policy_scope, effective_from, effective_to, public_available_at,
+                system_ingested_at, grade, payload_json)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            [
+                policy_id,
+                str(policy["family_id"]),
+                int(policy["revision_number"]),
+                str(policy["jurisdiction"]),
+                str(policy["asset_class"]),
+                str(policy["policy_scope"]),
+                policy["effective_from"],
+                policy["effective_to"],
+                _ts(datetime.fromisoformat(policy["public_available_at"])),
+                _ts(datetime.fromisoformat(policy["system_ingested_at"])),
+                str(policy["grade"]),
+                payload_json,
+            ],
+        )
+        return policy_id
+
+    def list_tax_policy_revisions(
+        self,
+        jurisdiction: Optional[str] = None,
+        asset_class: Optional[str] = None,
+        policy_scope: Optional[str] = None,
+        family_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Read immutable policy payloads with optional exact-key filters."""
+        clauses = []
+        params: list[str] = []
+        for column, value in (
+            ("jurisdiction", jurisdiction),
+            ("asset_class", asset_class),
+            ("policy_scope", policy_scope),
+            ("family_id", family_id),
+        ):
+            if value is not None:
+                clauses.append(f"{column}=?")
+                params.append(value)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        rows = self.con.execute(
+            f"SELECT payload_json FROM tax_policy_revisions{where} ORDER BY family_id, revision_number",
+            params,
+        ).fetchall()
+        return [json.loads(row[0]) for row in rows]
 
     def record_ingestion_run(
         self,
