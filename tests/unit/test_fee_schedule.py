@@ -143,12 +143,11 @@ def test_required_charge_rate_not_yet_effective_fails_closed():
 
 
 def test_schedule_rejects_ambiguous_or_invalid_rate_definitions():
-    bad = FeeRate(
-        "brokerage", FeeSide.BOTH, date(2020, 1, 1), Decimal("0.1"),
-        FeeBasis.PERCENT_OF_CHARGES, "test",
-    )
     with pytest.raises(ValueError, match="taxable_base_codes"):
-        _ = bad
+        FeeRate(
+            "brokerage", FeeSide.BOTH, date(2020, 1, 1), Decimal("0.1"),
+            FeeBasis.PERCENT_OF_CHARGES, "test",
+        )
 
     dup_rates = (
         FeeRate("brokerage", FeeSide.BOTH, date(2020, 1, 1), Decimal("0.001"),
