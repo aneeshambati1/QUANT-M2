@@ -143,6 +143,9 @@ def test_paper_bot_optimizes_and_submits_risk_authorized_target_order():
     assert result.scenario_set_id == result.optimization.scenario_set_id
     assert result.nav == Decimal("1000000")
     assert result.cash_weight < Decimal("1")
+    # Default RiskAuthority has a strict 5% single-name limit. The bot
+    # buffers it and converts the target to whole shares below that boundary.
+    assert result.optimization.allocations[0].target_weight < Decimal("0.05")
     assert result.submitted_order_count == 1
     decision = result.orders[0]
     assert decision.status.startswith("SUBMITTED")

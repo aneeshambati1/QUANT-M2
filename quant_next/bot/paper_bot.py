@@ -29,6 +29,7 @@ from quant_next.portfolio.scenario_optimizer import (
     ScenarioOptimizationResult,
     ScenarioPortfolioOptimizer,
 )
+from quant_next.risk.limits import LimitSeverity, LimitType
 
 _ZERO = Decimal("0")
 _ONE = Decimal("1")
@@ -199,17 +200,69 @@ class PaperTradingBot:
             minimum_history_sessions=self.config.minimum_history_sessions,
             seed=self.config.scenario_seed,
         )
-        self._optimizer = ScenarioPortfolioOptimizer(
-            min_cash_reserve=self.config.min_cash_reserve,
-            max_sector_weight=self.config.max_sector_weight,
-            max_position_weight=self.config.max_position_weight,
+        self._last_cycle_date: Optional[date] = getattr(engine, "_current_date", None)
+
+    def _build_optimizer_from_risk_limits(self) -> ScenarioPortfolioOptimizer:
+        """Constrain target weights to the currently active independent hard limits.
+
+        RiskChecker uses strict position/sector/gross inequalities. Applying a
+        1% buffer makes whole-share target conversion land safely below each
+        hard boundary rather than asking RiskAuthority to reject boundary-sized
+        orders. This does not edit or relax RiskAuthority limits.
+        """
+        now = datetime.utcnow()
+        active_hard = [
+            limit for limit in self.engine.portfolio.risk_authority._limits.values()
+            if limit.severity is LimitSeverity.HARD and limit.is_active_at(now)
+        ]
+
+        position_caps = [
+            self.config.max_position_weight,
+            *(
+                limit.threshold * Decimal("0.99")
+                for limit in active_hard
+                if limit.limit_type is LimitType.POSITION_SIZE
+                and limit.scope in {"security", "portfolio"}
+            ),
+        ]
+        sector_caps = [
+            self.config.max_sector_weight,
+            *(
+                limit.threshold * Decimal("0.99")
+                for limit in active_hard
+                if limit.limit_type is LimitType.SECTOR_CONCENTRATION
+            ),
+        ]
+        reserve_floors = [self.config.min_cash_reserve]
+        reserve_floors.extend(
+            limit.threshold
+            for limit in active_hard
+            if limit.limit_type is LimitType.CASH_RESERVE
+        )
+        reserve_floors.extend(
+            _ONE - (limit.threshold * Decimal("0.99"))
+            for limit in active_hard
+            if limit.limit_type is LimitType.GROSS_EXPOSURE
+        )
+
+        max_position = min(position_caps)
+        max_sector = min(sector_caps)
+        min_cash = max(reserve_floors)
+        if max_position <= 0 or max_sector <= 0 or min_cash >= _ONE:
+            raise PaperBotCycleRejected(
+                "active hard risk limits leave no feasible paper-trading allocation"
+            )
+
+        return ScenarioPortfolioOptimizer(
+            min_cash_reserve=min_cash,
+            max_sector_weight=max_sector,
+            max_position_weight=max_position,
             max_positions=self.config.max_positions,
             risk_aversion=self.config.risk_aversion,
             cvar_level=self.config.cvar_level,
             minimum_calibration_samples=self.config.minimum_calibration_samples,
             maximum_ood_score=self.config.maximum_ood_score,
         )
-        self._last_cycle_date: Optional[date] = getattr(engine, "_current_date", None)
 
     def run_cycle(
         self,
@@ -342,7 +395,8 @@ class PaperTradingBot:
             )
 
         try:
-            optimization = self._optimizer.optimize(tuple(candidates), scenarios)
+            optimizer = self._build_optimizer_from_risk_limits()
+            optimization = optimizer.optimize(tuple(candidates), scenarios)
         except (ScenarioOptimizationRejected, ValueError) as exc:
             raise PaperBotCycleRejected(f"portfolio decision rejected: {exc}") from exc
 
