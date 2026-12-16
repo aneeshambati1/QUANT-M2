@@ -225,6 +225,116 @@ class TestDiscoveryFailsClosed:
             )
 
 
+class TestAdaptiveExitExecutionBoundary:
+    def test_rule_based_exits_are_diagnostic_only_by_default(self, monkeypatch):
+        from quant_next.integration import orchestrator as orchestrator_module
+        from quant_next.portfolio.adaptive_exit import ExitSignal, ExitReason
+
+        security_id = uuid5(TEST_INSTRUMENT_NAMESPACE, "existing-position")
+
+        class FixedExitEngine:
+            def __init__(self, **kwargs):
+                pass
+
+            def evaluate_exits(self, *args, **kwargs):
+                return [ExitSignal(
+                    security_id=security_id,
+                    symbol="EXISTING",
+                    reason=ExitReason.HOLDING_PERIOD_EXPIRED,
+                    urgency="next_open",
+                    fraction_to_exit=Decimal("1"),
+                    explanation="test-only signal",
+                    as_of=AS_OF,
+                )]
+
+        monkeypatch.setattr(
+            orchestrator_module, "AdaptiveExitEngine", FixedExitEngine
+        )
+        engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+        engine.get_portfolio_state = lambda: {
+            "positions": {
+                security_id: {
+                    "symbol": "EXISTING",
+                    "quantity": Decimal("10"),
+                }
+            }
+        }
+        submitted = []
+        engine.submit_order = lambda **kwargs: submitted.append(kwargs) or uuid5(
+            TEST_INSTRUMENT_NAMESPACE, "unexpected-order"
+        )
+
+        orch = TradingOrchestrator(
+            OrchestratorConfig(enable_market_state=False),
+            families=[],
+        )
+        orch.initialize(engine)
+        result = orch.run_day(
+            AS_OF, {}, set(), {"EXISTING": Decimal("100")}
+        )
+
+        assert result["n_exits"] == 1
+        assert result["n_exit_orders_submitted"] == 0
+        assert result["n_orders_submitted"] == 0
+        assert submitted == []
+
+    def test_legacy_exit_execution_requires_explicit_opt_in(self, monkeypatch):
+        from quant_next.integration import orchestrator as orchestrator_module
+        from quant_next.portfolio.adaptive_exit import ExitSignal, ExitReason
+
+        security_id = uuid5(TEST_INSTRUMENT_NAMESPACE, "existing-position-opt-in")
+
+        class FixedExitEngine:
+            def __init__(self, **kwargs):
+                pass
+
+            def evaluate_exits(self, *args, **kwargs):
+                return [ExitSignal(
+                    security_id=security_id,
+                    symbol="EXISTING",
+                    reason=ExitReason.HOLDING_PERIOD_EXPIRED,
+                    urgency="next_open",
+                    fraction_to_exit=Decimal("0.5"),
+                    explanation="explicit benchmark opt-in",
+                    as_of=AS_OF,
+                )]
+
+        monkeypatch.setattr(
+            orchestrator_module, "AdaptiveExitEngine", FixedExitEngine
+        )
+        engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+        engine.get_portfolio_state = lambda: {
+            "positions": {
+                security_id: {
+                    "symbol": "EXISTING",
+                    "quantity": Decimal("10"),
+                }
+            }
+        }
+        submitted = []
+        engine.submit_order = lambda **kwargs: submitted.append(kwargs) or uuid5(
+            TEST_INSTRUMENT_NAMESPACE, "opt-in-order"
+        )
+
+        orch = TradingOrchestrator(
+            OrchestratorConfig(
+                enable_market_state=False,
+                allow_legacy_adaptive_exit_execution=True,
+            ),
+            families=[],
+        )
+        orch.initialize(engine)
+        result = orch.run_day(
+            AS_OF, {}, set(), {"EXISTING": Decimal("100")}
+        )
+
+        assert result["n_exits"] == 1
+        assert result["n_exit_orders_submitted"] == 1
+        assert result["n_orders_submitted"] == 1
+        assert submitted[0]["side"] == "sell"
+        assert submitted[0]["quantity"] == Decimal("5.0")
+
+
 class TestMultiFamilyIntegration:
     def test_both_families_contribute_signals(self):
         prices, universe = _make_universe(20)
