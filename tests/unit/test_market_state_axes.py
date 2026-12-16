@@ -128,3 +128,42 @@ def test_symbol_strings_are_not_accepted_as_instrument_identity_keys():
             date(2024, 12, 31),
             datetime(2024, 12, 31, 16, tzinfo=timezone.utc),
         )
+
+
+def test_axis_smoothing_and_hysteresis_keep_continuous_value_separate():
+    from quant_next.market_state.axes import apply_hysteresis, smooth_axis, transition_for_axis
+
+    smoothed = smooth_axis(Decimal("0.2"), Decimal("0.8"), Decimal("0.25"))
+    assert smoothed == Decimal("0.350")
+
+    transition = transition_for_axis(
+        "vol_stress", Decimal("0.2"), Decimal("0.8"), Decimal("0.25")
+    )
+    assert transition.delta == Decimal("0.6")
+    assert transition.smoothed_value == Decimal("0.350")
+
+    first = apply_hysteresis(None, Decimal("0.82"), Decimal("0.8"), Decimal("0.65"))
+    hold = apply_hysteresis(first.active, Decimal("0.70"), Decimal("0.8"), Decimal("0.65"))
+    exit_state = apply_hysteresis(hold.active, Decimal("0.60"), Decimal("0.8"), Decimal("0.65"))
+    unknown = apply_hysteresis(exit_state.active, None, Decimal("0.8"), Decimal("0.65"))
+    assert first.active is True and first.changed
+    assert hold.active is True and not hold.changed
+    assert exit_state.active is False and exit_state.changed
+    assert unknown.active is False and not unknown.changed
+
+
+def test_novelty_is_empirical_diagnostic_not_a_probability():
+    from quant_next.market_state.axes import compute_novelty_diagnostic
+
+    reference = tuple(Decimal(i) / Decimal("100") for i in range(100))
+    normal = compute_novelty_diagnostic(Decimal("0.50"), reference)
+    extreme = compute_novelty_diagnostic(Decimal("3.00"), reference)
+    missing = compute_novelty_diagnostic(None, reference)
+    insufficient = compute_novelty_diagnostic(
+        Decimal("0.50"), reference[:5], minimum_samples=30
+    )
+    assert normal.value == Decimal("0")
+    assert extreme.value == Decimal("1")
+    assert missing.value is None
+    assert insufficient.value is None
+    assert insufficient.quality_flag == "insufficient_reference_history"
