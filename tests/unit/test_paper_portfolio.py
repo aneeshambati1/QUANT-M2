@@ -118,3 +118,67 @@ class TestPaperPortfolio:
         assert 'cash_settled' in summary
         assert 'num_positions' in summary
         assert summary['num_positions'] == 0
+
+
+    def test_risk_clip_recreates_order_at_approved_quantity(self):
+        """A clipped request must never leave the original quantity executable."""
+        from quant_next.risk.limits import RiskLimit, LimitType, LimitSeverity
+
+        portfolio = PaperPortfolio(initial_cash=Decimal('1000000'))
+        security_id = uuid4()
+        limit = RiskLimit(
+            limit_id=uuid4(),
+            limit_type=LimitType.POSITION_SIZE,
+            threshold=Decimal('0.01'),
+            severity=LimitSeverity.SOFT,
+            scope='security'
+        )
+        portfolio.risk_authority._limits = {limit.limit_id: limit}
+
+        order_id = portfolio.submit_order(
+            security_id=security_id,
+            side='buy',
+            quantity=Decimal('1000'),
+            price=Decimal('100')
+        )
+
+        assert order_id is not None
+        state = portfolio.order_manager.get_order(order_id)
+        assert state.original_quantity == Decimal('99')
+        assert state.status.value == 'submitted'
+        assert len(portfolio.order_manager.get_active_orders()) == 1
+
+        # The old, unapproved request has no executable state or authorization.
+        assert portfolio.record_fill(order_id, Decimal('1000'), Decimal('100')) is False
+        assert portfolio.tax_lots.get_total_position(security_id) == Decimal('0')
+
+        assert portfolio.record_fill(order_id, Decimal('99'), Decimal('100')) is True
+        assert portfolio.tax_lots.get_total_position(security_id) == Decimal('99')
+
+    def test_pending_buy_orders_are_included_in_position_risk(self):
+        """Multiple active buys must compete for the same per-security limit."""
+        from quant_next.risk.limits import RiskLimit, LimitType, LimitSeverity
+
+        portfolio = PaperPortfolio(initial_cash=Decimal('1000000'))
+        security_id = uuid4()
+        limit = RiskLimit(
+            limit_id=uuid4(),
+            limit_type=LimitType.POSITION_SIZE,
+            threshold=Decimal('0.05'),
+            severity=LimitSeverity.HARD,
+            scope='security'
+        )
+        portfolio.risk_authority._limits = {limit.limit_id: limit}
+
+        first = portfolio.submit_order(
+            security_id=security_id, side='buy',
+            quantity=Decimal('300'), price=Decimal('100')
+        )
+        assert first is not None
+
+        second = portfolio.submit_order(
+            security_id=security_id, side='buy',
+            quantity=Decimal('300'), price=Decimal('100')
+        )
+        assert second is None
+        assert len(portfolio.order_manager.get_active_orders()) == 1
