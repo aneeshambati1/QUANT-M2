@@ -96,7 +96,8 @@ class LossPoolManager:
         }
     
     def add_loss(self, disposal: Disposal, assessment_year: int,
-                filing_eligible: bool = True) -> Optional[UUID]:
+                filing_eligible: bool = True,
+                carry_forward_years: int = LOSS_CARRY_FORWARD_YEARS) -> Optional[UUID]:
         """Add a loss from a disposal to the appropriate pool.
         
         Args:
@@ -119,7 +120,9 @@ class LossPoolManager:
             return None
         
         loss_amount = abs(disposal.realized_gain_loss)
-        expiry_year = assessment_year + LOSS_CARRY_FORWARD_YEARS
+        if isinstance(carry_forward_years, bool) or not isinstance(carry_forward_years, int) or carry_forward_years < 0:
+            raise ValueError("carry_forward_years must be a non-negative integer")
+        expiry_year = assessment_year + carry_forward_years
         
         entry = LossPoolEntry(
             entry_id=uuid4(),
@@ -238,7 +241,7 @@ class LossPoolManager:
                 continue
             
             # Skip expired entries
-            if entry.originating_year + LOSS_CARRY_FORWARD_YEARS < current_assessment_year:
+            if entry.expiry_year < current_assessment_year:
                 continue
             
             # Check if this loss can offset the gain character
@@ -273,9 +276,7 @@ class LossPoolManager:
         }
         
         for entry in self._pools.values():
-            is_expired = (
-                entry.originating_year + LOSS_CARRY_FORWARD_YEARS < current_assessment_year
-            )
+            is_expired = entry.expiry_year < current_assessment_year
             
             if entry.loss_character == HoldingPeriod.SHORT_TERM:
                 summary['stcl_original'] += entry.original_amount
