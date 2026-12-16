@@ -248,6 +248,44 @@ class NAVCalculator:
         logger.debug(f"NAV calculated: {nav} ({position_count} positions)")
         return snapshot
     
+
+    def calculate_nav_from_position_history(
+        self,
+        as_of: date,
+        security_prices: Dict[UUID, Decimal],
+        position_history,
+        allow_incomplete: bool = False,
+    ) -> NAVSnapshot:
+        """Calculate historical NAV using verified point-in-time fill/action history.
+
+        This is the preferred historical path. It refuses histories whose
+        declared fill/corporate-action coverage is incomplete or unverified,
+        then passes the resulting as-of quantities into the ordinary NAV
+        calculator. It never substitutes today's mutable tax-lot quantities.
+        """
+        from quant_next.accounting.position_history import (
+            PositionHistory,
+            PositionHistoryIncompleteError,
+        )
+
+        if not isinstance(position_history, PositionHistory):
+            raise TypeError("position_history must be a PositionHistory instance")
+        history_snapshot = position_history.positions_as_of(
+            as_of,
+            require_complete=True,
+        )
+        if not history_snapshot.source_coverage_verified:
+            raise PositionHistoryIncompleteError(
+                "historical NAV requires verified position-history source coverage"
+            )
+        quantities = dict(history_snapshot.positions)
+        return self.calculate_nav(
+            as_of=as_of,
+            security_prices=security_prices,
+            allow_incomplete=allow_incomplete,
+            position_quantities=quantities,
+        )
+
     def update_accruals(self, accrued_fees: Decimal, tax_accruals: Decimal) -> None:
         """Update accrued fees and tax accruals.
         

@@ -62,3 +62,77 @@ def test_historical_position_map_respects_missing_price_policy():
     )
     assert not incomplete.valuation_complete
     assert incomplete.missing_price_securities == [security]
+
+
+def test_nav_integrates_verified_position_history_and_excludes_later_fills():
+    from quant_next.accounting.position_history import (
+        PositionFill,
+        PositionHistory,
+        PositionSide,
+    )
+
+    security = uuid4()
+    cash = CashLedger(initial_balance=Decimal("10000"), as_of=date(2024, 6, 1))
+    lots = TaxLotLedger()
+    # The mutable tax-lot book represents later state and must not be used for
+    # the historical quantity at the March valuation date.
+    lots.acquire(
+        security_id=security,
+        acquisition_date=date(2024, 1, 2),
+        price=Decimal("10"),
+        quantity=Decimal("26"),
+        reference_id="current-lot-after-history",
+    )
+    history = PositionHistory(
+        fills=(
+            PositionFill(uuid4(), security, date(2024, 1, 2), PositionSide.BUY, Decimal("10"), 1),
+            PositionFill(uuid4(), security, date(2024, 2, 1), PositionSide.SELL, Decimal("4"), 2),
+            PositionFill(uuid4(), security, date(2024, 4, 1), PositionSide.BUY, Decimal("20"), 3),
+        ),
+        corporate_actions=(),
+        coverage_start=date(2024, 1, 1),
+        coverage_end=date(2024, 6, 1),
+        coverage_verified=True,
+    )
+    calculator = NAVCalculator(cash, lots)
+
+    snapshot = calculator.calculate_nav_from_position_history(
+        as_of=date(2024, 3, 1),
+        security_prices={security: Decimal("20")},
+        position_history=history,
+    )
+
+    assert snapshot.securities_value == Decimal("120")
+    assert snapshot.position_count == 1
+    assert snapshot.nav == Decimal("10120")
+
+
+def test_historical_nav_rejects_unverified_position_history():
+    from quant_next.accounting.position_history import (
+        PositionFill,
+        PositionHistory,
+        PositionHistoryIncompleteError,
+        PositionSide,
+    )
+
+    security = uuid4()
+    history = PositionHistory(
+        fills=(
+            PositionFill(uuid4(), security, date(2024, 1, 2), PositionSide.BUY, Decimal("10"), 1),
+        ),
+        corporate_actions=(),
+        coverage_start=date(2024, 1, 1),
+        coverage_end=date(2024, 6, 1),
+        coverage_verified=False,
+    )
+    calculator = NAVCalculator(
+        CashLedger(initial_balance=Decimal("1000"), as_of=date(2024, 6, 1)),
+        TaxLotLedger(),
+    )
+
+    with pytest.raises(PositionHistoryIncompleteError, match="not been verified"):
+        calculator.calculate_nav_from_position_history(
+            as_of=date(2024, 3, 1),
+            security_prices={security: Decimal("20")},
+            position_history=history,
+        )
