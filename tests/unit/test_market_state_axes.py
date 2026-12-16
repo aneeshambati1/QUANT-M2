@@ -41,7 +41,9 @@ def test_all_price_axes_are_continuous_and_liquidity_remains_unknown_without_fee
     assert state.vol_stress.value is not None
     assert state.dispersion_corr.value is not None
     assert state.liquidity_surveillance.value is None
-    assert "liquidity_or_surveillance_inputs_missing" in state.liquidity_surveillance.quality_flags
+    assert "turnover_history_missing" in state.liquidity_surveillance.quality_flags
+    assert "delivery_history_missing" in state.liquidity_surveillance.quality_flags
+    assert "surveillance_coverage_incomplete" in state.liquidity_surveillance.quality_flags
     for axis in (
         state.trend_breadth, state.vol_stress,
         state.dispersion_corr, state.liquidity_surveillance,
