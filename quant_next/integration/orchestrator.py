@@ -9,7 +9,7 @@ Feedback loop: outcomes are recorded in OpportunityRegistry for future
 learning. The orchestrator never modifies production logic autonomously.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Dict, List, Optional, Any, Callable
 from uuid import UUID
@@ -25,6 +25,7 @@ from quant_next.portfolio.joint_optimizer import JointPortfolioOptimizer, Portfo
 from quant_next.portfolio.adaptive_exit import AdaptiveExitEngine, ExitSignal
 from quant_next.paper.trading_engine import PaperTradingEngine
 from quant_next.research.opportunity_registry import OpportunityRegistry, OpportunityRecord, OpportunityOutcome
+from quant_next.research.mechanism_registry import MechanismRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -198,14 +199,45 @@ class TradingOrchestrator:
         self.sector_map = sector_map or {}
         self._engine: Optional[PaperTradingEngine] = None
         self._registry = OpportunityRegistry()
+        self._mechanism_registry = MechanismRegistry()
+        self._mechanism_spec_ids: Dict[str, UUID] = {}
         self._entry_dates: Dict[UUID, date] = {}
         self._entry_theses: Dict[UUID, str] = {}
         self._entry_families: Dict[UUID, str] = {}
         self._last_optimization: Optional[PortfolioOptimizationResult] = None
 
     def initialize(self, engine: PaperTradingEngine) -> None:
+        # Register each mechanism's complete, versioned hypothesis before the
+        # first scan. A signal must never masquerade as its own mechanism spec.
+        for family in self.families:
+            family_name = getattr(family, "family_name", type(family).__name__)
+            spec_factory = getattr(family, "get_mechanism_spec", None)
+            if not callable(spec_factory):
+                continue  # Non-production test doubles cannot emit recordable signals.
+            spec = spec_factory()
+            issues = spec.validate_completeness()
+            if issues:
+                raise ValueError(
+                    f"Mechanism {family_name!r} has an incomplete specification: "
+                    + "; ".join(issues)
+                )
+            prior_id = self._mechanism_spec_ids.get(family_name)
+            if prior_id is not None:
+                prior = self._mechanism_registry.get(prior_id)
+                if prior is None or prior.compute_hash() != spec.compute_hash():
+                    raise ValueError(
+                        f"Conflicting mechanism specs share family name {family_name!r}"
+                    )
+                continue
+            spec_id = self._mechanism_registry.register(spec)
+            self._mechanism_spec_ids[family_name] = spec_id
+
         self._engine = engine
-        logger.info("Orchestrator initialized with %d discovery families", len(self.families))
+        logger.info(
+            "Orchestrator initialized with %d discovery families and %d registered mechanisms",
+            len(self.families),
+            len(self._mechanism_spec_ids),
+        )
 
     def run_day(self, as_of: date,
                 adjusted_prices: Dict[str, list],
@@ -286,6 +318,14 @@ class TradingOrchestrator:
                         family_name,
                         f"signal family_name mismatch: {sig.family_name!r}",
                     )
+                if (
+                    self.config.record_outcomes
+                    and family_name not in self._mechanism_spec_ids
+                ):
+                    raise DiscoveryScanError(
+                        family_name,
+                        "no complete registered mechanism specification exists",
+                    )
                 if sig.signal_date > as_of:
                     raise DiscoveryScanError(
                         family_name,
@@ -322,8 +362,80 @@ class TradingOrchestrator:
                         raise DiscoveryScanError(
                             family_name, "estimated_edge must be a finite Decimal"
                         )
+                if (
+                    sig.causal_source_type is not None
+                    and sig.causal_event_date is not None
+                    and not sig.causal_entity_id.strip()
+                ):
+                    raise DiscoveryScanError(
+                        family_name,
+                        "causal source event requires a non-empty causal entity ID",
+                    )
                 seen_signal_ids.add(sig.signal_id)
                 all_signals.append(sig)
+
+        # Register the full discovery opportunity set before optimisation or
+        # execution. Each record references its real mechanism spec/version;
+        # absent capacity estimates remain explicitly unknown (zero sentinel +
+        # metadata), never a fabricated rupee estimate.
+        if self.config.record_outcomes:
+            for signal in all_signals:
+                family_name = signal.family_name
+                spec_id = self._mechanism_spec_ids[family_name]
+                spec = self._mechanism_registry.get(spec_id)
+                if spec is None:
+                    raise DiscoveryScanError(
+                        family_name, "registered mechanism specification disappeared"
+                    )
+                capacity = spec.capacity_estimate
+                capacity_is_known = (
+                    isinstance(capacity, Decimal)
+                    and capacity.is_finite()
+                    and capacity >= 0
+                )
+                if not capacity_is_known:
+                    capacity = Decimal("0")
+                try:
+                    record = signal.to_opportunity_record(
+                        mechanism_spec_id=spec_id,
+                        estimated_capacity=capacity,
+                    )
+                    record.discovered_at = datetime.now(timezone.utc)
+                    record.metadata.update({
+                        "mechanism_spec_version": spec.version,
+                        "mechanism_content_hash": spec.content_hash,
+                        "decision_cutoff": as_of.isoformat(),
+                        "estimated_capacity_status": (
+                            "provided_by_spec" if capacity_is_known
+                            else "unknown_not_provided"
+                        ),
+                    })
+                    if (
+                        signal.causal_source_type is not None
+                        and signal.causal_event_date is not None
+                    ):
+                        source_id = self._registry.deduplicator.register_source(
+                            source_type=signal.causal_source_type,
+                            entity_id=signal.causal_entity_id,
+                            event_date=signal.causal_event_date,
+                            description=f"{family_name}: {signal.thesis[:80]}",
+                        )
+                        record.causal_source_id = source_id
+                    self._registry.register(record)
+                    if record.causal_source_id is not None:
+                        self._registry.deduplicator.link_observation(
+                            record.opportunity_id,
+                            record.causal_source_id,
+                            family_name,
+                        )
+                except Exception as exc:
+                    logger.exception(
+                        "Could not record discovery opportunity %s; aborting decision day",
+                        signal.signal_id,
+                    )
+                    raise DiscoveryScanError(
+                        family_name, f"opportunity evidence recording failed: {exc}"
+                    ) from exc
 
         # Normalize the public portfolio-state representation (string UUID
         # keys) back to canonical IDs and resolve ledger lots to current PIT
@@ -427,18 +539,6 @@ class TradingOrchestrator:
                 len(exit_signals),
             )
 
-        # Step 6: Record outcomes
-        if self.config.record_outcomes:
-            for sig in all_signals:
-                try:
-                    rec = sig.to_opportunity_record(
-                        mechanism_spec_id=sig.signal_id,
-                        estimated_capacity=Decimal("100000"),
-                    )
-                    self._registry.register(rec)
-                except Exception as e:
-                    logger.debug("Outcome recording skipped: %s", e)
-
         summary = {
             "as_of": as_of.isoformat(),
             "n_signals": len(all_signals),
@@ -457,6 +557,10 @@ class TradingOrchestrator:
     @property
     def registry(self) -> OpportunityRegistry:
         return self._registry
+
+    @property
+    def mechanism_registry(self) -> MechanismRegistry:
+        return self._mechanism_registry
 
     @property
     def last_optimization(self) -> Optional[PortfolioOptimizationResult]:
