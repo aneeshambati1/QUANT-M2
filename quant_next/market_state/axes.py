@@ -222,6 +222,15 @@ def compute_market_state_axes(
     # against preceding 20-session cross-sections; correlation is a pairwise
     # average over the preceding 63 aligned daily-return observations.
     price_maps = {instrument_id: dict(values) for instrument_id, values in clean.items()}
+    daily_by_id: dict[UUID, dict[date, float]] = {}
+    for instrument_id, values in clean.items():
+        returns = {}
+        for index in range(1, len(values)):
+            previous = values[index - 1][1]
+            current = values[index][1]
+            if previous > 0:
+                returns[values[index][0]] = current / previous - 1.0
+        daily_by_id[instrument_id] = returns
     price_date_sets = [set(values.keys()) for values in price_maps.values()]
     common_price_dates = (
         sorted(set.intersection(*price_date_sets))
