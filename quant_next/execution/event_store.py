@@ -370,7 +370,8 @@ class EventStore:
         """Get all active (non-terminal) orders."""
         return [s for s in self._order_states.values() if s.is_active]
     
-    def get_pending_buy_exposure(self, security_id: Optional[UUID] = None) -> Dict[UUID, Decimal]:
+    def get_pending_buy_exposure(self, security_id: Optional[UUID] = None,
+                                 exclude_order_id: Optional[UUID] = None) -> Dict[UUID, Decimal]:
         """Get pending buy exposure by security.
         
         Critical for risk: pending buys count toward exposure at all
@@ -379,6 +380,8 @@ class EventStore:
         exposure: Dict[UUID, Decimal] = {}
         
         for state in self._order_states.values():
+            if exclude_order_id is not None and state.order_id == exclude_order_id:
+                continue
             if state.side == OrderSide.BUY and state.is_active:
                 if security_id is None or state.security_id == security_id:
                     if state.security_id not in exposure:
