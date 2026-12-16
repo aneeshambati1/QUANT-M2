@@ -1,9 +1,9 @@
 # QUANT-M2 completion plan
 
-**Status:** proposed implementation sequence, awaiting approval before implementation begins.  
+**Status:** approved for phased implementation on 16 December 2026; each phase remains gated by its acceptance criteria.  
 **Repository review:** 16 December 2026.  
-**Latest code-tested head observed:** a7db66de2782b778583f9578523ae567106431b0.  
-**Latest full regression evidence observed:** 1,183 passed, 1 skipped; critical risk/execution CI passed.  
+**Latest code-tested head observed:** ff458177c78b424a38d9abe97d5e5fe9269fa3b3.  
+**Latest full regression evidence observed:** 1,191 passed, 1 skipped; critical risk/execution CI passed (run `49821837930`).  
 **Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
 
 This plan turns the target architecture into an ordered programme. It separates
@@ -415,5 +415,6 @@ capacity assumptions, complete trial history, and an uncertainty statement.
 9. Build AI as an advisory subsystem, not an allocation dependency.
 10. Run shadow, then prospective paper, then stop for independent review.
 
-No implementation code should be written from this plan until the
-architecture and plan are approved.
+Architecture and plan are approved for phased implementation. Approval does
+not waive per-phase acceptance criteria, independent evidence review, or the
+separate prohibition on live execution without a later explicit authorization.
