@@ -49,7 +49,7 @@ class PaperBrokerConfig:
     min_brokerage: Decimal = Decimal('20')        # ₹20 minimum
     
     # Random seed for reproducibility
-    random_seed: Optional[int] = None
+    random_seed: Optional[int] = 0
 
 
 class PaperBroker:
