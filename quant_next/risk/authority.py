@@ -3,6 +3,7 @@
 from datetime import datetime, date
 from decimal import Decimal
 from typing import Optional, List, Dict, Tuple
+from dataclasses import dataclass, field
 from uuid import UUID, uuid4
 import logging
 
@@ -20,25 +21,27 @@ from quant_next.core.exceptions import RiskAuthorityError
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
 class RiskAuthorization:
-    """Result of risk authorization request."""
-    
-    def __init__(self, authorized: bool, order_id: UUID,
-                original_quantity: Decimal, approved_quantity: Decimal,
-                reason: str, event_id: UUID, checks: List[CheckResult]):
-        self.authorized = authorized
-        self.order_id = order_id
-        self.original_quantity = original_quantity
-        self.approved_quantity = approved_quantity
-        self.reason = reason
-        self.event_id = event_id
-        self.checks = checks
-        self.timestamp = datetime.utcnow()
-    
+    """Immutable result of a risk authorization decision."""
+
+    authorized: bool
+    order_id: UUID
+    original_quantity: Decimal
+    approved_quantity: Decimal
+    reason: str
+    event_id: UUID
+    checks: Tuple[CheckResult, ...]
+    timestamp: datetime = field(default_factory=datetime.utcnow)
+
+    def __post_init__(self) -> None:
+        # Copy caller-owned lists so a decision cannot be altered indirectly.
+        object.__setattr__(self, "checks", tuple(self.checks))
+
     @property
     def is_modified(self) -> bool:
         return self.approved_quantity != self.original_quantity
-    
+
     @property
     def is_rejected(self) -> bool:
         return not self.authorized
