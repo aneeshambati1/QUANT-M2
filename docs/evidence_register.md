@@ -4,7 +4,7 @@ Last reviewed: 2026-12-16
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `a7db66de2782b778583f9578523ae567106431b0`
+Latest code-tested head: `ff458177c78b424a38d9abe97d5e5fe9269fa3b3`
 
 ## Evidence policy
 
@@ -20,9 +20,9 @@ Latest code-tested head: `a7db66de2782b778583f9578523ae567106431b0`
 
 <badge color="success">Full suite passed</badge>
 
-At code head `a7db66de2782b778583f9578523ae567106431b0`, GitHub Actions push run [`49813855897`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49813855897) completed successfully:
+At code head `ff458177c78b424a38d9abe97d5e5fe9269fa3b3`, GitHub Actions push run [`49821837930`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49821837930) completed successfully:
 
-- Full regression suite: **1,183 passed, 1 skipped**.
+- Full regression suite: **1,191 passed, 1 skipped**.
 - Critical risk/execution regression job: **passed**.
 - This head includes corporate-action timeline revision/knowledge-clock guards, demerger tax-lot basis controls, the optional SQLite execution journal, fill replay into cash/tax-lot accounting, and accepted-disposal realized P&L projection.
 
@@ -58,6 +58,7 @@ Test counts describe synthetic/unit/integration validation only. They do not est
 | Tax policy registry and accounting paths | Immutable DuckDB/Parquet revisions; bitemporal selection; per-field primary-source SHA-256 fingerprints; grade and ambiguity gates; opt-in annual policy-driven calculations with full-FY, STT, holding-period, revision consistency, set-off and residual-only carry-forward controls. Legacy TaxAwarePnLComputer now exposes a strict full-FY registry path; its old per-trade summary is explicitly diagnostic, default surcharge is zero unless supplied, fill refs are idempotent, and grandfathering FMV is keyed per lot, and already-accepted fill disposals can be projected to realized P&L without a second ledger write. | Registry persistence, policy calculator, accepted-disposal projection, fill-reference and FMV lot-binding tests pass. No statutory schedule is bundled or professionally reviewed; policy-driven tax is not yet wired through every consumer. |
 | Durable execution journal and fill recovery | Optional SQLite append-only journal stores typed order/fill events; EventStore restores order state; FillProcessor replays fills into fresh cash/tax-lot ledgers using stable references; optional P&L projection reads existing Disposal records. | The end-to-end restart regression verifies exactly one disposal and one P&L close. Local opt-in SQLite only: no multi-node writer, hosted persistence, full portfolio snapshot, corporate-action journal, or production backup/restore validation. |
 | Market state | Four continuous axes, missingness/uncertainty, aligned-date dispersion/correlation, historical liquidity inputs, diagnostic hysteresis/smoothing/novelty; categorical aggregate percentile no longer hard-coded | Synthetic tests passed. Axes are not yet a production decision input and require real PIT feeders. |
+| Orchestrator discovery and market-input boundary | Discovery family exceptions now abort the decision day before optimization, exits, orders or opportunity recording; every signal is checked for family, decision date, PIT-universe identity, duplicate ID, causal-event date and finite bounded confidence/edge. Daily market input now requires strictly increasing unique session dates and positive finite Decimal prices; legacy adaptive exits are diagnostics only unless explicitly enabled for a research benchmark. | New regression tests cover partial-family failure, future-dated signals, unresolved identities, reversed/duplicate price series, invalid current price, diagnostic-only exits and explicit legacy opt-in. Latest full CI: 1,191 passed, 1 skipped; critical risk/execution job passed. |
 | CI and hygiene | Separate safety and full-suite GitHub Actions jobs; repaired reported committed indentation artifact; zero-trade runner and ResourceWarning regression tests corrected | Reviewed CI green. Further package/config/legacy cleanup remains. |
 
 ## Known limitations and unproven claims
