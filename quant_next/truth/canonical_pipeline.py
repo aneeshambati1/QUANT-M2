@@ -215,7 +215,7 @@ class CanonicalHistoricalPipeline:
                 )
                 parsed = self.bse_provider.parse_with_errors(
                     raw.decode("utf-8-sig", errors="replace"),
-                    requested_date=requested_date,
+                    trade_date=requested_date,
                     source_label=str(file_path),
                 )
                 mixed_dates = any(
