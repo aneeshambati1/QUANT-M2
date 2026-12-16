@@ -75,6 +75,7 @@ class PaperTradingEngine:
         self._security_prices: Dict[UUID, Decimal] = {}
         self._security_volumes: Dict[UUID, int] = {}
         self._security_volatilities: Dict[UUID, Decimal] = {}
+        self._security_exchanges: Dict[UUID, str] = {}
         self._order_submission_dates: Dict[UUID, date] = {}
         self._daily_results: List[TradingDayResult] = []
         self._strategy_callback: Optional[Callable] = None
@@ -102,7 +103,8 @@ class PaperTradingEngine:
     def update_market_data(self, trade_date: date,
                           prices: Dict[UUID, Decimal],
                           volumes: Optional[Dict[UUID, int]] = None,
-                          volatilities: Optional[Dict[UUID, Decimal]] = None) -> None:
+                          volatilities: Optional[Dict[UUID, Decimal]] = None,
+                          exchanges: Optional[Dict[UUID, str]] = None) -> None:
         """Update market data for a trading day.
         
         Must be called before process_day().
@@ -119,6 +121,11 @@ class PaperTradingEngine:
         # fabricated liquid market or volatility estimate.
         self._security_volumes = dict(volumes or {})
         self._security_volatilities = dict(volatilities or {})
+        self._security_exchanges = {
+            security_id: exchange.strip().upper()
+            for security_id, exchange in (exchanges or {}).items()
+            if exchange and exchange.strip()
+        }
         self.portfolio.update_market_prices(self._security_prices, trade_date)
         
         logger.debug(f"Market data updated for {trade_date}: {len(prices)} securities")
@@ -229,6 +236,7 @@ class PaperTradingEngine:
                 daily_volume=volume,
                 volatility=vol,
                 trade_date=self._current_date,
+                exchange=self._security_exchanges.get(order.security_id),
             )
             
             if result['filled']:
