@@ -16,7 +16,9 @@ from uuid import UUID
 from dataclasses import dataclass, field
 import logging
 
-from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal
+from quant_next.discovery.base import (
+    DiscoveryFamily, DiscoverySignal, resolve_instrument_uuid,
+)
 from quant_next.market_state.aggregate import compute_aggregate_state, AggregateMarketState
 from quant_next.market_state.instrument import compute_instrument_state, InstrumentState
 from quant_next.portfolio.joint_optimizer import JointPortfolioOptimizer, PortfolioOptimizationResult
@@ -25,6 +27,20 @@ from quant_next.paper.trading_engine import PaperTradingEngine
 from quant_next.research.opportunity_registry import OpportunityRegistry, OpportunityRecord, OpportunityOutcome
 
 logger = logging.getLogger(__name__)
+
+
+class DiscoveryScanError(RuntimeError):
+    """Raised when discovery is incomplete or returns invalid PIT evidence.
+
+    A failed discovery family invalidates the day's candidate universe. The
+    orchestrator must not optimise, evaluate adaptive exits, or submit orders
+    from a partial scan.
+    """
+
+    def __init__(self, family_name: str, reason: str):
+        self.family_name = family_name
+        self.reason = reason
+        super().__init__(f"Discovery family {family_name!r} failed closed: {reason}")
 
 
 @dataclass
@@ -93,14 +109,90 @@ class TradingOrchestrator:
             "universe": universe,
             "instrument_ids": instrument_ids or {},
         }
+        # Validate the complete universe identity map before invoking any
+        # family. A partially identified universe is not a valid scan input.
+        unresolved = sorted(
+            symbol for symbol in universe
+            if resolve_instrument_uuid(md, symbol) is None
+        )
+        if unresolved:
+            preview = ", ".join(unresolved[:10])
+            raise ValueError(
+                "PIT instrument IDs are missing or invalid for universe symbols: "
+                f"{preview}"
+            )
+        permitted_instrument_ids = {
+            resolve_instrument_uuid(md, symbol) for symbol in universe
+        }
         if self.sector_map:
             md["sector_map"] = self.sector_map
+        seen_signal_ids = set()
         for family in self.families:
+            family_name = getattr(family, "family_name", type(family).__name__)
             try:
                 sigs = family.scan(md, {}, as_of)
-                all_signals.extend(sigs)
-            except Exception as e:
-                logger.error("Family %s scan failed: %s", family.family_name, e)
+            except Exception as exc:
+                logger.exception(
+                    "Discovery family %s failed; aborting decision day",
+                    family_name,
+                )
+                raise DiscoveryScanError(family_name, str(exc)) from exc
+
+            if not isinstance(sigs, list):
+                raise DiscoveryScanError(
+                    family_name,
+                    f"scan must return a list, got {type(sigs).__name__}",
+                )
+
+            for sig in sigs:
+                if not isinstance(sig, DiscoverySignal):
+                    raise DiscoveryScanError(
+                        family_name,
+                        f"scan returned unsupported item {type(sig).__name__}",
+                    )
+                if sig.family_name != family_name:
+                    raise DiscoveryScanError(
+                        family_name,
+                        f"signal family_name mismatch: {sig.family_name!r}",
+                    )
+                if sig.signal_date > as_of:
+                    raise DiscoveryScanError(
+                        family_name,
+                        f"signal dated {sig.signal_date} is after decision date {as_of}",
+                    )
+                if sig.security_id not in permitted_instrument_ids:
+                    raise DiscoveryScanError(
+                        family_name,
+                        "signal security_id is outside the supplied PIT universe",
+                    )
+                if sig.signal_id in seen_signal_ids:
+                    raise DiscoveryScanError(
+                        family_name,
+                        f"duplicate signal_id {sig.signal_id}",
+                    )
+                if sig.causal_event_date is not None and sig.causal_event_date.date() > as_of:
+                    raise DiscoveryScanError(
+                        family_name,
+                        "causal event date is after the decision date",
+                    )
+                if sig.confidence_score is not None:
+                    try:
+                        confidence = float(sig.confidence_score)
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise DiscoveryScanError(
+                            family_name, "confidence_score is not numeric"
+                        ) from exc
+                    if not (0.0 <= confidence <= 1.0) or confidence != confidence or confidence in (float("inf"), float("-inf")):
+                        raise DiscoveryScanError(
+                            family_name, "confidence_score must be finite and in [0, 1]"
+                        )
+                if sig.estimated_edge is not None:
+                    if not isinstance(sig.estimated_edge, Decimal) or not sig.estimated_edge.is_finite():
+                        raise DiscoveryScanError(
+                            family_name, "estimated_edge must be a finite Decimal"
+                        )
+                seen_signal_ids.add(sig.signal_id)
+                all_signals.append(sig)
 
         # Step 3: Adaptive exits
         exit_signals: List[ExitSignal] = []
