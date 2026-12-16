@@ -11,6 +11,27 @@ This roadmap is a delivery plan, not a claim that the listed capabilities alread
 5. **AI is bounded.** AI may extract source-grounded thesis features and governance flags. It cannot set weights, approve orders, select size, or bypass risk.
 6. **No performance claims without evidence.** Synthetic simulations are structural tests, not profitability evidence.
 
+## Delivery status at 2026-12-16
+
+Reviewed working branch head: `1909b319ca4bba58597cc3d9d8b1a1abbaadd1a7`. GitHub Actions full suite: **1,096 passed, 1 skipped**; critical risk/execution job passed. `main` remains protected at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`.
+
+| Stage | Current delivery state |
+|---|---|
+| 0 — branch safety and CI | **Implemented and CI-verified.** Separate working branch; safety and full-suite CI; original test indentation artifact fixed. |
+| 1B — identity/calendar | **Implemented and CI-verified structurally.** PIT security master, issuer/instrument separation, exchange calendar, session windows, listing seasoning, ingestion-run registry. Real issuer/holiday data not yet loaded. |
+| 1C — canonical data | **Partial.** Canonical raw EOD query, coverage report, local BSE archive/parse/quarantine/store path, source attribution, NSE directory ingest. Legacy historical pipeline remains compatibility-only; real NSE/BSE samples, verified listing events, and production feeders are still missing. |
+| 2 — accounting/risk/execution | **Partial, risk-critical order protections delivered.** Clipping, pending buys, per-security mark map, fill-time revalidation, emergency sell exits, position-history reconstruction and NAV quantity override. Full corporate-action cost-basis transforms, statutory tax/fee verification, exchange-accurate fill simulation and broker-note reconciliation remain open. |
+| 3 — market state | **Contract/foundation delivered.** Four continuous axes, uncertainty/missingness, smoothing, diagnostic hysteresis and novelty tests. Not wired to the canonical orchestrator or validated on real exchange feeds. |
+| 4 — forecasts | **Contract only.** `DistributionalForecast` and fail-closed calibration/data/OOD contract. No trained forecasting models, feature store or real OOF calibration evidence. |
+| 5 — joint optimizer | **Not delivered.** Greedy ranker retained as benchmark and blocked from default new BUY submission. Shared-capital expected-log-wealth/CVaR engine remains to build. |
+| 6 — lab | **Partial / not canonical.** Legacy zero-trade and dated-tax defects improved, PIT-oriented WF wrappers require explicit identities, but no canonical full engine, DSR/PBO/SPA, sealed holdout or complete trial ledger. |
+| 7 — AI | **Not delivered.** Existing ensemble still needs credential redaction, schemas, quote verification, provider governance and QUANT_ONLY proof. |
+| 8 — prospective paper/shadow | **Not delivered.** CI simulations are not prospective paper trading; no live broker adapter. |
+
+**Current default trading behavior:** the orchestrator does not submit new BUY orders from uncalibrated `estimated_edge` scores. The legacy bucket loop is quarantined by default. This is intentional until Stage 4 forecasts and Stage 5 shared-capital allocation are implemented and tested.
+
+---
+
 ## Delivery sequence
 
 ### Stage 0 — Branch safety and baseline
@@ -130,33 +151,33 @@ The handoff says this work was written in a Colab cell, but the files were absen
 
 | ID | Current state on this branch |
 |---|---|
-| D1 clipped quantity | **Patched:** clipped requests are cancelled/recreated at approved size; replacement is re-authorized; fills require a submitted authorized order. Safety CI passed on a recent branch run. |
-| D2 `hash()` identifiers | Open in discovery families and legacy/live-loop/simulation paths. |
-| D3 historical position quantities | Open. |
-| D4 cash-only current NAV | **Partially patched:** current NAV uses latest explicit marks and fails closed if holdings are unmarked; historical positions-as-of NAV remains open. |
-| D5 legacy backtest tax rates | Open. |
+| D1 clipped quantity | **Patched and CI-verified:** clipped requests are cancelled/recreated at approved size; replacement is re-authorized; paper fills are bounded by the exact authorised quantity and revalidated. |
+| D2 `hash()` identifiers | **Core paths patched:** momentum/reversal/rotation/volatility discovery, orchestrator, and simulation require explicit canonical UUID identity. A repository-wide residual hash-ID sweep remains. |
+| D3 historical position quantities | **Partial:** event-based position replay and NAV quantity override exist; source completeness, cost-basis actions and all consumer wiring remain open. |
+| D4 cash-only current NAV | **Partially patched:** risk and paper NAV use per-instrument marks and fail closed when incomplete; historical cash/position NAV is still not wired through all consumers. |
+| D5 legacy backtest tax rates | **Diagnostic runner improved:** transfer-date rate helpers are reused; per-trade exemption proration removed; annual tax/loss-setoff path still not canonical and legal schedule unverified. |
 | D6 undeclared DuckDB dependency | Reported fixed in main. |
 | D7 disconnected foundation | Partial; PIT store connected, other feeders remain. |
-| D8 legacy symbol-keyed ingestion | Open; retire in Stage 1C. |
-| D9 legacy universe look-ahead | Open; retire in Stage 1C. |
-| D10 same-day fills/fabricated inputs | **Partially patched:** next-supplied-session eligibility, explicit volume/volatility, and stored limit price. Opening/VWAP execution and market constraints remain open. |
-| D11 pending-buy stub | **Patched on this branch:** active pending buys are aggregated, excluding the order currently checked. |
-| D12 risk NAV marks | **Patched on this branch:** supplied per-security marks; incomplete valuation fails closed. |
-| D13 halted risk-reducing exits | Open. |
-| D14 greedy optimizer | Open; replace in Stage 5. |
-| D15 fixed 55/30/15 buckets | Open; quarantine legacy loop in Stage 2. |
-| D16 incomplete state axes | Open; Stage 3. |
-| D17 parser correctness | Reported fixed in main. |
-| D18 ingestion persistence | Reported fixed in main. |
-| D19 legacy bi-temporal facade | Canonical replacement exists; caller migration remains open. |
+| D8 legacy symbol-keyed ingestion | **Compatibility-only:** marked and excluded from new canonical pipeline use; callers have not all migrated/retired. |
+| D9 legacy universe look-ahead | **Still open in legacy builder.** Canonical PIT universe builder is additive; legacy caller migration remains. |
+| D10 same-day fills/fabricated inputs | **Partially patched:** next-supplied-session eligibility, observed volume/volatility required, and limit-price enforcement; open/VWAP/circuit/participation realism remains. |
+| D11 pending-buy stub | **Patched and CI-verified:** aggregates active pending buys excluding the order under review. |
+| D12 risk NAV marks | **Patched and CI-verified:** uses supplied per-security mark map; incomplete valuation fails closed. |
+| D13 halted risk-reducing exits | **Patched and CI-verified:** halt blocks buys; only owned-position sells may proceed. |
+| D14 greedy optimizer | **Still present as diagnostic benchmark only.** It is blocked from default new BUY execution; Stage 5 optimizer is not built. |
+| D15 fixed 55/30/15 buckets | **Quarantined by default:** legacy bucket loop does not submit orders unless explicitly enabled for a research fixture. |
+| D16 incomplete state axes | **Partial:** continuous axes and aggregate missingness are implemented; real feeders and orchestrator integration remain. |
+| D17 parser correctness | **NSE parser fixes retained; BSE adapter aligned structurally and fixture-tested.** Real exchange files remain unverified. |
+| D18 ingestion persistence | **Patched and CI-verified structurally:** persistent EOD and ingestion run metadata; BSE local ingest is now wired. |
+| D19 legacy bi-temporal facade | **Canonical PIT replacement exists; legacy facade/callers remain pending migration.** |
 | D20 Gemini key in URL | Open; Stage 7. |
-| D21 uncalibrated edge to optimizer | Open; Stage 4. |
+| D21 uncalibrated edge to optimizer | **Default new-risk path blocked:** raw `estimated_edge` remains diagnostic until calibrated forecasts feed Stage 5. |
 | D22 multiple tax paths | Partial; consolidate in Stage 2. |
-| D23 simulator RNG/defaults/fees | **Partially patched:** deterministic default RNG and no fabricated volume/volatility. Itemized statutory fees and seeded replay proof remain open. |
-| D24 ResourceWarnings | Open. |
+| D23 simulator RNG/defaults/fees | **Partially patched:** deterministic default RNG and explicit liquidity inputs; fee calculation remains simplified and statutory schedule is unverified/not contract-note reconciled. |
+| D24 ResourceWarnings | **Test hygiene patched** with context-managed file reads; current full suite passes. |
 | D25 package/docs/config hygiene | Partial; CI and evidence register added; remaining cleanup open. |
-| D26 calendar windows/ISIN checksum | Reported fixed in main; verified holiday/calendar coverage still outstanding. |
-| D27 zero-trade legacy backtester | Open; fix or retire in Stage 2/6. |
+| D26 calendar windows/ISIN checksum | **Core checksum and trading-session windows implemented;** official holiday file and real coverage remain operator-dependent. |
+| D27 zero-trade legacy backtester | **Patched structurally:** zero-trade report is valid; legacy runner remains diagnostic-only, not the canonical backtester. |
 
 ## Explicitly out of scope until evidence warrants it
 
