@@ -4,9 +4,11 @@ Last reviewed: 2026-12-16
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `eef2985bb7092755c58c15d7de56ea443fc30a7f`
+Latest code-tested head: `fd1a26aff1e40b9e89fdfcc16232965a0cd9c625`
 
 ## Evidence policy
+
+- A source sweep of all 130 `quant_next` production Python files found no executable use of Python's built-in `hash()` for identifier generation; remaining textual references are comments/documentation.
 
 - A code path is not verified because it exists or has a docstring.
 - Test evidence applies only to the exact commit run by CI.
@@ -18,11 +20,11 @@ Latest code-tested head: `eef2985bb7092755c58c15d7de56ea443fc30a7f`
 
 <badge color="success">Full suite passed</badge>
 
-At code head `eef2985bb7092755c58c15d7de56ea443fc30a7f`, GitHub Actions PR run `49806378800` completed successfully:
+At code head `fd1a26aff1e40b9e89fdfcc16232965a0cd9c625`, GitHub Actions push run `49808952346` completed successfully:
 
-- Full regression suite: **1,141 passed, 1 skipped**.
-- Critical risk/execution regression job: **61 passed**.
-- This head includes the policy-driven annual tax calculator, policy-specific carry-forward expiry, and regression coverage proving that only unabsorbed current-year losses are carried forward.
+- Full regression suite: **1,161 passed, 1 skipped**.
+- Critical risk/execution regression job: **passed**.
+- This head includes the paired-search scenario optimizer, cash-only scenarios, PIT legacy-universe protections, the strict annual tax API, lot-specific grandfathering FMV, and fill-reference idempotency coverage.
 
 The run includes the clipped-order, pending-buy, NAV-mark, halt-exit, deterministic-paper-simulation, PIT, BSE-ingestion, universe, market-state, forecast-contract, fee-schedule, fill-metadata, accounting-reconciliation, and tax-policy registry/store tests.
 
@@ -52,17 +54,17 @@ Test counts describe synthetic/unit/integration validation only. They do not est
 | Historical positions | Immutable fill/action replay with split/bonus quantity transforms and explicit merger/demerger-like share transformations; requires attested source coverage | Unit tests passed. This is a quantity reconstruction layer, not a full accounting-cost-basis corporate-action engine. |
 | Historical NAV interface | NAV calculator accepts reconstructed as-of quantities and explicit as-of price marks | NAV unit test passed. Not yet wired through every NAV consumer/portfolio reporting path. |
 | Forecast contract | Versioned multi-horizon forecast, ordered quantiles, ES, duration, OOD, generic costs, calibration metrics and a fail-closed allocation eligibility check | Contract tests passed. No trained/calibrated forecasting model or feature store is wired yet. Calibration evidence must end before its forecast cutoff. |
-| Tax policy registry and calculator | Immutable DuckDB/Parquet revisions; bitemporal selection; per-field primary-source SHA-256 fingerprints; grade and ambiguity gates; opt-in annual policy-driven calculations with full-FY, STT, holding-period, revision consistency, set-off and carry-forward controls | Registry persistence tests and policy-calculator tests pass. No statutory schedule is bundled or professionally reviewed; legacy TaxCalculator remains compatibility-only and is not replaced. |
+| Tax policy registry and accounting paths | Immutable DuckDB/Parquet revisions; bitemporal selection; per-field primary-source SHA-256 fingerprints; grade and ambiguity gates; opt-in annual policy-driven calculations with full-FY, STT, holding-period, revision consistency, set-off and residual-only carry-forward controls. Legacy TaxAwarePnLComputer now exposes a strict full-FY registry path; its old per-trade summary is explicitly diagnostic, default surcharge is zero unless supplied, fill refs are idempotent, and grandfathering FMV is keyed per lot. | Registry persistence, policy calculator, tax P&L, fill-reference and FMV lot-binding tests pass. No statutory schedule is bundled or professionally reviewed; policy-driven tax is not yet wired through every consumer. |
 | Market state | Four continuous axes, missingness/uncertainty, aligned-date dispersion/correlation, historical liquidity inputs, diagnostic hysteresis/smoothing/novelty; categorical aggregate percentile no longer hard-coded | Synthetic tests passed. Axes are not yet a production decision input and require real PIT feeders. |
 | CI and hygiene | Separate safety and full-suite GitHub Actions jobs; repaired reported committed indentation artifact; zero-trade runner and ResourceWarning regression tests corrected | Reviewed CI green. Further package/config/legacy cleanup remains. |
 
 ## Known limitations and unproven claims
 
 - **No profitability or forecast calibration claim.** The forecast package is a contract only; no per-stock model is yet trained, calibrated, or connected to allocations.
-- **Scenario optimizer is a research prototype, not the canonical trading optimizer.** It consumes calibrated PIT forecasts and externally generated aligned joint scenarios, jointly evaluates incumbents/challengers/cash, and includes expected-log-wealth, CVaR, transaction costs, tax-on-sale and capital-occupation drag with cash/sector/position constraints. No verified production scenario generator or calibrated forecast feed exists; the orchestrator remains quarantined from this module, and live/paper orders do not use it.
+- **Scenario optimizer is a research prototype, not the canonical trading optimizer.** It consumes calibrated PIT forecasts and externally generated aligned joint scenarios, jointly evaluates incumbents/challengers/cash, and includes Decimal expected-log-wealth, CVaR, transaction costs, tax-on-sale and capital-occupation drag with cash/sector/position constraints. Bounded paired-entry search addresses the all-cash local optimum for diversification-dependent combinations. This remains a deterministic coordinate-search prototype, not a proven global optimizer; no verified production scenario generator or calibrated forecast feed exists; the orchestrator remains quarantined and live/paper orders do not use it.
 - **No fully realistic paper execution yet.** Paper fills use supplied next-session reference/bar prices with simplified spread/impact assumptions. Opening-auction/VWAP, realistic participation/market impact, circuits/bands, ASM/GSM/ESM/T2T, and exchange suspensions remain outstanding.
 - **Fee schedule interface is implemented, but no verified production schedule is configured.** Fee rates are supplied by an operator with per-line source references and effective dates. The broker can require a broker-reconciled grade and will fail closed if the schedule, trade date, exchange, or product type does not match. The legacy fallback remains explicitly labelled unverified; statutory rates and applicability still require primary-source verification and contract-note reconciliation.
-- **Tax regime and holding-period interpretations still need legal evidence review.** The opt-in PolicyDrivenTaxCalculator now uses the durable bitemporal registry for complete-FY calculations, but no statutory tax-policy schedule is loaded or professionally reviewed. It defaults to PROFESSIONAL_REVIEWED, rejects missing/ambiguous/mixed-FY policy data, and carries forward only unabsorbed losses. The legacy TaxCalculator remains a compatibility path; policy-driven tax is not enabled in the default trading workflow. Transfer-side STT evidence, non-listed instruments, partial-FY threshold allocation and broader FY-wide tax/loss-setoff integration remain open.
+- **Tax regime and holding-period interpretations still need legal evidence review.** The opt-in PolicyDrivenTaxCalculator now uses the durable bitemporal registry for complete-FY calculations, but no statutory tax-policy schedule is loaded or professionally reviewed. It defaults to PROFESSIONAL_REVIEWED, rejects missing/ambiguous/mixed-FY policy data, and carries forward only unabsorbed losses. TaxAwarePnLComputer exposes that strict path, but its compatibility per-trade summary remains diagnostic and its default surcharge is zero unless a verified rate is explicitly supplied. The legacy TaxCalculator remains in compatibility use by older callers; policy-driven tax is not enabled in the default trading workflow. Transfer-side STT evidence, non-listed instruments, partial-FY threshold allocation and full consumer migration remain open.
 - **Corporate-action adjusted price convention is not promoted.** The canonical raw history path intentionally returns raw prices only until CA-v2 factors and ratio direction are verified against real samples.
 - **Data licences and operational sources are not cleared.** NSE/BSE downloaders remain disabled; there is no official holiday feed, delivery feed, surveillance feed, filing capture, constituent history, or PIT fundamental-vintage feed in production.
 - **Legacy historical data paths remain.** The old symbol-keyed/BiTemporal pipeline is marked compatibility-only, but callers are not fully migrated or retired.

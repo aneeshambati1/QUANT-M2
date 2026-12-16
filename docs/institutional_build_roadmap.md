@@ -13,17 +13,17 @@ This roadmap is a delivery plan, not a claim that the listed capabilities alread
 
 ## Delivery status at 2026-12-16
 
-Latest code-tested head: `eef2985bb7092755c58c15d7de56ea443fc30a7f`. GitHub Actions PR run `49806378800`: **1,141 passed, 1 skipped**; critical risk/execution job: **61 passed**. The current branch head adds only the evidence/roadmap synchronization commit after that code-tested head. `main` remains protected at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`.
+Latest code-tested head: `fd1a26aff1e40b9e89fdfcc16232965a0cd9c625`. GitHub Actions push run `49808952346`: **1,161 passed, 1 skipped**; critical risk/execution job passed. `main` remains protected at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`.
 
 | Stage | Current delivery state |
 |---|---|
 | 0 — branch safety and CI | **Implemented and CI-verified.** Separate working branch; safety and full-suite CI; original test indentation artifact fixed. |
 | 1B — identity/calendar | **Implemented and CI-verified structurally.** PIT security master, issuer/instrument separation, exchange calendar, session windows, listing seasoning, ingestion-run registry. Real issuer/holiday data not yet loaded. |
 | 1C — canonical data | **Partial.** Canonical raw EOD query, coverage report, local BSE archive/parse/quarantine/store path, source attribution, NSE directory ingest. Legacy historical pipeline remains compatibility-only; real NSE/BSE samples, verified listing events, and production feeders are still missing. |
-| 2 — accounting/risk/execution | **Partial, risk-critical order protections and an opt-in policy-tax path delivered.** Clipping, pending buys, per-security mark map, fill-time revalidation, emergency sell exits, position-history reconstruction, NAV quantity override, bitemporal tax-policy registry, and full-FY policy-driven tax with residual-only loss carry-forward. No statutory tax schedule is loaded or professionally reviewed. Full corporate-action cost-basis transforms, statutory tax/fee verification, exchange-accurate fill simulation and broker-note reconciliation remain open. |
+| 2 — accounting/risk/execution | **Partial, risk-critical protections and an opt-in policy-tax path delivered.** Includes exact order authorization/fill checks, PIT security master, position-history/NAV quantity foundations, bitemporal tax-policy registry, complete-FY policy-driven tax with residual-only loss carry-forward, and a legacy P&L wrapper that exposes the strict tax API while marking its per-trade display as non-authoritative. No statutory schedule is loaded or professionally reviewed. Full corporate-action cost-basis transforms, verified STT/fee schedules, reconciled broker notes, and exchange-accurate fill simulation remain open. |
 | 3 — market state | **Contract/foundation delivered.** Four continuous axes, uncertainty/missingness, smoothing, diagnostic hysteresis and novelty tests. Not wired to the canonical orchestrator or validated on real exchange feeds. |
 | 4 — forecasts | **Contract only.** `DistributionalForecast` and fail-closed calibration/data/OOD contract. No trained forecasting models, feature store or real OOF calibration evidence. |
-| 5 — joint optimizer | **Scenario-optimizer prototype delivered; not production-integrated.** New opt-in engine consumes calibrated PIT forecasts plus externally generated aligned joint scenarios; jointly scores incumbents, challengers and cash using expected log wealth, CVaR, transaction costs, tax-on-sale and capital-occupation drag, with long-only, sector, position and cash constraints. No verified production scenario generator/forecast feed exists, and the orchestrator remains quarantined from this path. |
+| 5 — joint optimizer | **Scenario-optimizer prototype delivered; not production-integrated.** The opt-in engine consumes calibrated PIT forecasts plus externally generated aligned joint scenarios; jointly scores incumbents, challengers and cash using Decimal expected log wealth, CVaR, turnover costs, supplied tax-on-sale estimates and capital-occupation drag. It enforces long-only, sector, position and cash limits and uses bounded paired-entry search to capture diversification that single-coordinate search can miss. No verified production scenario generator/forecast feed exists, the optimizer is not globally optimal by proof, and the orchestrator remains quarantined from this path. |
 | 6 — lab | **Partial / not canonical.** Legacy zero-trade and dated-tax defects improved, PIT-oriented WF wrappers require explicit identities, but no canonical full engine, DSR/PBO/SPA, sealed holdout or complete trial ledger. |
 | 7 — AI | **Not delivered.** Existing ensemble still needs credential redaction, schemas, quote verification, provider governance and QUANT_ONLY proof. |
 | 8 — prospective paper/shadow | **Not delivered.** CI simulations are not prospective paper trading; no live broker adapter. |
@@ -113,7 +113,7 @@ The handoff says this work was written in a Colab cell, but the files were absen
 - Make breadth an output, not a fixed holding count; cash wins when no candidate clears the hurdle.
 - Produce immutable targets/actions and proposed orders only. Independent risk authority remains the final gate.
 
-**Gate:** the research prototype tests cash competition, joint-scenario diversification, tax-aware turnover, and concentration constraints. Production promotion still requires a verified correlated scenario generator, calibrated forecast feed, reconciled tax-lot switching costs, robust optimizer stability tests, orchestration integration, and independent Risk Kernel authorization before any order.
+**Gate:** the research prototype tests cash competition (including cash-only scenarios), paired joint-scenario diversification, tax-aware turnover, forecast and scenario coverage gates, and concentration constraints. Production promotion still requires a verified correlated scenario generator, calibrated forecast feed, reconciled tax-lot switching costs, robust optimizer stability/selection-bias tests, orchestration integration, and independent Risk Kernel authorization before any order.
 
 ### Stage 6 — Research laboratory and promotion evidence
 - Establish one canonical portfolio backtester using PIT data and Stage-2 execution.
@@ -153,14 +153,14 @@ The handoff says this work was written in a Colab cell, but the files were absen
 | ID | Current state on this branch |
 |---|---|
 | D1 clipped quantity | **Patched and CI-verified:** clipped requests are cancelled/recreated at approved size; replacement is re-authorized; paper fills are bounded by the exact authorised quantity and revalidated. |
-| D2 `hash()` identifiers | **Core paths patched:** momentum/reversal/rotation/volatility discovery, orchestrator, and simulation require explicit canonical UUID identity. A repository-wide residual hash-ID sweep remains. |
+| D2 `hash()` identifiers | **Source sweep completed:** the canonical discovery/orchestration paths require stable UUID identity. A scan of all 130 `quant_next` production Python files found no executable calls to Python's built-in `hash()` for identifier generation; textual matches were explanatory comments. Tests still use deterministic synthetic IDs where appropriate. |
 | D3 historical position quantities | **Partial:** event-based position replay and NAV quantity override exist; source completeness, cost-basis actions and all consumer wiring remain open. |
 | D4 cash-only current NAV | **Partially patched:** risk and paper NAV use per-instrument marks and fail closed when incomplete; historical cash/position NAV is still not wired through all consumers. |
 | D5 legacy backtest tax rates | **Diagnostic runner improved:** transfer-date rate helpers are reused; per-trade exemption proration removed; annual tax/loss-setoff path still not canonical and legal schedule unverified. |
 | D6 undeclared DuckDB dependency | Reported fixed in main. |
 | D7 disconnected foundation | Partial; PIT store connected, other feeders remain. |
 | D8 legacy symbol-keyed ingestion | **Compatibility-only:** marked and excluded from new canonical pipeline use; callers have not all migrated/retired. |
-| D9 legacy universe look-ahead | **Still open in legacy builder.** Canonical PIT universe builder is additive; legacy caller migration remains. |
+| D9 legacy universe look-ahead | **Patched and CI-verified in compatibility builder:** excludes future trade rows, can filter observations/listing events by both public-availability and system-ingestion clocks, and selects the latest effective listing event so relisting restarts seasoning. The legacy facade remains symbol-keyed and callers still need migration to canonical PIT universe APIs. |
 | D10 same-day fills/fabricated inputs | **Partially patched:** next-supplied-session eligibility, observed volume/volatility required, and limit-price enforcement; open/VWAP/circuit/participation realism remains. |
 | D11 pending-buy stub | **Patched and CI-verified:** aggregates active pending buys excluding the order under review. |
 | D12 risk NAV marks | **Patched and CI-verified:** uses supplied per-security mark map; incomplete valuation fails closed. |
@@ -173,7 +173,7 @@ The handoff says this work was written in a Colab cell, but the files were absen
 | D19 legacy bi-temporal facade | **Canonical PIT replacement exists; legacy facade/callers remain pending migration.** |
 | D20 Gemini key in URL | Open; Stage 7. |
 | D21 uncalibrated edge to optimizer | **Default new-risk path blocked:** raw `estimated_edge` remains diagnostic until calibrated forecasts feed Stage 5. |
-| D22 multiple tax paths | Partial; consolidate in Stage 2. |
+| D22 multiple tax paths | **Partial, with explicit boundaries:** legacy per-trade P&L output is now documented as a diagnostic estimate, applies no assumed maximum surcharge by default, supports fill-reference idempotency and lot-specific grandfathering FMV, and exposes a strict full-FY API backed by PolicyDrivenTaxCalculator. Legacy TaxCalculator/TaxAwarePnLComputer compatibility APIs remain; complete policy-driven tax integration across all backtest and P&L consumers is still open. |
 | D23 simulator RNG/defaults/fees | **Partially patched:** deterministic default RNG and explicit liquidity inputs; fee calculation remains simplified and statutory schedule is unverified/not contract-note reconciled. |
 | D24 ResourceWarnings | **Test hygiene patched** with context-managed file reads; current full suite passes. |
 | D25 package/docs/config hygiene | Partial; CI and evidence register added; remaining cleanup open. |
