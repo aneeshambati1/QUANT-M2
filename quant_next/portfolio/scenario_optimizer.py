@@ -144,6 +144,21 @@ class JointScenarioSet:
         ids = [scenario.scenario_id for scenario in self.scenarios]
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate scenario IDs are not allowed")
+        instrument_coverage = set(self.scenarios[0].instrument_returns)
+        path_presence = bool(self.scenarios[0].path_cash_returns)
+        for scenario in self.scenarios:
+            if set(scenario.instrument_returns) != instrument_coverage:
+                raise ValueError(
+                    "every scenario must cover exactly the same instrument set"
+                )
+            if bool(scenario.path_cash_returns) != path_presence:
+                raise ValueError(
+                    "scenario paths must be present on every scenario or none"
+                )
+            if path_presence and len(scenario.path_cash_returns) != self.horizon_sessions:
+                raise ValueError(
+                    "scenario path length must equal horizon_sessions"
+                )
         probability_sum = sum((item.probability for item in self.scenarios), _ZERO)
         if abs(probability_sum - Decimal("1")) > _EPSILON:
             raise ValueError("scenario probabilities must sum to one")
