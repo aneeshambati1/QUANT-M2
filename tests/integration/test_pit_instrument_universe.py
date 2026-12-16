@@ -140,3 +140,19 @@ def test_holiday_csv_rejects_missing_or_invalid_dates(tmp_path):
         calendar.load_holiday_csv(
             path, "day", "fixture", CalendarGrade.RECONSTRUCTED
         )
+
+
+def test_seasoning_counts_full_listing_age_not_only_63_day_feature_window(master_and_store):
+    _, master = master_and_store
+    register(master, "LONG_LISTED", "INE002A01018", date(2020, 1, 1))
+    builder = PITInstrumentUniverseBuilder(master, ExchangeCalendar("NSE"))
+    snapshot = builder.build(
+        "NSE",
+        date(2024, 12, 31),
+        utc(2024, 12, 31, 16),
+        frozenset({"EQ"}),
+        minimum_listing_sessions=100,
+    )
+    assert len(snapshot.members) == 1
+    assert snapshot.members[0].sessions_since_listing > 100
+    assert len(snapshot.members[0].history_window_63) == 63
