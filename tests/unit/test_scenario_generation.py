@@ -12,6 +12,10 @@ from quant_next.portfolio.scenario_generation import (
     PITHistoricalReturnPanel,
     ScenarioGenerationRejected,
 )
+from quant_next.portfolio.scenario_optimizer import (
+    JointReturnScenario,
+    JointScenarioSet,
+)
 
 
 UTC = timezone.utc
@@ -207,3 +211,49 @@ def test_seed_and_panel_snapshot_are_part_of_scenario_identity():
 
     assert set_a.scenario_set_id != set_b.scenario_set_id
     assert set_a.scenario_set_id != other_seed.scenario_set_id
+
+
+def test_joint_scenario_set_rejects_inconsistent_instrument_coverage():
+    with pytest.raises(ValueError, match="same instrument set"):
+        JointScenarioSet(
+            scenario_set_id=uuid4(),
+            cutoff_at=CUTOFF,
+            horizon_sessions=2,
+            generator_version="test-v1",
+            provenance_ref="fixture:coverage",
+            scenarios=(
+                JointReturnScenario(
+                    scenario_id="one",
+                    probability=Decimal("0.5"),
+                    cash_return=Decimal("0"),
+                    instrument_returns={A: Decimal("0.01")},
+                ),
+                JointReturnScenario(
+                    scenario_id="two",
+                    probability=Decimal("0.5"),
+                    cash_return=Decimal("0"),
+                    instrument_returns={},
+                ),
+            ),
+        )
+
+
+def test_joint_scenario_set_rejects_path_length_not_equal_to_horizon():
+    with pytest.raises(ValueError, match="path length must equal horizon"):
+        JointScenarioSet(
+            scenario_set_id=uuid4(),
+            cutoff_at=CUTOFF,
+            horizon_sessions=2,
+            generator_version="test-v1",
+            provenance_ref="fixture:path-length",
+            scenarios=(
+                JointReturnScenario(
+                    scenario_id="one",
+                    probability=Decimal("1"),
+                    cash_return=Decimal("0.01"),
+                    instrument_returns={A: Decimal("0.02")},
+                    path_cash_returns=(Decimal("0.01"),),
+                    path_instrument_returns=({A: Decimal("0.02")},),
+                ),
+            ),
+        )
