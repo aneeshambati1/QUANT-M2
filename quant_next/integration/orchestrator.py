@@ -318,14 +318,6 @@ class TradingOrchestrator:
                         family_name,
                         f"signal family_name mismatch: {sig.family_name!r}",
                     )
-                if (
-                    self.config.record_outcomes
-                    and family_name not in self._mechanism_spec_ids
-                ):
-                    raise DiscoveryScanError(
-                        family_name,
-                        "no complete registered mechanism specification exists",
-                    )
                 if sig.signal_date > as_of:
                     raise DiscoveryScanError(
                         family_name,
@@ -370,6 +362,14 @@ class TradingOrchestrator:
                     raise DiscoveryScanError(
                         family_name,
                         "causal source event requires a non-empty causal entity ID",
+                    )
+                if (
+                    self.config.record_outcomes
+                    and family_name not in self._mechanism_spec_ids
+                ):
+                    raise DiscoveryScanError(
+                        family_name,
+                        "no complete registered mechanism specification exists",
                     )
                 seen_signal_ids.add(sig.signal_id)
                 all_signals.append(sig)
