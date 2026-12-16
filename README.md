@@ -58,7 +58,10 @@ python -m quant_next.bot status --state-dir state/paper --initial-cash 1000000
 
 The input contract, data preparation requirements and operator workflow are
 documented in [the paper-bot runbook](docs/operations/paper-bot-runbook.md).
-Sample risk/operating parameters are in `configs/paper_bot.yaml`.
+For importing locally supplied NSE/BSE EOD CSVs into the canonical PIT store,
+see [the local EOD ingestion runbook](docs/operations/eod-data-ingestion.md).
+This import tool does not download data or promote source grades. Sample
+risk/operating parameters are in `configs/paper_bot.yaml`.
 
 ## What remains external
 
