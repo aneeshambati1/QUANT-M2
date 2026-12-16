@@ -54,6 +54,17 @@ def _synth_prices_dense(end_date: date, trend_up=True, seed_offset=0):
 
 
 class TestMomentumSignalGeneration:
+    def test_candidate_without_canonical_instrument_id_is_skipped(self):
+        market_data = {
+            "adjusted_prices": {
+                "WINNER": _synth_prices_dense(self.as_of, trend_up=True),
+                "LOSER": _synth_prices_dense(self.as_of, trend_up=False, seed_offset=50),
+            },
+            "universe": {"WINNER", "LOSER"},
+        }
+        assert self.family.scan(market_data, {}, self.as_of) == []
+
+
     def setup_method(self):
         self.family = MomentumFamily()
         self.as_of = AS_OF_DATE
