@@ -176,6 +176,13 @@ class DistributionalForecast:
         horizon_ids = [item.horizon_sessions for item in self.horizons]
         if len(set(horizon_ids)) != len(horizon_ids):
             raise ValueError("duplicate forecast horizons are not allowed")
+        cutoff_day = self.cutoff_at.date()
+        for item in self.horizons:
+            calibration = item.calibration
+            if calibration is not None and calibration.evaluation_end >= cutoff_day:
+                raise ValueError(
+                    "calibration evaluation window must end before the forecast cutoff date"
+                )
         if any(not trigger.strip() for trigger in self.invalidation_triggers):
             raise ValueError("invalidation triggers cannot be blank")
 
