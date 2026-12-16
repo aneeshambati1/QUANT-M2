@@ -25,6 +25,13 @@ _ZERO = Decimal("0")
 _EPSILON = Decimal("0.0000000001")
 
 
+def _compound_returns(values: Tuple[Decimal, ...]) -> Decimal:
+    growth = Decimal("1")
+    for value in values:
+        growth *= Decimal("1") + value
+    return growth - Decimal("1")
+
+
 class ScenarioOptimizationRejected(RuntimeError):
     """Raised when forecast, scenario or portfolio inputs fail closed."""
 
@@ -37,22 +44,81 @@ class JointReturnScenario:
     probability: Decimal
     cash_return: Decimal
     instrument_returns: Mapping[UUID, Decimal]
+    # Optional aligned per-session path retained for path-risk evaluation.
+    path_cash_returns: Tuple[Decimal, ...] = ()
+    path_instrument_returns: Tuple[Mapping[UUID, Decimal], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.scenario_id.strip():
             raise ValueError("scenario_id is required")
-        if self.probability <= 0:
-            raise ValueError("scenario probability must be positive")
-        if self.cash_return <= Decimal("-1"):
-            raise ValueError("cash return must be greater than -100%")
+        if (
+            not isinstance(self.probability, Decimal)
+            or not self.probability.is_finite()
+            or self.probability <= 0
+        ):
+            raise ValueError("scenario probability must be a positive finite Decimal")
+        if (
+            not isinstance(self.cash_return, Decimal)
+            or not self.cash_return.is_finite()
+            or self.cash_return <= Decimal("-1")
+        ):
+            raise ValueError("cash return must be a finite Decimal greater than -100%")
         returns = dict(self.instrument_returns)
         # Empty instrument returns are valid for an explicit cash-only scenario.
         for instrument_id, value in returns.items():
             if not isinstance(instrument_id, UUID):
                 raise TypeError("scenario return keys must be instrument UUIDs")
-            if value <= Decimal("-1"):
-                raise ValueError("instrument return must be greater than -100%")
+            if (
+                not isinstance(value, Decimal)
+                or not value.is_finite()
+                or value <= Decimal("-1")
+            ):
+                raise ValueError(
+                    "instrument returns must be finite Decimals greater than -100%"
+                )
         object.__setattr__(self, "instrument_returns", MappingProxyType(returns))
+
+        cash_path = tuple(self.path_cash_returns)
+        instrument_path = tuple(
+            MappingProxyType(dict(row)) for row in self.path_instrument_returns
+        )
+        if bool(cash_path) != bool(instrument_path):
+            raise ValueError("cash and instrument paths must be supplied together")
+        if len(cash_path) != len(instrument_path):
+            raise ValueError("cash and instrument path lengths must match")
+        for cash_value, asset_row in zip(cash_path, instrument_path):
+            if (
+                not isinstance(cash_value, Decimal)
+                or not cash_value.is_finite()
+                or cash_value <= Decimal("-1")
+            ):
+                raise ValueError("path cash returns must be finite and greater than -100%")
+            if set(asset_row) != set(returns):
+                raise ValueError("every path row must cover the same instruments as terminal returns")
+            for value in asset_row.values():
+                if (
+                    not isinstance(value, Decimal)
+                    or not value.is_finite()
+                    or value <= Decimal("-1")
+                ):
+                    raise ValueError(
+                        "path instrument returns must be finite and greater than -100%"
+                    )
+
+        if cash_path:
+            cash_terminal = _compound_returns(cash_path)
+            if abs(cash_terminal - self.cash_return) > _EPSILON:
+                raise ValueError("cash path does not compound to terminal cash return")
+            for instrument_id, terminal_return in returns.items():
+                path_terminal = _compound_returns(
+                    tuple(row[instrument_id] for row in instrument_path)
+                )
+                if abs(path_terminal - terminal_return) > _EPSILON:
+                    raise ValueError(
+                        f"path does not compound to terminal return for {instrument_id}"
+                    )
+        object.__setattr__(self, "path_cash_returns", cash_path)
+        object.__setattr__(self, "path_instrument_returns", instrument_path)
 
 
 @dataclass(frozen=True)
