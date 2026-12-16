@@ -1,8 +1,12 @@
-"""Wires FillProcessor events into TaxAwarePnLComputer.
+"""Standalone compatibility adapter for fill-shaped tax P&L inputs.
 
-Observes fill events emitted by the execution layer and automatically
-records buys/sells in the tax-aware P&L computer. This is a READ-ONLY
-overlay - it never modifies fills, orders, or accounting records.
+This helper directly records supplied buys/sells in TaxAwarePnLComputer and
+keeps process-local reference deduplication. It is not registered as an
+EventStore handler and is not durable across restarts.
+
+The canonical execution integration lives in FillProcessor: it projects
+already-booked Disposal records into realized P&L without booking a second
+acquisition or disposal.
 """
 
 from datetime import date, datetime
@@ -18,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 class FillTaxWire:
-    """Connects fill events to tax-aware P&L computation."""
+    """Compatibility adapter; not the durable EventStore fill integration."""
 
     def __init__(self, tax_computer: TaxAwarePnLComputer):
         self._computer = tax_computer

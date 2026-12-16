@@ -13,6 +13,10 @@ Batch 2A corrections:
   position BEFORE any cash write. Registered as a CRITICAL handler.
 - Reconciliation validates recorded AMOUNTS and payloads against the
   fill event, not merely the existence of references.
+- Optional SQLite-backed EventStore history is replayed on attachment so
+  fresh cash/lot ledgers can be rebuilt from accepted fills.
+- Optional TaxAwarePnLComputer projection consumes existing Disposal
+  records; it never repeats the tax-lot disposal.
 """
 
 from datetime import date, datetime, timedelta
