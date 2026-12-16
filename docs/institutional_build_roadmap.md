@@ -19,7 +19,7 @@ This roadmap is a delivery plan, not a claim that the listed capabilities alread
 
 ## Delivery status at 2026-12-16
 
-Latest code-tested head: `ff458177c78b424a38d9abe97d5e5fe9269fa3b3`. GitHub Actions push run [`49821837930`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49821837930): **1,191 passed, 1 skipped**; critical risk/execution job passed. This head includes fail-closed discovery validation, strict chronological market-input checks, and advisory-only legacy adaptive exits. `main` remains protected at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`.
+Latest code-tested head: `53e9d9afb5bbf78b79808b092eabe57a841d8f15`. GitHub Actions push run [`49826918145`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49826918145): **1,203 passed, 1 skipped**; critical risk/execution job passed. This head includes fail-closed discovery/input validation, incumbent identity/mark normalization, legacy exit quarantine, feasible cash-budget arithmetic, deterministic single-instrument candidate allocation, and correct mechanism/opportunity provenance. `main` remains protected at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`.
 
 | Stage | Current delivery state |
 |---|---|
