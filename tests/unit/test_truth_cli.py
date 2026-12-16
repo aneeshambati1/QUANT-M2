@@ -110,3 +110,43 @@ def test_empty_source_directory_is_not_reported_as_success(tmp_path, capsys):
     assert rc == 2
     assert payload["files_seen"] == 0
     assert payload["status"] == "PARTIAL_OR_REVIEW_REQUIRED"
+
+
+def test_local_bse_ingestion_uses_canonical_pipeline_and_preserves_delivery(tmp_path, capsys):
+    input_dir = tmp_path / "bse"
+    input_dir.mkdir()
+    header = (
+        "SC_CODE,SC_NAME,SC_GROUP,SC_ID,DATE,OPEN,HIGH,LOW,CLOSE,LAST,"
+        "PREVCLOSE,NO_SH_SHD,NET_TRDVAL,NO_TRADES,DELIV_QTY,DELIV_PER,ISIN_CODE\n"
+    )
+    row = (
+        "500325,RELIANCE,A,500325,01-Jan-2024,2500,2550,2480,2540,2538,"
+        "2495,1000000,2500000000,5000,605000,60.5,INE002A01018\n"
+    )
+    (input_dir / "20240101.csv").write_text(header + row, encoding="utf-8")
+    store_dir = tmp_path / "pit"
+
+    rc = main([
+        "ingest-local", "--exchange", "BSE",
+        "--directory", str(input_dir),
+        "--start-date", "2024-01-01", "--end-date", "2024-01-01",
+        "--store-dir", str(store_dir),
+        "--license-tag", "OPERATOR_SUPPLIED",
+        "--confirm-authorized-use",
+    ])
+
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["exchange"] == "BSE"
+    assert payload["rows_persisted"] == 1
+    assert payload["source_id"] == "bse_bhavcopy"
+
+    store = PersistentPITStore(store_dir)
+    try:
+        row = store.con.execute(
+            "SELECT exchange, volume, delivery_qty, delivery_pct "
+            "FROM fact_eod_ohlcv_raw"
+        ).fetchone()
+        assert row == ("BSE", 1000000, 605000, 60.5)
+    finally:
+        store.close()
