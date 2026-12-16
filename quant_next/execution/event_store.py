@@ -199,7 +199,8 @@ class EventStore:
                 security_id=event.security_id,
                 sequence_number=seq,
                 metadata=event.metadata,
-                reason=event.reason if hasattr(event, 'reason') else None
+                cancelled_quantity=event.cancelled_quantity,
+                reason=event.reason
             )
         elif isinstance(event, OrderRejectedEvent):
             return OrderRejectedEvent(
@@ -210,7 +211,7 @@ class EventStore:
                 security_id=event.security_id,
                 sequence_number=seq,
                 metadata=event.metadata,
-                reason=event.reason if hasattr(event, 'reason') else None
+                rejection_reason=event.rejection_reason
             )
         else:
             return ExecutionEvent(
