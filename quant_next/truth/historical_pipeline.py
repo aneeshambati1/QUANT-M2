@@ -5,24 +5,17 @@ builder. Do not use it for new backtests or production decisions. New code must
 use quant_next.truth.canonical_pipeline.CanonicalHistoricalPipeline, which is
 availability-aware and instrument-keyed. Existing callers are migrated in
 separate, tested changes before this compatibility module is retired.
-"""
 
-Wires the Phase 3A components into one production path:
+Legacy behavior retained for existing callers:
+- Provider observations are sent through the compatibility BiTemporalStore.
+- The legacy universe builder synthesizes a LISTING event at first observed
+  trade date when the operator has not supplied verified listing events.
+- get_adjusted_prices() is filtered to dates <= as_of, but that date filter
+  alone does not make the underlying symbol-keyed history fully PIT-safe.
+- Corporate-action ratio and price-adjustment conventions are not approved
+  for canonical production use until verified against real exchange examples.
 
-    raw bhavcopy directory
-        → provider adapter (parse + provenance)
-        → IngestionPipeline (dedup + BiTemporalStore)
-        → UniverseBuilder (PIT eligibility)
-        → PriceAdjuster (as-of-correct adjusted series)
-
-LISTING/DELISTING events: if the operator does not supply them, this
-pipeline SYNTHESIZES a LISTING event at each symbol's first observed
-trade date. That is a synthetic-grade default suitable for testing and
-early research; production deployments MUST supply verified listing and
-delisting records to avoid survivorship bias.
-
-PIT guarantee: get_adjusted_prices() never returns observations dated
-after the as_of query date, regardless of the requested end_date.
+The class below must not be used as the canonical research or production path.
 """
 
 from datetime import date
@@ -58,7 +51,6 @@ class IngestionSummary:
 
 class HistoricalIngestionPipeline:
     """Deprecated compatibility facade; not point-in-time canonical."""
-    """End-to-end historical data pipeline over provider adapters."""
 
     def __init__(self, licence_tag: str = "UNVERIFIED",
                  universe_builder: Optional[UniverseBuilder] = None):
