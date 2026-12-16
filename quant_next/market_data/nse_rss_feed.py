@@ -1,18 +1,17 @@
-"""NSE RSS intraday feed adapter (concrete implementation).
+"""NSE RSS snapshot adapter (research/testing only).
 
-Connects to NSE's public RSS feed for real-time/delayed market data.
-Implements IntradayFeedAdapter interface.
-
-DISCLAIMER: NSE RSS feeds are subject to NSE's terms of use. This
-adapter is provided for RESEARCH AND TESTING ONLY. Production use
-requires explicit permission from NSE and may require a commercial
-data license. The operator is solely responsible for compliance.
+The endpoint used here does not provide a dependable per-instrument exchange
+event timestamp in the fields parsed below. The snapshot timestamp therefore
+records local UTC receipt/poll time, not the time at which the underlying market
+observation was generated. This source must not be treated as quote-grade live
+market data. Production use requires explicit NSE permission and a separate
+licensed feed.
 """
-
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Callable, Dict, List, Optional
 import logging
+import time
 import xml.etree.ElementTree as ET
 
 from quant_next.market_data.intraday_feed import (
@@ -28,6 +27,8 @@ DEFAULT_POLL_INTERVAL_SEC = 5.0
 class NSERSSFeedAdapter(IntradayFeedAdapter):
     def __init__(self, poll_interval: float = DEFAULT_POLL_INTERVAL_SEC,
                  rss_url: str = NSE_RSS_URL):
+        if poll_interval <= 0:
+            raise ValueError("poll_interval must be positive")
         self._poll_interval = poll_interval
         self._rss_url = rss_url
         self._status = FeedStatus.DISCONNECTED
@@ -42,17 +43,17 @@ class NSERSSFeedAdapter(IntradayFeedAdapter):
         try:
             self._fetch_and_parse()
             self._status = FeedStatus.LIVE
-            logger.info("NSE RSS feed connected: %s", self._rss_url)
+            logger.info("NSE RSS snapshot source connected (research only)")
         except Exception as e:
             self._status = FeedStatus.ERROR
-            logger.error("NSE RSS feed connection failed: %s", e)
+            logger.error("NSE RSS snapshot connection failed (%s)", type(e).__name__)
 
     def disconnect(self) -> None:
         self._status = FeedStatus.DISCONNECTED
         self._snapshots.clear()
 
     def subscribe(self, symbols: List[str]) -> None:
-        self._subscriptions.update(symbols)
+        self._subscriptions.update(s.strip() for s in symbols if s.strip())
 
     def unsubscribe(self, symbols: List[str]) -> None:
         self._subscriptions -= set(symbols)
@@ -78,20 +79,19 @@ class NSERSSFeedAdapter(IntradayFeedAdapter):
             return self._fetch_and_parse()
         except Exception as e:
             self._status = FeedStatus.ERROR
-            logger.error("NSE RSS poll failed: %s", e)
+            logger.error("NSE RSS poll failed (%s)", type(e).__name__)
             return 0
 
     def _fetch_and_parse(self) -> int:
         import urllib.request
-        start = datetime.utcnow()
+        start = time.monotonic()
         req = urllib.request.Request(self._rss_url, headers={
             "User-Agent": "QUANT-M2-Research/1.0", "Accept": "application/xml",
         })
         with urllib.request.urlopen(req, timeout=10) as resp:
             xml_data = resp.read().decode("utf-8")
-        elapsed = (datetime.utcnow() - start).total_seconds() * 1000
-        self._latency_ms = elapsed
-        self._last_poll = datetime.utcnow()
+        self._latency_ms = (time.monotonic() - start) * 1000
+        self._last_poll = datetime.now(timezone.utc)
         return self._parse_rss(xml_data)
 
     def _parse_rss(self, xml_data: str) -> int:
@@ -127,11 +127,11 @@ class NSERSSFeedAdapter(IntradayFeedAdapter):
                     key, val = part.split(":", 1)
                     values[key.strip().lower()] = val.strip()
             last_price = Decimal(values.get("last", values.get("ltp", "0")))
-            if last_price <= 0:
+            if not last_price.is_finite() or last_price <= 0:
                 return None
             return FeedSnapshot(
                 symbol=title.split()[0] if title else "UNKNOWN",
-                as_of=self._last_poll or datetime.utcnow(),
+                as_of=self._last_poll or datetime.now(timezone.utc),
                 last_price=last_price,
                 bid=Decimal(values.get("bid", "0")) or None,
                 ask=Decimal(values.get("ask", "0")) or None,
@@ -144,5 +144,5 @@ class NSERSSFeedAdapter(IntradayFeedAdapter):
                 status=FeedStatus.LIVE,
             )
         except (ValueError, KeyError, IndexError) as e:
-            logger.debug("Could not parse RSS item '%s': %s", title[:30], e)
+            logger.debug("Could not parse RSS item '%s': %s", title[:30], type(e).__name__)
             return None
