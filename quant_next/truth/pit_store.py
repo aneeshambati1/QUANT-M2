@@ -16,7 +16,7 @@ from quant_next.truth.pit_model import (
     PITRevision, TemporalMode, select_revision, reconstruct_history, to_utc,
 )
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS pit_revisions (
