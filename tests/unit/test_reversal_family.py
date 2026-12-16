@@ -4,6 +4,20 @@ import pytest
 from datetime import date, timedelta
 from decimal import Decimal
 from uuid import UUID
+from uuid import UUID, uuid5
+
+TEST_INSTRUMENT_NAMESPACE = UUID("6f1c2a4e-9b7d-4e3a-8c5f-2d9a1b0c7e42")
+
+
+def _with_test_instrument_ids(market_data):
+    """Attach explicitly synthetic IDs to isolated algorithm fixtures."""
+    market_data["instrument_ids"] = {
+        symbol: uuid5(TEST_INSTRUMENT_NAMESPACE, f"synthetic:{symbol}")
+        for symbol in market_data.get("universe", set())
+    }
+    return market_data
+
+
 
 from quant_next.discovery.reversal_family import ReversalFamily
 from quant_next.discovery.base import SignalStrength
@@ -41,7 +55,7 @@ class TestReversalSignalGeneration:
             "adjusted_prices": {"LOSER": losers, "WINNER": winners},
             "universe": {"LOSER", "WINNER"},
         }
-        signals = self.family.scan(md, {}, self.as_of)
+        signals = self.family.scan(_with_test_instrument_ids(md), {}, self.as_of)
         assert len(signals) >= 1
         loser_sig = next(s for s in signals if s.causal_entity_id == "LOSER")
         assert loser_sig.signal_strength in (SignalStrength.STRONG, SignalStrength.MODERATE)
@@ -50,13 +64,13 @@ class TestReversalSignalGeneration:
     def test_no_signal_for_uptrend_only(self):
         winners = _calendar_series(self.as_of, 30, trend="up")
         md = {"adjusted_prices": {"UP": winners}, "universe": {"UP"}}
-        signals = self.family.scan(md, {}, self.as_of)
+        signals = self.family.scan(_with_test_instrument_ids(md), {}, self.as_of)
         assert len(signals) <= 1
 
     def test_insufficient_history_filtered(self):
         short = _calendar_series(self.as_of, 5, trend="down")
         md = {"adjusted_prices": {"SHORT": short}, "universe": {"SHORT"}}
-        signals = self.family.scan(md, {}, self.as_of)
+        signals = self.family.scan(_with_test_instrument_ids(md), {}, self.as_of)
         assert len(signals) == 0
 
     def test_multiple_stocks_bottom_ranked_selected(self):
@@ -65,7 +79,7 @@ class TestReversalSignalGeneration:
             trend = "down" if i < 5 else ("up" if i > 15 else "flat")
             spreads[f"S{i:02d}"] = _calendar_series(self.as_of, 30, trend=trend)
         md = {"adjusted_prices": spreads, "universe": set(spreads.keys())}
-        sigs = self.family.scan(md, {}, self.as_of)
+        sigs = self.family.scan(_with_test_instrument_ids(md), {}, self.as_of)
         assert len(sigs) >= 1
         assert all(s.raw_features["reversal_score"] < 0 for s in sigs)
 
@@ -90,7 +104,7 @@ class TestReversalSignalStructure:
     def test_signal_fields_complete(self):
         prices = _calendar_series(AS_OF_DATE, 30, trend="down")
         md = {"adjusted_prices": {"X": prices}, "universe": {"X"}}
-        sigs = ReversalFamily().scan(md, {}, AS_OF_DATE)
+        sigs = ReversalFamily().scan(_with_test_instrument_ids(md), {}, AS_OF_DATE)
         assert len(sigs) >= 1
         s = sigs[0]
         assert isinstance(s.signal_id, UUID)
@@ -111,7 +125,7 @@ class TestReversalSignalStructure:
                 series.append((dt, Decimal(str(round(max(price, 1), 2)))))
             spreads[f"S{i}"] = series
         md = {"adjusted_prices": spreads, "universe": set(spreads.keys())}
-        sigs = ReversalFamily().scan(md, {}, AS_OF_DATE)
+        sigs = ReversalFamily().scan(_with_test_instrument_ids(md), {}, AS_OF_DATE)
         if len(sigs) >= 2:
             confidences = [s.confidence_score for s in sigs]
             scores = [s.raw_features["reversal_score"] for s in sigs]
