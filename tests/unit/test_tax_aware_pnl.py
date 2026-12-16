@@ -106,3 +106,59 @@ class TestClosedTradeStructure:
         closed = pnl.record_sell("X", date(2024, 7, 1), 10, Decimal("150"))
         with pytest.raises(AttributeError):
             closed[0].gross_pnl = Decimal("0")
+
+
+def test_same_day_same_quantity_different_price_buys_do_not_collide():
+    pnl = TaxAwarePnLComputer()
+    trade_day = date(2024, 1, 2)
+    pnl.record_buy("REL", trade_day, 10, Decimal("100"))
+    pnl.record_buy("REL", trade_day, 10, Decimal("101"))
+    assert len(pnl.ledger._lots) == 2
+
+
+def test_explicit_fill_references_make_buy_and_sell_retries_idempotent():
+    pnl = TaxAwarePnLComputer()
+    pnl.record_buy(
+        "REL", date(2024, 1, 1), 10, Decimal("100"), reference_id="buy-fill-1"
+    )
+    pnl.record_buy(
+        "REL", date(2024, 1, 1), 10, Decimal("100"), reference_id="buy-fill-1"
+    )
+    assert len(pnl.ledger._lots) == 1
+
+    first = pnl.record_sell(
+        "REL", date(2024, 7, 1), 10, Decimal("120"), reference_id="sell-fill-1"
+    )
+    retry = pnl.record_sell(
+        "REL", date(2024, 7, 1), 10, Decimal("120"), reference_id="sell-fill-1"
+    )
+    assert first == retry
+    assert len(pnl.ledger._disposals) == 1
+    assert len(pnl.get_closed_trades()) == 1
+
+
+def test_trade_display_does_not_apply_the_maximum_surcharge_by_default():
+    pnl = TaxAwarePnLComputer()
+    pnl.record_buy("REL", date(2024, 1, 1), 10, Decimal("100"))
+    closed = pnl.record_sell("REL", date(2024, 7, 1), 10, Decimal("150"))
+    assert closed[0].tax_computation.surcharge == Decimal("0.00")
+
+
+def test_trade_display_uses_only_explicit_surcharge_rate():
+    pnl = TaxAwarePnLComputer(surcharge_rate=Decimal("0.10"))
+    pnl.record_buy("REL", date(2024, 1, 1), 10, Decimal("100"))
+    closed = pnl.record_sell("REL", date(2024, 7, 1), 10, Decimal("150"))
+    assert closed[0].tax_computation.surcharge > Decimal("0")
+
+
+def test_authoritative_fy_tax_requires_a_resolvable_policy():
+    from datetime import datetime, timezone
+    from quant_next.accounting.tax_policy import TaxPolicyRegistry, TaxPolicyUnavailable
+    pnl = TaxAwarePnLComputer()
+    pnl.record_buy("REL", date(2023, 4, 1), 10, Decimal("100"))
+    pnl.record_sell("REL", date(2023, 7, 1), 10, Decimal("150"))
+    with pytest.raises(TaxPolicyUnavailable, match="no tax policy"):
+        pnl.get_authoritative_tax_for_period(
+            date(2023, 4, 1), date(2024, 3, 31), 2024,
+            TaxPolicyRegistry(), datetime(2024, 4, 1, tzinfo=timezone.utc),
+        )

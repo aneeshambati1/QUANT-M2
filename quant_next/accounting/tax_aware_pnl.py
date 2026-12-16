@@ -11,9 +11,10 @@ All public APIs preserved exactly:
     get_closed_trades, reset_fy, _fy_ltcg_gains)
 - GainType enum re-exported from tax_engine for backward compatibility
 
-Per-trade TaxComputation uses canonical rates and grandfathering but does NOT
-include cross-trade set-off. For authoritative FY-level tax, use
-get_portfolio_summary() which aggregates correctly.
+Per-trade TaxComputation and get_portfolio_summary() are compatibility display
+estimates; they do not perform complete annual loss set-off or carried-loss
+reconciliation. Use get_authoritative_tax_for_period() with a reviewed bitemporal
+policy registry for a strict full-financial-year result.
 """
 
 from datetime import date
@@ -29,6 +30,8 @@ from quant_next.accounting.tax_calculator import (
     grandfathered_cost_of_acquisition, SURCHARGE_CAP_RATE, CESS_RATE,
     GRANDFATHERING_CUTOFF,
 )
+from quant_next.accounting.tax_policy import TaxPolicyGrade, TaxPolicyRegistry
+from quant_next.core.exceptions import InsufficientFundsError
 from quant_next.accounting.loss_pools import LossPoolManager
 from quant_next.accounting.tax_engine import GainType, TaxComputation
 
@@ -52,7 +55,7 @@ class ClosedTradePnL:
 
 @dataclass(frozen=True)
 class PortfolioTaxSummary:
-    """Aggregate portfolio P&L and tax summary."""
+    """Compatibility display summary; tax fields sum per-trade estimates."""
     total_gross_pnl: Decimal
     total_stcg_tax: Decimal
     total_ltcg_tax: Decimal
@@ -69,15 +72,20 @@ def _symbol_to_uuid(symbol: str) -> UUID:
 
 
 class TaxAwarePnLComputer:
-    """Compute realized P&L using canonical TaxLotLedger + TaxCalculator."""
+    """Compute FIFO realized P&L with explicitly non-authoritative trade estimates."""
 
     def __init__(self, total_income_excluding_cg: Decimal = Decimal("0"),
                  tax_lot_ledger: Optional[TaxLotLedger] = None,
-                 loss_pool_manager: Optional[LossPoolManager] = None):
+                 loss_pool_manager: Optional[LossPoolManager] = None,
+                 surcharge_rate: Decimal = Decimal("0")):
+        if not Decimal("0") <= surcharge_rate <= SURCHARGE_CAP_RATE:
+            raise ValueError("surcharge_rate must be between zero and the statutory cap")
         self._total_income = total_income_excluding_cg
+        self._surcharge_rate = surcharge_rate
         self.ledger = tax_lot_ledger or TaxLotLedger()
         self._loss_pools = loss_pool_manager or LossPoolManager()
         self._closed_trades: List[ClosedTradePnL] = []
+        self._sale_ref_cache: Dict[str, List[ClosedTradePnL]] = {}
         self._fmv_map: Dict[tuple, Decimal] = {}
         self._fy_ltcg_gains: Decimal = Decimal("0")
 
@@ -87,9 +95,19 @@ class TaxAwarePnLComputer:
 
     def record_buy(self, symbol: str, trade_date: date, quantity: int,
                    price_per_share: Decimal,
-                   fmv_on_grandfathering: Optional[Decimal] = None) -> None:
+                   fmv_on_grandfathering: Optional[Decimal] = None,
+                   reference_id: Optional[str] = None) -> None:
+        """Record a buy; callers should pass the immutable source fill ID.
+
+        The fallback key preserves compatibility and includes price to avoid
+        colliding distinct same-day fills with different execution prices.
+        Identical fills require a caller-supplied unique reference to distinguish
+        legitimate separate executions from retries.
+        """
         sec_id = _symbol_to_uuid(symbol)
-        ref = f"{symbol}:{trade_date.isoformat()}:{quantity}"
+        ref = reference_id or (
+            f"legacy:{symbol}:{trade_date.isoformat()}:{quantity}:{price_per_share}"
+        )
         if not self.ledger.has_acquisition_reference(ref):
             self.ledger.acquire(sec_id, trade_date, price_per_share,
                                 Decimal(quantity), reference_id=ref)
@@ -97,12 +115,24 @@ class TaxAwarePnLComputer:
             self._fmv_map[(symbol, trade_date)] = fmv_on_grandfathering
 
     def record_sell(self, symbol: str, trade_date: date, quantity: int,
-                    price_per_share: Decimal) -> List[ClosedTradePnL]:
+                    price_per_share: Decimal,
+                    reference_id: Optional[str] = None) -> List[ClosedTradePnL]:
+        """Record a sell; expected no-position attempts return an empty list.
+
+        Supplying a source fill reference makes retries idempotent. Unexpected
+        accounting errors and reference/payload conflicts are allowed to raise.
+        """
+        if reference_id is not None and reference_id in self._sale_ref_cache:
+            return list(self._sale_ref_cache[reference_id])
         sec_id = _symbol_to_uuid(symbol)
         try:
             disposals = self.ledger.dispose(
-                sec_id, trade_date, Decimal(quantity), price_per_share)
-        except Exception:
+                sec_id, trade_date, Decimal(quantity), price_per_share,
+                reference_id=reference_id,
+            )
+        except InsufficientFundsError:
+            if reference_id is not None:
+                self._sale_ref_cache[reference_id] = []
             return []
         closed: List[ClosedTradePnL] = []
         for d in disposals:
@@ -140,7 +170,7 @@ class TaxAwarePnLComputer:
                 rate = stcg_rate_for(trade_date)
                 taxed_gain = taxable_gain
             tax_before_surcharge = (taxed_gain * rate).quantize(Decimal("0.01"))
-            surcharge = (tax_before_surcharge * SURCHARGE_CAP_RATE).quantize(
+            surcharge = (tax_before_surcharge * self._surcharge_rate).quantize(
                 Decimal("0.01"))
             cess = ((tax_before_surcharge + surcharge) * CESS_RATE).quantize(
                 Decimal("0.01"))
@@ -173,9 +203,17 @@ class TaxAwarePnLComputer:
             )
             closed.append(trade)
             self._closed_trades.append(trade)
+        if reference_id is not None:
+            self._sale_ref_cache[reference_id] = list(closed)
         return closed
 
     def get_portfolio_summary(self) -> PortfolioTaxSummary:
+        """Return a compatibility display, not authoritative annual tax.
+
+        Per-trade taxes are summed without complete-year loss set-off or
+        carried-forward losses. The exemption-utilization field is a gross
+        LTCG display estimate for the most recent FY represented.
+        """
         total_gross = sum(t.gross_pnl for t in self._closed_trades)
         stcg_trades = [t for t in self._closed_trades
                        if t.gain_type == GainType.STCG]
@@ -185,9 +223,19 @@ class TaxAwarePnLComputer:
         total_ltcg_tax = sum(t.tax_computation.total_tax for t in ltcg_trades)
         total_tax = total_stcg_tax + total_ltcg_tax
         total_net = total_gross - total_tax
-        threshold = Decimal("125000")
-        utilized = min(
-            sum(max(t.gross_pnl, 0) for t in ltcg_trades), threshold)
+        if self._closed_trades:
+            latest_day = max(trade.exit_date for trade in self._closed_trades)
+            latest_fy = latest_day.year if latest_day.month >= 4 else latest_day.year - 1
+            latest_fy_ltcg = [
+                trade for trade in ltcg_trades
+                if (trade.exit_date.year if trade.exit_date.month >= 4
+                    else trade.exit_date.year - 1) == latest_fy
+            ]
+            threshold = ltcg_threshold_for_fy(latest_fy)
+        else:
+            latest_fy_ltcg = []
+            threshold = Decimal("0")
+        utilized = min(sum(max(t.gross_pnl, Decimal("0")) for t in latest_fy_ltcg), threshold)
         return PortfolioTaxSummary(
             total_gross_pnl=total_gross,
             total_stcg_tax=total_stcg_tax,
@@ -197,6 +245,38 @@ class TaxAwarePnLComputer:
             n_stcg_trades=len(stcg_trades),
             n_ltcg_trades=len(ltcg_trades),
             fy_ltcg_utilized_exemption=utilized,
+        )
+
+    def get_authoritative_tax_for_period(
+        self,
+        start_date: date,
+        end_date: date,
+        assessment_year: int,
+        tax_policy_registry: TaxPolicyRegistry,
+        knowledge_cutoff,
+        minimum_policy_grade: TaxPolicyGrade = TaxPolicyGrade.PROFESSIONAL_REVIEWED,
+    ):
+        """Calculate a complete FY using the bitemporal policy registry.
+
+        Unlike per-trade display estimates, this path applies annual set-off
+        and threshold rules and fails closed on absent, ambiguous or insufficiently
+        reviewed tax policy. It does not mutate loss pools; call the separate
+        explicit finalization path in accounting when carry-forward state is ready.
+        """
+        from quant_next.accounting.policy_tax_calculator import PolicyDrivenTaxCalculator
+
+        calculator = PolicyDrivenTaxCalculator(
+            self.ledger,
+            self._loss_pools,
+            tax_policy_registry,
+            knowledge_cutoff=knowledge_cutoff,
+            surcharge_rate=self._surcharge_rate,
+            minimum_policy_grade=minimum_policy_grade,
+        )
+        return calculator.calculate_tax_for_period(
+            start_date=start_date,
+            end_date=end_date,
+            assessment_year=assessment_year,
         )
 
     def get_closed_trades(self) -> List[ClosedTradePnL]:
