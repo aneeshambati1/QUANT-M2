@@ -495,6 +495,7 @@ class TradingOrchestrator:
             nav=nav, available_cash=cash, existing_positions=existing,
             sector_map=self.sector_map, instrument_vols=vols,
             min_cash_reserve=self.config.min_cash_reserve,
+            max_positions=self.config.max_positions,
         )
         optimization_exit_signals = (
             exit_signals if self.config.allow_legacy_adaptive_exit_execution else []
