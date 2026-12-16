@@ -380,6 +380,56 @@ class PolicyDrivenTaxCalculator(TaxCalculator):
         )
         return result
 
+    def _register_unabsorbed_losses(
+        self,
+        disposals: List[Disposal],
+        holding_period: HoldingPeriod,
+        unabsorbed_amount: Decimal,
+        assessment_year: int,
+        carry_forward_years: int,
+    ) -> None:
+        """Carry only residual current-year losses, preserving source lineage.
+
+        For deterministic source attribution, earlier losses are considered
+        consumed first; residual amounts are attached to later loss records.
+        The aggregate carried amount must reconcile to the tax set-off result.
+        """
+        candidates = sorted(
+            (
+                disposal for disposal in disposals
+                if disposal.holding_period == holding_period
+                and self._gain_for(disposal) < 0
+            ),
+            key=lambda disposal: (disposal.disposal_date, str(disposal.disposal_id)),
+        )
+        total_losses = sum(
+            (-self._gain_for(disposal) for disposal in candidates),
+            Decimal("0"),
+        )
+        if unabsorbed_amount < 0 or unabsorbed_amount > total_losses:
+            raise ExecutionError(
+                f"unabsorbed {holding_period.value} loss does not reconcile "
+                "with current-year disposals"
+            )
+
+        amount_already_absorbed = total_losses - unabsorbed_amount
+        for disposal in candidates:
+            loss_amount = -self._gain_for(disposal)
+            absorbed_here = min(loss_amount, amount_already_absorbed)
+            amount_already_absorbed -= absorbed_here
+            residual = loss_amount - absorbed_here
+            if residual > 0:
+                self.loss_pools.add_loss(
+                    replace(disposal, realized_gain_loss=-residual),
+                    assessment_year,
+                    carry_forward_years=carry_forward_years,
+                )
+
+        if amount_already_absorbed != 0:
+            raise ExecutionError(
+                "current-year loss attribution failed to reconcile after carry-forward"
+            )
+
     def finalize_tax_year(
         self, start_date: date, end_date: date, assessment_year: int
     ) -> TaxCalculationResult:
@@ -413,14 +463,20 @@ class PolicyDrivenTaxCalculator(TaxCalculator):
 
         policy = plan.get("policy")
         if policy is not None:
-            for disposal in disposals:
-                adjusted_gain = self._gain_for(disposal)
-                if adjusted_gain < 0:
-                    self.loss_pools.add_loss(
-                        replace(disposal, realized_gain_loss=adjusted_gain),
-                        assessment_year,
-                        carry_forward_years=policy.loss_carry_forward_years,
-                    )
+            self._register_unabsorbed_losses(
+                disposals,
+                HoldingPeriod.SHORT_TERM,
+                plan["current_stcl_unabsorbed"],
+                assessment_year,
+                policy.loss_carry_forward_years,
+            )
+            self._register_unabsorbed_losses(
+                disposals,
+                HoldingPeriod.LONG_TERM,
+                plan["current_ltcl_unabsorbed"],
+                assessment_year,
+                policy.loss_carry_forward_years,
+            )
         self._finalized_years.add(assessment_year)
         return result
 

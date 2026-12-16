@@ -297,3 +297,34 @@ def test_single_disposal_estimator_is_disabled_to_protect_annual_tax_math():
         calculator.estimate_tax_impact_of_disposal(
             uuid4(), Decimal("1"), Decimal("100"), date(2021, 8, 1), 2022
         )
+
+
+def test_finalization_carries_only_the_unabsorbed_current_year_loss():
+    ledger, pools = TaxLotLedger(), LossPoolManager()
+    add_position_and_dispose(ledger, sale_price=Decimal("120"))
+    add_position_and_dispose(ledger, sale_price=Decimal("50"))
+    calculator = make_calculator(ledger, pools, [make_policy(carry_years=5)])
+
+    calculator.finalize_tax_year(
+        date(2021, 4, 1), date(2022, 3, 31), assessment_year=2022
+    )
+
+    entries = list(pools._pools.values())
+    assert len(entries) == 1
+    assert entries[0].loss_character == HoldingPeriod.SHORT_TERM
+    assert entries[0].original_amount == Decimal("3000")
+    assert entries[0].expiry_year == 2027
+    assert len(entries[0].source_disposal_ids) == 1
+
+
+def test_finalization_does_not_carry_a_loss_fully_absorbed_in_the_same_year():
+    ledger, pools = TaxLotLedger(), LossPoolManager()
+    add_position_and_dispose(ledger, sale_price=Decimal("150"))
+    add_position_and_dispose(ledger, sale_price=Decimal("80"))
+    calculator = make_calculator(ledger, pools, [make_policy()])
+
+    calculator.finalize_tax_year(
+        date(2021, 4, 1), date(2022, 3, 31), assessment_year=2022
+    )
+
+    assert pools._pools == {}
