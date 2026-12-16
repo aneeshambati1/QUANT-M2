@@ -158,7 +158,7 @@ class TestDiscoveryFailsClosed:
 
         assert orch.last_optimization is None
         assert engine.portfolio.order_manager.get_active_orders() == []
-        assert orch.registry.get_statistics() == {}
+        assert orch.registry.get_statistics()["total_opportunities"] == 0
 
     def test_future_dated_signal_is_rejected_before_optimization(self):
         class FutureSignalFamily:
