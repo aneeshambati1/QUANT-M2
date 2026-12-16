@@ -4,7 +4,7 @@ Last reviewed: 2026-12-16
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `915c322fa613388b9ebd2e262d64efc6f1bd9212`
+Latest code-tested head: `eef2985bb7092755c58c15d7de56ea443fc30a7f`
 
 ## Evidence policy
 
@@ -18,11 +18,11 @@ Latest code-tested head: `915c322fa613388b9ebd2e262d64efc6f1bd9212`
 
 <badge color="success">Full suite passed</badge>
 
-At code head `915c322fa613388b9ebd2e262d64efc6f1bd9212`, GitHub Actions run `49801932492` completed successfully:
+At code head `eef2985bb7092755c58c15d7de56ea443fc30a7f`, GitHub Actions PR run `49806378800` completed successfully:
 
-- Full regression suite: **1,127 passed, 1 skipped**.
-- Critical risk/execution regression job: **passed**.
-- This head includes the durable tax-policy store, source SHA-256 verification, cross-family ambiguity guard, and the tests described below.
+- Full regression suite: **1,141 passed, 1 skipped**.
+- Critical risk/execution regression job: **61 passed**.
+- This head includes the policy-driven annual tax calculator, policy-specific carry-forward expiry, and regression coverage proving that only unabsorbed current-year losses are carried forward.
 
 The run includes the clipped-order, pending-buy, NAV-mark, halt-exit, deterministic-paper-simulation, PIT, BSE-ingestion, universe, market-state, forecast-contract, fee-schedule, fill-metadata, accounting-reconciliation, and tax-policy registry/store tests.
 
@@ -62,7 +62,7 @@ Test counts describe synthetic/unit/integration validation only. They do not est
 - **No canonical joint portfolio brain yet.** The existing greedy ranker remains a labelled benchmark. It does not yet do shared-capital expected-log-wealth/CVaR optimization, shrunk covariance scenarios, incumbent/challenger competition, tax-lot switching option value, capital occupation, or dynamic breadth.
 - **No fully realistic paper execution yet.** Paper fills use supplied next-session reference/bar prices with simplified spread/impact assumptions. Opening-auction/VWAP, realistic participation/market impact, circuits/bands, ASM/GSM/ESM/T2T, and exchange suspensions remain outstanding.
 - **Fee schedule interface is implemented, but no verified production schedule is configured.** Fee rates are supplied by an operator with per-line source references and effective dates. The broker can require a broker-reconciled grade and will fail closed if the schedule, trade date, exchange, or product type does not match. The legacy fallback remains explicitly labelled unverified; statutory rates and applicability still require primary-source verification and contract-note reconciliation.
-- **Tax regime and holding-period interpretations still need legal evidence review.** A durable bitemporal tax-policy registry exists, but no statutory tax-policy schedule is loaded or legally verified. Source-verified entries require per-field primary-source references with a SHA-256 document fingerprint, and ambiguous policy families fail closed. The current TaxCalculator arithmetic still uses compatibility constants; comprehensive FY-wide tax/loss-setoff integration remains open.
+- **Tax regime and holding-period interpretations still need legal evidence review.** The opt-in PolicyDrivenTaxCalculator now uses the durable bitemporal registry for complete-FY calculations, but no statutory tax-policy schedule is loaded or professionally reviewed. It defaults to PROFESSIONAL_REVIEWED, rejects missing/ambiguous/mixed-FY policy data, and carries forward only unabsorbed losses. The legacy TaxCalculator remains a compatibility path; policy-driven tax is not enabled in the default trading workflow. Transfer-side STT evidence, non-listed instruments, partial-FY threshold allocation and broader FY-wide tax/loss-setoff integration remain open.
 - **Corporate-action adjusted price convention is not promoted.** The canonical raw history path intentionally returns raw prices only until CA-v2 factors and ratio direction are verified against real samples.
 - **Data licences and operational sources are not cleared.** NSE/BSE downloaders remain disabled; there is no official holiday feed, delivery feed, surveillance feed, filing capture, constituent history, or PIT fundamental-vintage feed in production.
 - **Legacy historical data paths remain.** The old symbol-keyed/BiTemporal pipeline is marked compatibility-only, but callers are not fully migrated or retired.
