@@ -8,6 +8,12 @@ preserving the independent Risk Kernel's authority.
 
 from quant_next.portfolio.allocator import SignalAllocator, AllocationDecision
 from quant_next.portfolio.adaptive_exit import AdaptiveExitEngine, ExitSignal
+from quant_next.portfolio.scenario_generation import (
+    HistoricalReturnObservation,
+    PITHistoricalReturnPanel,
+    MovingBlockBootstrapScenarioGenerator,
+    ScenarioGenerationRejected,
+)
 from quant_next.portfolio.scenario_optimizer import (
     JointReturnScenario,
     JointScenarioSet,
@@ -23,6 +29,10 @@ __all__ = [
     "AllocationDecision",
     "AdaptiveExitEngine",
     "ExitSignal",
+    "HistoricalReturnObservation",
+    "PITHistoricalReturnPanel",
+    "MovingBlockBootstrapScenarioGenerator",
+    "ScenarioGenerationRejected",
     "JointReturnScenario",
     "JointScenarioSet",
     "PortfolioCandidate",
