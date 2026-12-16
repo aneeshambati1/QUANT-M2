@@ -217,7 +217,7 @@ class PITInstrumentUniverseBuilder:
             record.listing_date for record in records if record.listing_date is not None
         ]
         full_session_history = (
-            self._calendar.trading_days(min(known_listing_dates), as_of)
+            self.calendar.trading_days(min(known_listing_dates), as_of)
             if known_listing_dates else []
         )
         for record in records:
