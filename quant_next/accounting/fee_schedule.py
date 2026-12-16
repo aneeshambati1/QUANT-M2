@@ -144,6 +144,14 @@ class FeeSchedule:
     def __post_init__(self) -> None:
         if not self.schedule_id.strip() or not self.exchange.strip() or not self.product_type.strip():
             raise ValueError("fee schedule ID, exchange and product_type are required")
+        if not isinstance(self.grade, FeeScheduleGrade):
+            object.__setattr__(self, "grade", FeeScheduleGrade(self.grade))
+        if not isinstance(self.exchange, str) or not self.exchange.strip():
+            raise ValueError("fee schedule exchange must be non-empty")
+        if not isinstance(self.product_type, str) or not self.product_type.strip():
+            raise ValueError("fee schedule product_type must be non-empty")
+        if any(not isinstance(rate, FeeRate) for rate in self.rates):
+            raise TypeError("rates must contain FeeRate entries")
         if self.currency_quantum <= 0:
             raise ValueError("currency_quantum must be positive")
         if not self.rates:
