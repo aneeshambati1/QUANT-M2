@@ -221,7 +221,7 @@ class TestPaperTradingEngine:
 
         fills = [
             event for event in engine.portfolio.event_store.get_all_events()
-            if event.event_type.value == "FILL_RECEIVED"
+            if event.event_type.value == "fill_received"
         ]
         assert len(fills) == 1
         fill = fills[0]
