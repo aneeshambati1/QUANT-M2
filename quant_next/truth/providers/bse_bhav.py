@@ -215,12 +215,12 @@ class BSEBhavcopyProvider(MarketDataProvider):
                 close_price = _required_decimal(row, ("CLOSE", "CLOSE_PRICE"), "CLOSE")
                 volume = _required_int(
                     row,
-                    ("TRD_QTY", "NO_OF_SHRS", "NO_SH_SHD", "TOTTRDQTY", "TOTALTRDQTY"),
+                    ("TRD_QTY", "NO_OF_SHRS", "NO_SH_SHD", "NO_OF_SHARES", "TOTTRDQTY", "TOTALTRDQTY"),
                     "VOLUME",
                 )
                 turnover = _required_decimal(
                     row,
-                    ("NET_TRDVAL", "TOTTRDVAL", "TOTALTRDVAL", "TURNOVER"),
+                    ("NET_TRDVAL", "NET_TURNOV", "NET_TURNOVER", "TOTTRDVAL", "TOTALTRDVAL", "TURNOVER"),
                     "TURNOVER",
                 )
                 if min(open_price, high_price, low_price, close_price) < 0:
@@ -241,6 +241,10 @@ class BSEBhavcopyProvider(MarketDataProvider):
                     trades=_optional_int(row, "NO_TRADES", "TOTAL_TRADES"),
                     series=series.upper(),
                     provenance=provenance,
+                    delivery_qty=_optional_int(row, "DELIV_QTY", "DELIVERY_QTY"),
+                    delivery_pct=_optional_decimal(
+                        row, "DELIV_PER", "DELIV_PCT", "DELIVERY_PCT"
+                    ),
                 ))
             except (ValueError, InvalidOperation) as exc:
                 errors.append(ParseErrorRecord(
