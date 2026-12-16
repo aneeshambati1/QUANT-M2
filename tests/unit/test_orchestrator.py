@@ -3,7 +3,7 @@
 import pytest
 from datetime import date, timedelta
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from quant_next.integration.orchestrator import TradingOrchestrator, OrchestratorConfig
 from quant_next.discovery.momentum_family import MomentumFamily
@@ -28,6 +28,13 @@ def _calendar_series(end_date, n_days=300, trend="up"):
             price = base
         series.append((dt, Decimal(str(round(max(price, 1.0), 2)))))
     return series
+
+
+TEST_INSTRUMENT_NAMESPACE = UUID("6f1c2a4e-9b7d-4e3a-8c5f-2d9a1b0c7e42")
+
+
+def _instrument_ids(universe):
+    return {symbol: uuid5(TEST_INSTRUMENT_NAMESPACE, f"synthetic:{symbol}") for symbol in universe}
 
 
 def _make_universe(n=10):
@@ -73,11 +80,15 @@ class TestOrchestratorBasics:
         engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
         orch.initialize(engine)
         
-        engine.update_market_data(AS_OF, 
-                                  {UUID(int=hash(s)%2**128): p for s,p in current_prices.items()},
-                                  {UUID(int=hash(s)%2**128): 1000000 for s in universe})
+        instrument_ids = _instrument_ids(universe)
+        engine.update_market_data(
+            AS_OF,
+            {instrument_ids[s]: p for s, p in current_prices.items()},
+            {instrument_ids[s]: 1000000 for s in universe},
+            {instrument_ids[s]: Decimal("0.02") for s in universe},
+        )
         
-        result = orch.run_day(AS_OF, prices, universe, current_prices)
+        result = orch.run_day(AS_OF, prices, universe, current_prices, instrument_ids=instrument_ids)
         assert "n_signals" in result
         assert "market_regime" in result
         assert "diagnostics" in result
@@ -93,11 +104,15 @@ class TestMultiFamilyIntegration:
         orch = TradingOrchestrator(config, families=[MomentumFamily(), ReversalFamily()])
         engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
         orch.initialize(engine)
-        engine.update_market_data(AS_OF,
-                                  {UUID(int=hash(s)%2**128): p for s,p in current_prices.items()},
-                                  {UUID(int=hash(s)%2**128): 1000000 for s in universe})
+        instrument_ids = _instrument_ids(universe)
+        engine.update_market_data(
+            AS_OF,
+            {instrument_ids[s]: p for s, p in current_prices.items()},
+            {instrument_ids[s]: 1000000 for s in universe},
+            {instrument_ids[s]: Decimal("0.02") for s in universe},
+        )
         
-        result = orch.run_day(AS_OF, prices, universe, current_prices)
+        result = orch.run_day(AS_OF, prices, universe, current_prices, instrument_ids=instrument_ids)
         assert result["n_signals"] >= 0
 
 
@@ -110,11 +125,15 @@ class TestOutcomeRecording:
         orch = TradingOrchestrator(config, families=[MomentumFamily()])
         engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
         orch.initialize(engine)
-        engine.update_market_data(AS_OF,
-                                  {UUID(int=hash(s)%2**128): p for s,p in current_prices.items()},
-                                  {UUID(int=hash(s)%2**128): 1000000 for s in universe})
+        instrument_ids = _instrument_ids(universe)
+        engine.update_market_data(
+            AS_OF,
+            {instrument_ids[s]: p for s, p in current_prices.items()},
+            {instrument_ids[s]: 1000000 for s in universe},
+            {instrument_ids[s]: Decimal("0.02") for s in universe},
+        )
         
-        orch.run_day(AS_OF, prices, universe, current_prices)
+        orch.run_day(AS_OF, prices, universe, current_prices, instrument_ids=instrument_ids)
         stats = orch.registry.get_statistics()
         assert isinstance(stats, dict)
 
@@ -128,11 +147,15 @@ class TestConfigFlags:
         orch = TradingOrchestrator(config, families=[MomentumFamily()])
         engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
         orch.initialize(engine)
-        engine.update_market_data(AS_OF,
-                                  {UUID(int=hash(s)%2**128): p for s,p in current_prices.items()},
-                                  {UUID(int=hash(s)%2**128): 1000000 for s in universe})
+        instrument_ids = _instrument_ids(universe)
+        engine.update_market_data(
+            AS_OF,
+            {instrument_ids[s]: p for s, p in current_prices.items()},
+            {instrument_ids[s]: 1000000 for s in universe},
+            {instrument_ids[s]: Decimal("0.02") for s in universe},
+        )
         
-        result = orch.run_day(AS_OF, prices, universe, current_prices)
+        result = orch.run_day(AS_OF, prices, universe, current_prices, instrument_ids=instrument_ids)
         assert result["market_regime"] == "disabled"
 
     def test_adaptive_exits_disabled(self):
@@ -143,9 +166,13 @@ class TestConfigFlags:
         orch = TradingOrchestrator(config, families=[MomentumFamily()])
         engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
         orch.initialize(engine)
-        engine.update_market_data(AS_OF,
-                                  {UUID(int=hash(s)%2**128): p for s,p in current_prices.items()},
-                                  {UUID(int=hash(s)%2**128): 1000000 for s in universe})
+        instrument_ids = _instrument_ids(universe)
+        engine.update_market_data(
+            AS_OF,
+            {instrument_ids[s]: p for s, p in current_prices.items()},
+            {instrument_ids[s]: 1000000 for s in universe},
+            {instrument_ids[s]: Decimal("0.02") for s in universe},
+        )
         
-        result = orch.run_day(AS_OF, prices, universe, current_prices)
+        result = orch.run_day(AS_OF, prices, universe, current_prices, instrument_ids=instrument_ids)
         assert result["n_exits"] == 0
