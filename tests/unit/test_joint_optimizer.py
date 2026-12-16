@@ -72,6 +72,66 @@ class TestOptimizationBasics:
         assert all(a.action == "SKIP" for a in result.allocations)
 
 
+class TestDuplicateAndDeterministicCandidates:
+    def test_multiple_mechanisms_for_one_instrument_create_one_allocation(self):
+        instrument_id = UUID("11111111-1111-4111-8111-111111111111")
+        weak = _make_signal("SAME", edge="0.03")
+        strong = _make_signal("SAME", edge="0.15")
+        weak.security_id = instrument_id
+        strong.security_id = instrument_id
+
+        optimizer = JointPortfolioOptimizer(
+            nav=Decimal("1000000"),
+            available_cash=Decimal("1000000"),
+            existing_positions={},
+        )
+        result = optimizer.optimize(
+            [weak, strong],
+            [],
+            prices={"SAME": Decimal("100")},
+            as_of=date(2024, 12, 31),
+        )
+
+        buys = [item for item in result.allocations if item.action == "BUY"]
+        skipped = [item for item in result.allocations if item.action == "SKIP"]
+        assert len(buys) == 1
+        assert len(skipped) == 1
+        assert buys[0].signal_id == strong.signal_id
+        assert "Duplicate mechanism signal" in skipped[0].reason
+        assert result.optimization_diagnostics["n_unique_candidates"] == 1
+        assert result.optimization_diagnostics["n_duplicate_signals_suppressed"] == 1
+
+    def test_equal_score_candidates_have_input_order_independent_output(self):
+        signals = [
+            _make_signal("AAA", edge="0.10"),
+            _make_signal("BBB", edge="0.10"),
+            _make_signal("CCC", edge="0.10"),
+        ]
+        prices = {symbol: Decimal("100") for symbol in ("AAA", "BBB", "CCC")}
+        optimizer = JointPortfolioOptimizer(
+            nav=Decimal("1000000"),
+            available_cash=Decimal("1000000"),
+            existing_positions={},
+        )
+
+        forward = optimizer.optimize(
+            signals, [], prices=prices, as_of=date(2024, 12, 31)
+        )
+        reverse = optimizer.optimize(
+            list(reversed(signals)), [], prices=prices, as_of=date(2024, 12, 31)
+        )
+
+        forward_rows = [
+            (item.security_id, item.action, item.target_quantity)
+            for item in forward.allocations
+        ]
+        reverse_rows = [
+            (item.security_id, item.action, item.target_quantity)
+            for item in reverse.allocations
+        ]
+        assert forward_rows == reverse_rows
+
+
 class TestCashReserveAndCapital:
     def test_high_vol_increases_cash_reserve(self):
         sigs = [_make_signal(f"S{i}", SignalStrength.STRONG, edge="0.10") for i in range(25)]
