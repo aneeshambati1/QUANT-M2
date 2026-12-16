@@ -137,7 +137,7 @@ def test_calendar_validation_checks_weekends_and_records_hash(tmp_path):
     calendar_path = tmp_path / "nse-holidays.csv"
     calendar_path.write_text("date\n2025-01-01\n", encoding="utf-8")
 
-    digest = _validate_calendar(bundle, calendar_path, "date")
+    digest = _validate_calendar(bundle, calendar_path, "date", attest_official=True)
     assert len(digest) == 64
 
     weekend_panel = PITHistoricalReturnPanel(
@@ -157,7 +157,7 @@ def test_calendar_validation_checks_weekends_and_records_hash(tmp_path):
     )
     weekend_bundle = replace(bundle, return_panel=weekend_panel)
     with pytest.raises(ValueError, match="not recognized"):
-        _validate_calendar(weekend_bundle, calendar_path, "date")
+        _validate_calendar(weekend_bundle, calendar_path, "date", attest_official=True)
 
 
 def test_operator_cli_exposes_run_and_status_commands():
@@ -172,3 +172,25 @@ def test_operator_cli_exposes_run_and_status_commands():
     assert run_args.command == "run"
     assert run_args.initial_cash == Decimal("1000000")
     assert status_args.command == "status"
+    assert run_args.attest_official_calendar is False
+
+
+def test_bundle_loader_rejects_missing_sector_classification(tmp_path):
+    payload = _bundle_payload()
+    payload["sectors"] = {}
+    bundle_path = tmp_path / "paper-cycle.json"
+    bundle_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(PaperBundleError, match="sector classification"):
+        load_paper_cycle_bundle(bundle_path)
+
+
+def test_calendar_requires_explicit_operator_attestation(tmp_path):
+    bundle_path = tmp_path / "paper-cycle.json"
+    bundle_path.write_text(json.dumps(_bundle_payload()), encoding="utf-8")
+    bundle = load_paper_cycle_bundle(bundle_path)
+    calendar_path = tmp_path / "nse-holidays.csv"
+    calendar_path.write_text("date\\n2025-01-01\\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="provenance is not verified"):
+        _validate_calendar(bundle, calendar_path, "date")

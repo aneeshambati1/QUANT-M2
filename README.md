@@ -44,7 +44,7 @@ python -m quant_next.bot run \
   --report-dir reports/paper
 ~~~
 
-The runner validates exchange sessions and input provenance, writes an
+The explicit calendar flag is an operator attestation: use it only after verifying that the CSV is the complete official NSE/BSE holiday list for the entire supplied history and decision date. The runner records the file hash and the attestation; it cannot independently authenticate a local CSV. The runner validates exchange sessions and input provenance, writes an
 append-only SQLite execution journal, recovers pending orders and accounting
 after restart, and creates a structured report at
 `reports/paper/paper-session-YYYY-MM-DD.json`.

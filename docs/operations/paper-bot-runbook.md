@@ -70,7 +70,9 @@ invalid calibration, out-of-order return rows and non-session dates.
 Supply the official NSE/BSE holiday CSV for the period represented in the
 return panel and the current decision session. The CSV must contain a date
 column in ISO format. The operator is responsible for supplying the complete,
-official file; the run report records its SHA-256 digest.
+official file. The CLI requires `--attest-official-calendar`; this is an
+operator attestation, not independent authentication by the software. The run
+report records the attestation and SHA-256 digest.
 
 ~~~bash
 python -m quant_next.bot run \

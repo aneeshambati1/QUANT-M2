@@ -77,7 +77,14 @@ def _load_config(path: Path | None) -> PaperBotConfig:
     return PaperBotConfig(**kwargs)
 
 
-def _validate_calendar(bundle, calendar_csv: Path, date_column: str) -> str:
+def _validate_calendar(
+    bundle, calendar_csv: Path, date_column: str, *, attest_official: bool = False
+) -> str:
+    if not attest_official:
+        raise ValueError(
+            "calendar provenance is not verified: pass --attest-official-calendar "
+            "only after confirming the file is the complete official exchange holiday list"
+        )
     calendar = ExchangeCalendar(exchange=bundle.exchange)
     digest = calendar.load_holiday_csv(
         calendar_csv,
@@ -195,7 +202,10 @@ def _cycle_report(result) -> dict[str, Any]:
 def run_paper_session(args: argparse.Namespace) -> int:
     bundle = load_paper_cycle_bundle(args.bundle)
     config = _load_config(args.config)
-    calendar_hash = _validate_calendar(bundle, args.calendar_csv, args.calendar_date_column)
+    calendar_hash = _validate_calendar(
+        bundle, args.calendar_csv, args.calendar_date_column,
+        attest_official=args.attest_official_calendar,
+    )
 
     state_dir = args.state_dir
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -244,6 +254,7 @@ def run_paper_session(args: argparse.Namespace) -> int:
     report = _cycle_report(result)
     report["market_data"] = {
         "exchange": bundle.exchange,
+        "calendar_operator_attestation": True,
         "quote_count": len(bundle.quotes),
         "forecast_count": len(bundle.forecasts),
         "return_observation_count": len(bundle.return_panel.observations),
@@ -325,6 +336,10 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--bundle", type=Path, required=True, help="JSON market/forecast bundle")
     run_parser.add_argument("--calendar-csv", type=Path, required=True, help="official exchange holiday CSV")
     run_parser.add_argument("--calendar-date-column", default="date")
+    run_parser.add_argument(
+        "--attest-official-calendar", action="store_true",
+        help="attest that the supplied CSV is the complete official exchange holiday list",
+    )
     run_parser.add_argument("--config", type=Path)
     run_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))
     run_parser.add_argument("--report-dir", type=Path, default=Path("reports/paper"))

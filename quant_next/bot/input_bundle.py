@@ -298,6 +298,14 @@ def load_paper_cycle_bundle(path: str | Path) -> PaperCycleBundle:
             _decimal(value, f"bundle.tax_cost_rate_on_sales[{key}]")
         for key, value in tax_raw.items()
     }
+    quote_ids = {quote.security_id for quote in quotes}
+    forecast_ids = {forecast.instrument_id for forecast in forecasts}
+    if quote_ids != forecast_ids:
+        raise PaperBundleError("quote and forecast instrument coverage must match exactly")
+    if set(sectors) != quote_ids:
+        raise PaperBundleError("a non-empty sector classification is required for every quoted instrument")
+    if not set(taxes).issubset(quote_ids):
+        raise PaperBundleError("tax-on-sale estimates contain an instrument outside the quote universe")
     for index, quote in enumerate(quotes):
         if quote.exchange != exchange:
             raise PaperBundleError(
