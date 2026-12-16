@@ -219,6 +219,51 @@ class TestMarketInputContract:
                 instrument_ids=_instrument_ids(universe),
             )
 
+    def test_future_current_price_is_rejected_against_as_of_history(self):
+        prices, universe = _make_universe(2)
+        symbol = next(iter(universe))
+        future_date = AS_OF + timedelta(days=1)
+        prices[symbol] = prices[symbol] + [
+            (future_date, prices[symbol][-1][1] + Decimal("5"))
+        ]
+        current_prices = {
+            name: series[-1][1] for name, series in prices.items()
+        }
+        orch = TradingOrchestrator(
+            OrchestratorConfig(), families=[]
+        )
+        orch.initialize(PaperTradingEngine(initial_cash=Decimal("1000000")))
+
+        with pytest.raises(ValueError, match="latest point-in-time close"):
+            orch.run_day(
+                AS_OF,
+                prices,
+                universe,
+                current_prices,
+                instrument_ids=_instrument_ids(universe),
+            )
+
+    def test_current_price_must_match_latest_as_of_close(self):
+        prices, universe = _make_universe(2)
+        symbol = next(iter(universe))
+        current_prices = {
+            name: series[-1][1] for name, series in prices.items()
+        }
+        current_prices[symbol] += Decimal("1")
+        orch = TradingOrchestrator(
+            OrchestratorConfig(), families=[]
+        )
+        orch.initialize(PaperTradingEngine(initial_cash=Decimal("1000000")))
+
+        with pytest.raises(ValueError, match="latest point-in-time close"):
+            orch.run_day(
+                AS_OF,
+                prices,
+                universe,
+                current_prices,
+                instrument_ids=_instrument_ids(universe),
+            )
+
     def test_non_decimal_or_non_positive_current_price_is_rejected(self):
         prices, universe = _make_universe(2)
         orch = TradingOrchestrator(OrchestratorConfig(), families=[])
