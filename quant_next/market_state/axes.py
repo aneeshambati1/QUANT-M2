@@ -231,16 +231,16 @@ def compute_market_state_axes(
             if previous > 0:
                 returns[values[index][0]] = current / previous - 1.0
         daily_by_id[instrument_id] = returns
-    price_date_sets = [set(values.keys()) for values in price_maps.values()]
-    common_price_dates = (
-        sorted(set.intersection(*price_date_sets))
-        if len(price_date_sets) >= minimum_cross_section else []
-    )
+    # Use the union of exchange sessions, then calculate each cross-section
+    # from securities that have both endpoint observations. This avoids one
+    # missing or newly listed instrument deleting every other security's date.
+    all_sessions = sorted(set().union(*(set(items.keys()) for items in price_maps.values())))
     dispersion_history: list[float] = []
-    if len(common_price_dates) >= 21:
-        for end_idx in range(21, len(common_price_dates) + 1, 5):
-            start_day = common_price_dates[end_idx - 21]
-            end_day = common_price_dates[end_idx - 1]
+    cross_dispersion = None
+    if len(all_sessions) >= 21:
+        for end_idx in range(21, len(all_sessions) + 1, 5):
+            start_day = all_sessions[end_idx - 21]
+            end_day = all_sessions[end_idx - 1]
             cross_returns = [
                 prices[end_day] / prices[start_day] - 1.0
                 for prices in price_maps.values()
@@ -250,46 +250,71 @@ def compute_market_state_axes(
                 value = _sample_std(cross_returns)
                 if value is not None:
                     dispersion_history.append(value)
-        start_day = common_price_dates[-21]
-        end_day = common_price_dates[-1]
+        start_day = all_sessions[-21]
+        end_day = all_sessions[-1]
         current_returns = [
             prices[end_day] / prices[start_day] - 1.0
             for prices in price_maps.values()
             if start_day in prices and end_day in prices and prices[start_day] > 0
         ]
-        cross_dispersion = _sample_std(current_returns)
-    else:
-        cross_dispersion = None
+        if len(current_returns) >= minimum_cross_section:
+            cross_dispersion = _sample_std(current_returns)
 
-    daily_date_sets = [set(values.keys()) for values in daily_by_id.values()]
-    common_daily_dates = (
-        sorted(set.intersection(*daily_date_sets))
-        if len(daily_date_sets) >= minimum_cross_section else []
+    # Pairwise correlation is quadratic in universe size. Use all eligible
+    # instruments up to 200; above that, use a stable evenly spaced sample
+    # sorted by canonical UUID. The deterministic sample is clearly flagged.
+    eligible_ids = sorted(
+        (instrument_id for instrument_id, returns in daily_by_id.items() if len(returns) >= 20),
+        key=str,
     )
+    max_correlation_instruments = 200
+    sampled_for_correlation = len(eligible_ids) > max_correlation_instruments
+    if sampled_for_correlation:
+        last_index = len(eligible_ids) - 1
+        selected_ids = [
+            eligible_ids[round(i * last_index / (max_correlation_instruments - 1))]
+            for i in range(max_correlation_instruments)
+        ]
+    else:
+        selected_ids = eligible_ids
+
     pairwise_corr = []
-    if len(common_daily_dates) >= 63:
-        selected_dates = common_daily_dates[-63:]
-        for left_id, right_id in combinations(daily_by_id.keys(), 2):
-            left = [daily_by_id[left_id][day] for day in selected_dates]
-            right = [daily_by_id[right_id][day] for day in selected_dates]
-            corr = _pearson(left, right)
-            if corr is not None:
-                pairwise_corr.append(corr)
+    for left_id, right_id in combinations(selected_ids, 2):
+        common_days = sorted(set(daily_by_id[left_id]) & set(daily_by_id[right_id]))
+        if len(common_days) < 20:
+            continue
+        selected_days = common_days[-63:]
+        left = [daily_by_id[left_id][day] for day in selected_days]
+        right = [daily_by_id[right_id][day] for day in selected_days]
+        corr = _pearson(left, right)
+        if corr is not None:
+            pairwise_corr.append(corr)
 
     disp_rank = (
         _percentile_rank(cross_dispersion, dispersion_history)
         if cross_dispersion is not None else None
     )
-    if disp_rank is not None and pairwise_corr and len(clean) >= minimum_cross_section:
+    if disp_rank is not None and pairwise_corr and len(selected_ids) >= minimum_cross_section:
         corr_mean = sum(pairwise_corr) / len(pairwise_corr)
+        corr_uncertainty = 1.0 - min(
+            1.0, len(selected_ids) / max(minimum_cross_section * 2, 1)
+        )
+        quality_flags = (
+            ("pairwise_correlation_uses_deterministic_200_instrument_sample",)
+            if sampled_for_correlation else ()
+        )
         dispersion_corr = AxisEstimate(
             value=_d(0.5 * disp_rank + 0.5 * (1.0 - (corr_mean + 1.0) / 2.0)),
-            uncertainty=_d(1.0 - min(1.0, len(pairwise_corr) / max(minimum_cross_section * 5, 1))),
+            uncertainty=_d(max(
+                corr_uncertainty,
+                0.25 if sampled_for_correlation else 0.0,
+            )),
             sample_count=len(pairwise_corr),
-            quality_flags=(),
+            quality_flags=quality_flags,
             components=(
                 ("dispersion_percentile", _d(disp_rank)),
                 ("average_pairwise_correlation_rescaled", _d((corr_mean + 1.0) / 2.0)),
+                ("correlation_instrument_sample_count", Decimal(len(selected_ids))),
             ),
         )
     else:
