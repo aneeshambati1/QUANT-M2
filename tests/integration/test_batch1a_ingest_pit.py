@@ -1,4 +1,4 @@
- """Batch 1A REAL DuckDB PIT-store integration (auto-skipped when duckdb absent)."""
+"""Batch 1A REAL DuckDB PIT-store integration (auto-skipped when duckdb absent)."""
 import pytest
 from datetime import date, datetime, timezone
 duckdb=pytest.importorskip("duckdb")
