@@ -62,6 +62,7 @@ class TradingOrchestrator:
                 adjusted_prices: Dict[str, list],
                 universe: set,
                 current_prices: Dict[str, Decimal],
+                instrument_ids: Optional[Dict[str, UUID]] = None,
                 ) -> Dict[str, Any]:
         if self._engine is None:
             raise RuntimeError("Must call initialize() before run_day()")
@@ -78,7 +79,16 @@ class TradingOrchestrator:
 
         # Step 2: Discovery (sector_map passed through for T1 Rotation)
         all_signals: List[DiscoverySignal] = []
-        md = {"adjusted_prices": adjusted_prices, "universe": universe}
+        if universe and instrument_ids is None:
+            raise ValueError(
+                "instrument_ids are required for non-empty discovery universes; "
+                "provide IDs from the PIT security master"
+            )
+        md = {
+            "adjusted_prices": adjusted_prices,
+            "universe": universe,
+            "instrument_ids": instrument_ids or {},
+        }
         if self.sector_map:
             md["sector_map"] = self.sector_map
         for family in self.families:
