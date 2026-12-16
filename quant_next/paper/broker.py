@@ -54,6 +54,7 @@ class PaperBrokerConfig:
     # An explicit effective-dated fee schedule is required for production-grade
     # paper evidence. No statutory rates are bundled or assumed here.
     fee_schedule: Optional[FeeSchedule] = None
+    product_type: str = "cash_delivery"
     require_reconciled_fee_schedule: bool = False
     minimum_fee_schedule_grade: FeeScheduleGrade = FeeScheduleGrade.UNVERIFIED
     
@@ -98,7 +99,8 @@ class PaperBroker:
                      reference_price: Decimal,
                      daily_volume: int,
                      volatility: Decimal,
-                     trade_date: Optional[date] = None) -> Dict:
+                     trade_date: Optional[date] = None,
+                     exchange: Optional[str] = None) -> Dict:
         """Simulate order fill.
         
         Args:
@@ -175,6 +177,17 @@ class PaperBroker:
         # present. In required mode, missing/unreconciled schedules fail closed.
         fee_metadata: Dict[str, object]
         configured_schedule = self.config.fee_schedule
+        if configured_schedule is not None:
+            if not exchange or not exchange.strip():
+                return self._no_fill("Instrument exchange is required for configured fee schedule")
+            if configured_schedule.exchange.strip().upper() != exchange.strip().upper():
+                return self._no_fill(
+                    f"Fee schedule exchange {configured_schedule.exchange} does not match instrument exchange {exchange}"
+                )
+            if configured_schedule.product_type != self.config.product_type:
+                return self._no_fill(
+                    f"Fee schedule product {configured_schedule.product_type} does not match configured product {self.config.product_type}"
+                )
         if self.config.require_reconciled_fee_schedule:
             if configured_schedule is None:
                 return self._no_fill("Broker-reconciled fee schedule is required")
