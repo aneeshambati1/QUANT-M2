@@ -133,7 +133,7 @@ class MomentumFamily(DiscoveryFamily):
 
             signals.append(DiscoverySignal(
                 signal_id=uuid4(),
-                security_id=instrument_uuid
+                security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
                 signal_strength=strength,
