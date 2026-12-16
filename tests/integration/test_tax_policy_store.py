@@ -1,5 +1,6 @@
 """Durable tax-policy registry round-trip tests."""
 from datetime import date, datetime, timezone
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -124,15 +125,12 @@ def test_tax_policy_registry_rejects_lower_revision_after_restart(tmp_path):
         reopened = PersistentPITStore(tmp_path / "pit")
         try:
             restored = TaxPolicyRegistry(store=reopened)
-            lower = policy()
-            lower = TaxPolicy(
-                **{
-                    **lower.__dict__,
-                    "policy_id": "listed-equity-2024-v0",
-                    "revision_number": 0,
-                }
+            lower = replace(
+                policy(),
+                policy_id="listed-equity-2024-v0",
+                revision_number=1,
             )
-            with pytest.raises(ValueError, match="revision_number must be positive"):
+            with pytest.raises(ValueError, match="revision_number must increase"):
                 restored.register(lower)
         finally:
             reopened.close()
