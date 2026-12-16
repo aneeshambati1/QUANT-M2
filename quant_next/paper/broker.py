@@ -5,11 +5,15 @@ from decimal import Decimal
 from typing import Dict, Optional, List, Tuple
 from uuid import UUID
 from dataclasses import dataclass
+from datetime import date
 import random
 import logging
 
 from quant_next.execution.events import OrderSide, OrderType, OrderStatus
 from quant_next.execution.simulator import ExecutionSimulator, SimulatorConfig
+from quant_next.accounting.fee_schedule import (
+    FeeSchedule, FeeScheduleError, FeeScheduleGrade, FeeSide,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +50,13 @@ class PaperBrokerConfig:
     
     # Fees
     brokerage_rate: Decimal = Decimal('0.0003')   # 3 bps
-    min_brokerage: Decimal = Decimal('20')        # ₹20 minimum
+    min_brokerage: Decimal = Decimal('20')        # Legacy estimate only
+    
+    # An explicit effective-dated fee schedule is required for production-grade
+    # paper evidence. No statutory rates are bundled or assumed here.
+    fee_schedule: Optional[FeeSchedule] = None
+    require_reconciled_fee_schedule: bool = False
+    minimum_fee_schedule_grade: FeeScheduleGrade = FeeScheduleGrade.UNVERIFIED
     
     # Random seed for reproducibility
     random_seed: Optional[int] = 0
@@ -88,7 +98,8 @@ class PaperBroker:
                      limit_price: Optional[Decimal],
                      reference_price: Decimal,
                      daily_volume: int,
-                     volatility: Decimal) -> Dict:
+                     volatility: Decimal,
+                     trade_date: Optional[date] = None) -> Dict:
         """Simulate order fill.
         
         Args:
@@ -161,14 +172,64 @@ class PaperBroker:
             if side == OrderSide.SELL and fill_price < limit_price:
                 return self._no_fill("Sell limit not marketable after execution costs")
 
-        # Calculate fees
-        fees = self._calculate_fees(fill_quantity, fill_price)
-        
+        # Calculate fees from a caller-supplied, effective-dated schedule when
+        # present. In required mode, missing/unreconciled schedules fail closed.
+        fee_metadata: Dict[str, object]
+        configured_schedule = self.config.fee_schedule
+        if self.config.require_reconciled_fee_schedule:
+            if configured_schedule is None:
+                return self._no_fill("Broker-reconciled fee schedule is required")
+            if trade_date is None:
+                return self._no_fill("Trade date is required for effective-dated charges")
+            if configured_schedule.grade.rank < FeeScheduleGrade.BROKER_RECONCILED.rank:
+                return self._no_fill("Fee schedule is not broker-reconciled")
+        if configured_schedule is not None:
+            if trade_date is None:
+                return self._no_fill("Trade date is required for configured fee schedule")
+            try:
+                breakdown = configured_schedule.calculate(
+                    side=FeeSide.BUY if side is OrderSide.BUY else FeeSide.SELL,
+                    trade_date=trade_date,
+                    quantity=fill_quantity,
+                    price=fill_price,
+                    minimum_grade=self.config.minimum_fee_schedule_grade,
+                )
+            except FeeScheduleError as exc:
+                return self._no_fill(f"Fee schedule rejected fill: {exc}")
+            fees = breakdown.total
+            fee_metadata = {
+                "fee_model": "effective_dated_schedule",
+                "fee_breakdown": breakdown.as_metadata(),
+            }
+        else:
+            fees = self._calculate_fees(fill_quantity, fill_price)
+            fee_metadata = {
+                "fee_model": "legacy_simplified_estimate",
+                "fee_breakdown": {
+                    "schedule_id": "legacy-simplified-estimate",
+                    "schedule_grade": "unverified",
+                    "exchange": "unknown",
+                    "side": side.value,
+                    "trade_date": trade_date.isoformat() if trade_date else None,
+                    "quantity": str(fill_quantity),
+                    "price": str(fill_price),
+                    "total": str(fees),
+                    "lines": [{
+                        "code": "legacy_estimate",
+                        "amount": str(fees),
+                        "source_ref": "paper-broker-config-approximation",
+                        "basis": "aggregate_estimate",
+                        "effective_from": None,
+                    }],
+                },
+            }
+
         result = {
             'filled': True,
             'fill_quantity': fill_quantity,
             'fill_price': fill_price,
             'fees': fees,
+            **fee_metadata,
             'is_partial': fill_quantity < quantity,
             'slippage': abs(fill_price - reference_price),
             'reference_price': reference_price
