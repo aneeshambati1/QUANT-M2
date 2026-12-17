@@ -32,7 +32,8 @@ class OrderManager:
                     order_type: OrderType, quantity: Decimal,
                     price: Optional[Decimal] = None,
                     time_in_force: str = "DAY",
-                    client_order_id: Optional[str] = None) -> UUID:
+                    client_order_id: Optional[str] = None,
+                    created_at: Optional[datetime] = None) -> UUID:
         """Create a new order.
         
         Args:
@@ -75,6 +76,13 @@ class OrderManager:
         ):
             raise OrderError("client_order_id must be a non-empty string or None")
 
+        if created_at is not None and (
+            not isinstance(created_at, datetime)
+            or created_at.tzinfo is None
+            or created_at.utcoffset() is None
+        ):
+            raise OrderError("created_at must be a timezone-aware datetime or None")
+
         # Generate client order ID if not provided
         if client_order_id is None:
             prefix = f"{side.value[0].upper()}{order_type.value[0].upper()}"
@@ -87,7 +95,7 @@ class OrderManager:
         event = OrderCreatedEvent(
             event_id=uuid4(),
             event_type=EventType.ORDER_CREATED,
-            timestamp=datetime.now(timezone.utc),
+            timestamp=created_at or datetime.now(timezone.utc),
             order_id=order_id,
             security_id=security_id,
             sequence_number=0,  # Will be assigned by store
