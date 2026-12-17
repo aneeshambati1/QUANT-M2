@@ -74,6 +74,7 @@ class PaperTradingEngine:
         broker_config: Optional[PaperBrokerConfig] = None,
         execution_journal_path: Optional[str] = None,
         security_symbol_resolver: Optional[Callable[[UUID], str]] = None,
+        opening_account_snapshot=None,
     ):
         self._execution_journal_path = execution_journal_path
         self._security_symbol_resolver = security_symbol_resolver
@@ -81,6 +82,7 @@ class PaperTradingEngine:
             initial_cash=initial_cash,
             execution_journal_path=execution_journal_path,
             security_symbol_resolver=security_symbol_resolver,
+            opening_account_snapshot=opening_account_snapshot,
         )
         self.broker = PaperBroker(config=broker_config)
         self.mtm_calculator = DailyMTMCalculator(
@@ -90,7 +92,9 @@ class PaperTradingEngine:
         )
         
         # State
-        self._current_date: Optional[date] = None
+        self._current_date: Optional[date] = (
+            opening_account_snapshot.as_of if opening_account_snapshot is not None else None
+        )
         self._security_prices: Dict[UUID, Decimal] = {}
         self._security_bids: Dict[UUID, Decimal] = {}
         self._security_asks: Dict[UUID, Decimal] = {}
