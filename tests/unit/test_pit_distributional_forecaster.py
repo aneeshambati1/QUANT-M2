@@ -153,7 +153,12 @@ def test_exact_reviewer_attestation_can_approve_only_the_frozen_model_report():
     forecast = _predict(model, approval)
     assert forecast.horizon(21).calibration.calibrated is True
     assert forecast.horizon(21).calibration.method.endswith(approval.reviewer_ref)
-    assert forecast.allocation_eligibility(21, minimum_calibration_samples=40)[0]
+    eligible, reason = forecast.allocation_eligibility(
+        21, minimum_calibration_samples=40
+    )
+    # Reviewer attestation does not bypass independent numerical quality gates.
+    assert eligible is False
+    assert reason != "forecast calibration is not approved"
 
 
 def test_approval_for_another_model_or_report_is_rejected():
@@ -195,7 +200,7 @@ def test_forecast_cutoff_must_follow_holdout_and_feature_snapshot_cannot_be_futu
     )
     with pytest.raises(ValueError, match="must follow the frozen evaluation window"):
         model.predict(
-            **args,
+            **{**args, "feature_as_of": model.evaluation_end},
             cutoff_at=datetime.combine(model.evaluation_end, datetime.min.time(), tzinfo=timezone.utc),
         )
     with pytest.raises(ValueError, match="no later than forecast cutoff"):
