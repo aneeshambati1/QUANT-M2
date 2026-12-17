@@ -213,6 +213,7 @@ def test_uncalibrated_forecast_never_reaches_order_submission():
             quotes=(quote,),
             forecasts=(forecast,),
             return_panel=panel,
+            sector_by_security={security_id: "TECH"},
         )
     assert engine.portfolio.order_manager.get_active_orders() == []
 
@@ -233,6 +234,7 @@ def test_duplicate_same_session_cycle_is_rejected():
             quotes=(quote,),
             forecasts=(forecast,),
             return_panel=panel,
+            sector_by_security={security_id: "TECH"},
         )
 
 
@@ -306,6 +308,7 @@ def test_run_cycle_rejects_malformed_metadata_before_mutating_engine():
             quotes=(quote,),
             forecasts=(forecast,),
             return_panel=panel,
+            sector_by_security={security_id: "TECH"},
             tax_cost_rate_on_sales={security_id: Decimal("NaN")},
         )
     assert engine._current_date is None
