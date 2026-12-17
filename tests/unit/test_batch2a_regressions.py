@@ -87,7 +87,7 @@ class TestD2NAVIdentity:
         self.cash.record_purchase(Decimal('40000'), date(2026, 1, 1), date(2026, 1, 5))
         sec = uuid4()
         self.tax.acquire(sec, date(2026, 1, 1), Decimal('55'), Decimal('1000'))
-        self.nav.update_accruals(Decimal('500'), Decimal('1500'))
+        self.nav.update_accruals(Decimal('500'), Decimal('1500'), effective_date=date(2026, 1, 1))
         snap = self.nav.calculate_nav(date(2026, 1, 2), {sec: Decimal('55')})
         assert snap.nav == Decimal('158000')
         assert self.nav.validate_nav_components(snap) == []
@@ -123,11 +123,11 @@ class TestD2NAVIdentity:
         assert s_trade.nav == s_settle.nav == Decimal('105994')
 
     def test_accrual_creation_and_payment_no_double_count(self):
-        self.nav.update_accruals(Decimal('0'), Decimal('1000'))
+        self.nav.update_accruals(Decimal('0'), Decimal('1000'), effective_date=date(2026, 1, 1))
         s1 = self.nav.calculate_nav(date(2026, 1, 1), {})
         assert s1.nav == Decimal('99000')
         self.cash.record_tax_payment(Decimal('1000'), date(2026, 1, 2))
-        self.nav.update_accruals(Decimal('0'), Decimal('0'))
+        self.nav.update_accruals(Decimal('0'), Decimal('0'), effective_date=date(2026, 1, 2))
         s2 = self.nav.calculate_nav(date(2026, 1, 2), {})
         assert s2.nav == Decimal('99000')
 
