@@ -23,7 +23,10 @@ quant-m2-backtest \
 
 The command validates a prepared JSON bundle, requires ADV for every security,
 checks the supplied exchange calendar and a complete consecutive sequence of
-decision sessions, creates a reproducibility manifest, and executes the
+decision sessions, all return-observation dates and gap-free return history
+against the exchange calendar, and the configured minimum history. It checks
+quote/forecast freshness and forecast allocation eligibility before opening
+the trial ledger. It creates a reproducibility manifest and executes the
 pre-registered AUM x cost grid. Each grid cell is appended to the durable
 SQLite trial ledger before execution and receives its own paper execution
 journal. The report stores the exact input bundle SHA-256 and ledger
@@ -162,11 +165,13 @@ Git commit SHA. Decimal amounts/returns should be strings.
 }
 ~~~
 
-The example shows one of at least two required sessions. A runnable file
-contains every decision session in a consecutive slice of the supplied
-exchange calendar, full quote/forecast/return coverage on every session,
+The example shows one of at least two required sessions and abbreviates the
+return history. A runnable file's exchange calendar must cover the full
+lookback plus every decision session. It contains every decision session in a
+consecutive slice of that calendar, full quote/forecast/return coverage on every session,
 source-backed ADV and dated market restrictions, explicit tax estimates for
-every instrument, and all required metadata. Same-day quotes, restrictions and
+every instrument, timestamped return rows across at least the configured
+minimum history (252 by default), and all required metadata. Same-day quotes, restrictions and
 forecasts must have publication/ingestion timestamps no later than the
 decision cutoff. The hash and grade are provenance fields, not independent
 proof that a supplied calendar is official or complete.

@@ -21,9 +21,14 @@ SECURITY = UUID(int=1)
 def _cycle(day: date) -> dict:
     cutoff = datetime.combine(day, datetime.min.time(), tzinfo=IST).replace(hour=15)
     decision = datetime.combine(day, datetime.min.time(), tzinfo=IST).replace(hour=15, minute=30)
+    history_dates = []
+    cursor = day - timedelta(days=1)
+    while len(history_dates) < 8:
+        if cursor.weekday() < 5:
+            history_dates.append(cursor)
+        cursor -= timedelta(days=1)
     history = []
-    for offset in range(8, 0, -1):
-        d = day - timedelta(days=offset)
+    for d in sorted(history_dates):
         history.append({
             "session_date": d.isoformat(),
             "cash_return": "0",
@@ -119,6 +124,14 @@ def _meta(day: date) -> dict:
 
 def _document() -> dict:
     days = (date(2025, 1, 10), date(2025, 1, 13))
+    calendar_days = tuple(
+        date.fromisoformat(value)
+        for value in (
+            "2024-12-31", "2025-01-01", "2025-01-02", "2025-01-03",
+            "2025-01-06", "2025-01-07", "2025-01-08", "2025-01-09",
+            "2025-01-10", "2025-01-13",
+        )
+    )
     return {
         "schema_version": 1,
         "experiment": {
@@ -138,12 +151,12 @@ def _document() -> dict:
             "grade": "SYNTHETIC_FIXTURE",
             "sha256": hashlib.sha256(
                 json.dumps(
-                    [d.isoformat() for d in days],
+                    [d.isoformat() for d in calendar_days],
                     separators=(",", ":"),
                     ensure_ascii=True,
                 ).encode("utf-8")
             ).hexdigest(),
-            "sessions": [d.isoformat() for d in days],
+            "sessions": [d.isoformat() for d in calendar_days],
         },
         "aum_levels": ["1000000", "2000000"],
         "cost_multipliers": ["1", "2", "3"],
@@ -198,7 +211,10 @@ def test_historical_bundle_rejects_non_chronological_sessions(tmp_path):
 
 def test_historical_bundle_rejects_calendar_gaps(tmp_path):
     data = _document()
-    data["exchange_calendar"]["sessions"].insert(1, "2025-01-11")
+    data["exchange_calendar"]["sessions"].insert(
+        data["exchange_calendar"]["sessions"].index("2025-01-13"),
+        "2025-01-11",
+    )
     data["exchange_calendar"]["sha256"] = hashlib.sha256(
         json.dumps(
             data["exchange_calendar"]["sessions"],
@@ -269,7 +285,11 @@ def test_backtest_cli_wires_bundle_grid_and_atomic_report(tmp_path, monkeypatch)
             return _FakeGridReport(results=(), failures=(), trial_count=6)
 
     monkeypatch.setattr(backtest_cli, "CanonicalEngineBacktester", FakeBacktester)
-    monkeypatch.setattr(backtest_cli, "load_paper_bot_config", lambda _path: object())
+    from quant_next.bot.paper_bot import PaperBotConfig
+    monkeypatch.setattr(
+        backtest_cli, "load_paper_bot_config",
+        lambda _path: PaperBotConfig(minimum_history_sessions=8),
+    )
 
     code = main([
         "--bundle", str(bundle_path),
@@ -317,3 +337,34 @@ def test_historical_bundle_rejects_missing_tax_estimates(tmp_path):
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(HistoricalBacktestBundleError, match="tax-on-sale estimates"):
         load_historical_backtest_bundle(path)
+
+
+
+def test_historical_bundle_rejects_unknown_return_availability(tmp_path):
+    data = _document()
+    data["sessions"][0]["paper_cycle"]["return_panel"]["observations"][0]["available_at"] = None
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="unknown availability"):
+        load_historical_backtest_bundle(path)
+
+
+def test_historical_bundle_rejects_return_observation_outside_calendar(tmp_path):
+    data = _document()
+    data["sessions"][0]["paper_cycle"]["return_panel"]["observations"][0]["session_date"] = "2024-12-30"
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="absent from exchange_calendar"):
+        load_historical_backtest_bundle(path)
+
+
+def test_paper_config_preflight_rejects_insufficient_history(tmp_path):
+    from quant_next.bot.paper_bot import PaperBotConfig
+    from quant_next.evaluation.backtest_cli import _validate_sessions_for_bot_config
+
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(_document()), encoding="utf-8")
+    bundle, _ = load_historical_backtest_bundle(path)
+    config = PaperBotConfig(minimum_history_sessions=9)
+    with pytest.raises(HistoricalBacktestBundleError, match="required by the paper scenario engine"):
+        _validate_sessions_for_bot_config(bundle["sessions"], config)

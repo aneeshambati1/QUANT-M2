@@ -251,6 +251,33 @@ def load_historical_backtest_bundle(path: str | Path) -> tuple[dict, str]:
     if indexes != list(range(indexes[0], indexes[0] + len(indexes))):
         raise HistoricalBacktestBundleError("sessions has gaps against exchange_calendar; incomplete periods are rejected")
 
+    # Return history must be a known, gap-free slice of the same exchange calendar.
+    for session_index, session in enumerate(sessions):
+        panel = session.return_panel
+        panel_dates = tuple(row.session_date for row in panel.observations)
+        unknown_rows = [
+            row.session_date.isoformat() for row in panel.observations
+            if row.available_at is None
+        ]
+        if unknown_rows:
+            raise HistoricalBacktestBundleError(
+                f"sessions[{session_index}] has return rows with unknown availability timestamps: "
+                + ", ".join(unknown_rows[:10])
+            )
+        missing_panel_dates = [
+            day.isoformat() for day in panel_dates if day not in calendar_idx
+        ]
+        if missing_panel_dates:
+            raise HistoricalBacktestBundleError(
+                f"sessions[{session_index}] return observations are absent from exchange_calendar: "
+                + ", ".join(missing_panel_dates[:10])
+            )
+        panel_indexes = [calendar_idx[day] for day in panel_dates]
+        if panel_indexes != list(range(panel_indexes[0], panel_indexes[0] + len(panel_indexes))):
+            raise HistoricalBacktestBundleError(
+                f"sessions[{session_index}] return panel has missing exchange sessions"
+            )
+
     # Pin evaluation metadata and the exact input bytes in each trial manifest.
     manifest.parameters = {
         **dict(manifest.parameters),
@@ -266,6 +293,41 @@ def load_historical_backtest_bundle(path: str | Path) -> tuple[dict, str]:
         "sessions": sessions,
         "exchange_calendar": calendar_meta,
     }, digest
+
+
+def _validate_sessions_for_bot_config(sessions, config) -> None:
+    """Reject sessions the configured paper engine cannot safely consume."""
+    for index, session in enumerate(sessions):
+        label = f"sessions[{index}]"
+        panel_age = session.decision_at - session.return_panel.cutoff_at
+        if panel_age < 0 or panel_age > config.max_panel_age:
+            raise HistoricalBacktestBundleError(f"{label} PIT return panel is future-dated or stale")
+        if len(session.return_panel.observations) < config.minimum_history_sessions:
+            raise HistoricalBacktestBundleError(
+                f"{label} has {len(session.return_panel.observations)} return observations; "
+                f"{config.minimum_history_sessions} required by the paper scenario engine"
+            )
+        for quote in session.quotes:
+            age = session.decision_at - quote.timestamp
+            if age < 0 or age > config.max_quote_age:
+                raise HistoricalBacktestBundleError(
+                    f"{label} quote for {quote.symbol} is future-dated or stale"
+                )
+        for forecast in session.forecasts:
+            age = session.decision_at - forecast.cutoff_at
+            if age < 0 or age > config.max_forecast_age:
+                raise HistoricalBacktestBundleError(
+                    f"{label} forecast for {forecast.instrument_id} is future-dated or stale"
+                )
+            eligible, reason = forecast.allocation_eligibility(
+                config.horizon_sessions,
+                minimum_calibration_samples=config.minimum_calibration_samples,
+                maximum_ood_score=config.maximum_ood_score,
+            )
+            if not eligible:
+                raise HistoricalBacktestBundleError(
+                    f"{label} forecast for {forecast.instrument_id} is not allocation eligible: {reason}"
+                )
 
 
 def _write_atomic(path: Path, value: dict) -> None:
@@ -301,11 +363,13 @@ def main(argv: list[str] | None = None) -> int:
     ledger = None
     try:
         bundle, input_hash = load_historical_backtest_bundle(args.bundle)
+        bot_config = load_paper_bot_config(args.bot_config)
+        _validate_sessions_for_bot_config(bundle["sessions"], bot_config)
         ledger = SQLiteTrialLedger(args.trial_ledger)
         runner = CanonicalEngineBacktester(
             trial_ledger=ledger,
             broker_config=PaperBrokerConfig(),
-            bot_config=load_paper_bot_config(args.bot_config),
+            bot_config=bot_config,
             execution_journal_dir=args.journal_dir,
         )
         result = runner.run_grid(
