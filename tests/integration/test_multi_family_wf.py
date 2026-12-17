@@ -124,3 +124,31 @@ def test_walk_forward_uses_only_supplied_exchange_sessions():
         assert all(day in sessions for day in window)
         assert all(day.weekday() < 5 for day in window)
         assert len(window) == 5
+
+
+def test_walk_forward_does_not_convert_failed_split_into_zero_return(monkeypatch):
+    from quant_next.evaluation import multi_family_wf
+
+    validator = MultiFamilyWalkForwardValidator(
+        families=[MomentumFamily()], train_days=10, test_days=5, step_days=5,
+    )
+
+    def fail_simulation(*args, **kwargs):
+        raise ValueError("synthetic simulation failure")
+
+    monkeypatch.setattr(multi_family_wf.SimulationHarness, "run", fail_simulation)
+
+    start = date(2026, 2, 2)
+    with pytest.raises(RuntimeError, match="walk-forward split simulation failed"):
+        validator._run_split(
+            [MomentumFamily()],
+            {},
+            set(),
+            start,
+            start,
+            Decimal("1000000"),
+            {},
+            {},
+            {},
+            [start],
+        )
