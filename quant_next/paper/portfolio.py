@@ -1,6 +1,6 @@
 """Virtual portfolio management for paper trading."""
 
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple, Any, Callable
@@ -264,6 +264,12 @@ class PaperPortfolio:
             ):
                 raise ValueError("security_prices values must be positive finite Decimals")
         valuation_date = as_of or self._valuation_date or date.today()
+        submitted_at = datetime.combine(
+            valuation_date,
+            time(15, 30),
+            tzinfo=ZoneInfo("Asia/Kolkata"),
+        )
+        created_at = submitted_at - timedelta(microseconds=1)
 
         # First create a non-routable CREATED order. Risk must approve it
         # before OrderSubmittedEvent can exist.
@@ -272,7 +278,8 @@ class PaperPortfolio:
             side=side_enum,
             order_type=type_enum,
             quantity=quantity,
-            price=price if type_enum == OrderType.LIMIT else None
+            price=price if type_enum == OrderType.LIMIT else None,
+            created_at=created_at,
         )
         order_state = self.order_manager.get_order(order_id)
         auth = self.risk_authority.authorize_order(
@@ -299,7 +306,8 @@ class PaperPortfolio:
                 side=side_enum,
                 order_type=type_enum,
                 quantity=approved_quantity,
-                price=price if type_enum == OrderType.LIMIT else None
+                price=price if type_enum == OrderType.LIMIT else None,
+                created_at=created_at,
             )
             replacement_state = self.order_manager.get_order(replacement_id)
             replacement_auth = self.risk_authority.authorize_order(
@@ -328,11 +336,6 @@ class PaperPortfolio:
         self._authorized_order_quantities[order_id] = approved_quantity
         self._order_limit_prices[order_id] = (
             price if type_enum == OrderType.LIMIT else None
-        )
-        submitted_at = datetime.combine(
-            valuation_date,
-            time(15, 30),
-            tzinfo=ZoneInfo("Asia/Kolkata"),
         )
         self.order_manager.submit_order(order_id, submitted_at=submitted_at)
         logger.info(
