@@ -4,7 +4,7 @@ Last reviewed: 2026-12-17
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `406daf16c071fa0b9091161eb595625f85880c86`
+Latest code-tested head: `25f6ec42d8242ed4be68be38bef2a5ff6a90da3b`
 
 ## Evidence policy
 
@@ -20,9 +20,9 @@ Latest code-tested head: `406daf16c071fa0b9091161eb595625f85880c86`
 
 <badge color="success">Latest full suite passed</badge>
 
-At code head `406daf16c071fa0b9091161eb595625f85880c86`, GitHub Actions push run [`50096885065`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50096885065) completed successfully on 17 December 2026:
+At code head `25f6ec42d8242ed4be68be38bef2a5ff6a90da3b`, GitHub Actions push run [`50097306549`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50097306549) completed successfully on 17 December 2026:
 
-- Full regression suite: **1,638 passed, 1 skipped**.
+- Full regression suite: **1,641 passed, 1 skipped**.
 - Critical risk/execution suite: **83 passed**.
 - Cash point-in-time projections do not mutate cached current buying power; withdrawals recheck cash against the configured current valuation clock.
 - Opening-account restore rejects future-dated cash transactions, restrictions, acquisitions and disposals, and rejects missing/duplicate acquisition-history records even when snapshot checksums are recomputed.
@@ -37,6 +37,7 @@ At code head `406daf16c071fa0b9091161eb595625f85880c86`, GitHub Actions push run
 - Promotion evidence fingerprints now include all reported metrics, code identity, holdout timing, paper-session counts, operational incidents, and effective policy thresholds.
 - An append-only single-use sealed-holdout registry binds frozen snapshot and manifest digests to exactly one evaluation result and its timestamps. Promotion review reconciles the registry with the append-only trial ledger; a caller-provided `holdout_reused` flag alone is insufficient.
 - Walk-forward split failures now abort validation rather than becoming zero-return observations. Exchange-session calendars must be strictly increasing and unique, and validator configuration rejects empty/duplicate families and non-positive window sizes.
+- Distributional forecasts now require strict UUID/date/collection contracts, and allocation eligibility is restricted to `verified_pit` data; reconstructed and conservative-lag forecasts remain research-only.
 - MarketStateAxes direct construction validates its cutoff and typed axis contracts. The legacy optimizer validates financial/universe inputs, and the orchestrator omits unavailable volatility measurements rather than passing `None` as a risk input.
 - Active pending-sell reservations, fail-closed historical NAV quantity selection, effective-dated accruals, exchange-local fill-date reconstruction, orphan fill-override rejection, and first-paper-account preflight remain included.
 
@@ -89,7 +90,7 @@ These are synthetic/unit/integration validation results. They do not establish l
 | Market feed validation boundary | `ProductionFeedAdapter` rejects stale/future/naive, invalid, duplicate and out-of-order ticks, tracks monotonic heartbeat, applies tick-rate limits and bounded reconnect attempts | Guard only; no licensed NSE/BSE quote-grade feed is configured. NSE RSS is explicitly research-only and timestamps local receipt, not exchange event time. |
 | AI provider transport | Gemini key is sent in `x-goog-api-key` header; bounded retry/circuit breaker/response size/cache; invalid or out-of-range sentiment rejected | No source verification, model/training provenance, token-cost budget or QUANT_ONLY fallback yet. |
 | Paper optimizer constraints | No fixed default stock-count cap; paper optimizer derives position, sector, gross-exposure/cash constraints from active independent RiskAuthority hard limits and fails closed if required policy is missing | Research solver remains bounded coordinate search; default risk policy is a placeholder requiring separate review/approval, not permission for real-money use. |
-| CI and hygiene | Separate safety and full-suite GitHub Actions jobs; repaired reported committed indentation artifact; zero-trade runner and ResourceWarning regression tests corrected | Latest exact-head CI green: 1,638 passed, 1 skipped; 83 critical risk/execution tests passed. Remaining work is listed in the open-boundary and roadmap sections; this is not a live-trading approval.
+| CI and hygiene | Separate safety and full-suite GitHub Actions jobs; repaired reported committed indentation artifact; zero-trade runner and ResourceWarning regression tests corrected | Latest exact-head CI green: 1,641 passed, 1 skipped; 83 critical risk/execution tests passed. Remaining work is listed in the open-boundary and roadmap sections; this is not a live-trading approval.
 
 
 | Session-recovery safety | Manifest records running/completed/failed/acknowledged attempt state; duplicate replay is blocked after an interrupted attempt; operator acknowledgement checks journal reconciliation and event-delivery failures; active paper orders require explicit cancellation; persistent risk halt remains independent; cancellation events use timezone-aware UTC timestamps | Tests cover unresolved attempt blocking, no-replay acknowledgement, active-order cancellation and halt preservation. Operator must manually review partial session effects; this does not create a complete portfolio snapshot. |
