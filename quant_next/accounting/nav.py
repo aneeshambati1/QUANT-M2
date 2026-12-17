@@ -187,16 +187,13 @@ class NAVCalculator:
         # NAV reconstruction after the PositionHistory coverage gate passes.
         if position_quantities is None:
             quantities = {
-                lot.security_id: self.tax_lot_ledger.get_total_position(lot.security_id)
+                lot.security_id: Decimal(
+                    self.tax_lot_ledger.get_total_position(lot.security_id)
+                )
                 for lot in self.tax_lot_ledger._lots.values()
             }
         else:
             quantities = dict(position_quantities)
-            for security_id, quantity in quantities.items():
-                if not isinstance(security_id, UUID):
-                    raise TypeError("position quantity keys must be canonical UUIDs")
-                if quantity < 0:
-                    raise ValueError("position quantities cannot be negative")
         for security_id, quantity in quantities.items():
             if not isinstance(security_id, UUID):
                 raise TypeError("position quantity keys must be canonical UUIDs")
