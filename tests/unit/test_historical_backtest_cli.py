@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
@@ -10,6 +11,7 @@ from quant_next.bot.input_bundle import parse_paper_cycle_bundle
 from quant_next.evaluation.backtest_cli import (
     HistoricalBacktestBundleError,
     load_historical_backtest_bundle,
+    main,
 )
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -225,3 +227,52 @@ def test_historical_bundle_rejects_non_commit_code_version(tmp_path):
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(HistoricalBacktestBundleError, match="exact 40-character"):
         load_historical_backtest_bundle(path)
+
+
+
+@dataclass(frozen=True)
+class _FakeGridReport:
+    results: tuple
+    failures: tuple
+    trial_count: int
+
+
+def test_backtest_cli_wires_bundle_grid_and_atomic_report(tmp_path, monkeypatch):
+    from quant_next.evaluation import backtest_cli
+
+    bundle_path = tmp_path / "bundle.json"
+    bundle_path.write_text(json.dumps(_document()), encoding="utf-8")
+    output_path = tmp_path / "reports" / "result.json"
+    captured = {}
+
+    class FakeBacktester:
+        def __init__(self, *, trial_ledger, **kwargs):
+            captured["ledger_path"] = trial_ledger.path
+            captured["journal_dir"] = str(kwargs["execution_journal_dir"])
+
+        def run_grid(self, sessions, **kwargs):
+            captured["session_count"] = len(sessions)
+            captured["aum_levels"] = kwargs["aum_levels"]
+            captured["cost_multipliers"] = kwargs["cost_multipliers"]
+            captured["input_hash_in_manifest"] = kwargs["manifest"].parameters["input_bundle_sha256"]
+            return _FakeGridReport(results=(), failures=(), trial_count=6)
+
+    monkeypatch.setattr(backtest_cli, "CanonicalEngineBacktester", FakeBacktester)
+    monkeypatch.setattr(backtest_cli, "load_paper_bot_config", lambda _path: object())
+
+    code = main([
+        "--bundle", str(bundle_path),
+        "--trial-ledger", str(tmp_path / "trials.sqlite"),
+        "--journal-dir", str(tmp_path / "journals"),
+        "--output", str(output_path),
+    ])
+    assert code == 0
+    result = json.loads(output_path.read_text(encoding="utf-8"))
+    assert result["operation"] == "canonical_historical_backtest"
+    assert result["session_count"] == 2
+    assert result["input_bundle_sha256"] == hashlib.sha256(bundle_path.read_bytes()).hexdigest()
+    assert captured["session_count"] == 2
+    assert captured["aum_levels"] == (Decimal("1000000"), Decimal("2000000"))
+    assert captured["cost_multipliers"] == (Decimal("1"), Decimal("2"), Decimal("3"))
+    assert captured["input_hash_in_manifest"] == result["input_bundle_sha256"]
+    assert captured["ledger_path"] == str(tmp_path / "trials.sqlite")
