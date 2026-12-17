@@ -18,6 +18,10 @@ from quant_next.intelligence.conviction_allocator import ConvictionAllocator, Co
 from quant_next.intelligence.contrarian import ContrarianDetector, ContrarianSignal
 from quant_next.intelligence.intraday_scheduler import IntradayScheduler
 from quant_next.intelligence.night_system import NightSystem, BattlePlan
+from quant_next.intelligence.evidence_verification import (
+    EvidenceDocument, ClaimEvidenceSpan, VerifiedClaimEvidence,
+    EvidenceVerificationError, SourceGrade, verify_claim_evidence,
+)
 
 __all__ = [
     "NewsEngine", "NewsEvent",
@@ -26,4 +30,6 @@ __all__ = [
     "ContrarianDetector", "ContrarianSignal",
     "IntradayScheduler",
     "NightSystem", "BattlePlan",
+    "EvidenceDocument", "ClaimEvidenceSpan", "VerifiedClaimEvidence",
+    "EvidenceVerificationError", "SourceGrade", "verify_claim_evidence",
 ]
