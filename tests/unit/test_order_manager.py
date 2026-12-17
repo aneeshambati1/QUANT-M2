@@ -408,3 +408,24 @@ def test_fill_cannot_be_recorded_before_order_submission():
 
     assert len(manager.event_store.get_all_events()) == event_count
     assert manager.get_order(order_id).filled_quantity == Decimal("0")
+
+def test_order_submission_cannot_precede_creation_timestamp():
+    from datetime import timedelta
+
+    manager = OrderManager(EventStore())
+    created_at = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+    order_id = manager.create_order(
+        security_id=uuid4(),
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("1"),
+        price=Decimal("10"),
+        created_at=created_at,
+    )
+    with pytest.raises(OrderError, match="cannot precede"):
+        manager.submit_order(
+            order_id,
+            submitted_at=created_at - timedelta(seconds=1),
+        )
+    assert manager.get_order(order_id).status == OrderStatus.CREATED
+    assert len(manager.event_store.get_all_events()) == 1
