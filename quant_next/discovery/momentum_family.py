@@ -134,7 +134,7 @@ class MomentumFamily(DiscoveryFamily):
                 horizon = MechanismHorizon.MEDIUM_TERM
 
             signals.append(DiscoverySignal(
-                signal_id=uuid4(),
+                signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, "momentum_12_1"),
                 security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
@@ -143,8 +143,8 @@ class MomentumFamily(DiscoveryFamily):
                 supporting_evidence=[f"return={score:.4f}", f"consistency={pctile:.0%}"],
                 contradicting_evidence=[],
                 bear_case="Momentum reversal risk in regime change",
-                estimated_edge=Decimal(str(round(score, 6))),
-                confidence_score=pctile,
+                estimated_edge=None,
+                confidence_score=None,
                 expected_horizon=horizon,
                 causal_source_type=CausalSourceType.PRICE_PATTERN,
                 causal_entity_id=sym,
