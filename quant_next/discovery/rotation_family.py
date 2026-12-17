@@ -16,7 +16,7 @@ from typing import List, Dict, Any, Tuple
 from uuid import UUID, uuid4
 import logging
 
-from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid
+from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid, deterministic_signal_id
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismHorizon, DataRequirement, FailureCondition,
 )
@@ -120,7 +120,7 @@ class RotationFamily(DiscoveryFamily):
                 logger.warning("Skipping %s rotation signal: no canonical PIT instrument ID", sym)
                 continue
             signals.append(DiscoverySignal(
-                signal_id=uuid4(),
+                signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, f"{cfg.disc}:{sec}"),
                 security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
@@ -129,8 +129,8 @@ class RotationFamily(DiscoveryFamily):
                 supporting_evidence=[f"sector={sec}", f"stock_ret={ret:.4f}"],
                 contradicting_evidence=[],
                 bear_case="Sector rotation may reverse on macro regime change",
-                estimated_edge=Decimal(str(round(max(ret, 0), 6))),
-                confidence_score=1.0 - sec_rank_pctile,
+                estimated_edge=None,
+                confidence_score=None,
                 expected_horizon=MechanismHorizon.MEDIUM_TERM,
                 causal_source_type=CausalSourceType.PRICE_PATTERN,
                 causal_entity_id=sym,
