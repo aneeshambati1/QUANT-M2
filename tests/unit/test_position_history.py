@@ -191,3 +191,94 @@ def test_event_store_constructor_accepts_opening_positions():
         opening_positions={security: Decimal("7")},
     )
     assert position_history.positions_as_of(date(2024, 1, 2)).quantity(security) == Decimal("7")
+
+
+def test_event_store_fill_timestamp_is_converted_to_exchange_session_date():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from quant_next.execution.events import (
+        EventType, FillReceivedEvent, OrderSide,
+    )
+
+    security, order_id, fill_id = uuid4(), uuid4(), uuid4()
+    event = FillReceivedEvent(
+        event_id=uuid4(),
+        event_type=EventType.FILL_RECEIVED,
+        timestamp=datetime(2024, 1, 1, 19, 30, tzinfo=timezone.utc),
+        order_id=order_id,
+        security_id=security,
+        sequence_number=1,
+        fill_id=fill_id,
+        fill_quantity=Decimal("10"),
+        fill_price=Decimal("100"),
+    )
+
+    class StubEventStore:
+        def get_all_events(self):
+            return [event]
+
+        def get_order_state(self, requested_order_id):
+            assert requested_order_id == order_id
+            return SimpleNamespace(side=OrderSide.BUY)
+
+    position_history = PositionHistory.from_event_store(
+        StubEventStore(),
+        corporate_actions=(),
+        coverage_start=date(2024, 1, 1),
+        coverage_end=date(2024, 12, 31),
+        coverage_verified=True,
+    )
+
+    # 19:30 UTC on Jan 1 is 01:00 IST on Jan 2.
+    assert position_history.positions_as_of(date(2024, 1, 1)).quantity(security) == Decimal("0")
+    assert position_history.positions_as_of(date(2024, 1, 2)).quantity(security) == Decimal("10")
+
+
+def test_event_store_naive_fill_requires_broker_trade_date_override():
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from quant_next.execution.events import (
+        EventType, FillReceivedEvent, OrderSide,
+    )
+
+    security, order_id, fill_id = uuid4(), uuid4(), uuid4()
+    event = FillReceivedEvent(
+        event_id=uuid4(),
+        event_type=EventType.FILL_RECEIVED,
+        timestamp=datetime(2024, 1, 2, 1, 0),
+        order_id=order_id,
+        security_id=security,
+        sequence_number=1,
+        fill_id=fill_id,
+        fill_quantity=Decimal("5"),
+        fill_price=Decimal("100"),
+    )
+
+    class StubEventStore:
+        def get_all_events(self):
+            return [event]
+
+        def get_order_state(self, requested_order_id):
+            return SimpleNamespace(side=OrderSide.BUY)
+
+    with pytest.raises(PositionHistoryIncompleteError, match="naive timestamp"):
+        PositionHistory.from_event_store(
+            StubEventStore(),
+            corporate_actions=(),
+            coverage_start=START,
+            coverage_end=END,
+            coverage_verified=True,
+        )
+
+    mapped = PositionHistory.from_event_store(
+        StubEventStore(),
+        corporate_actions=(),
+        coverage_start=START,
+        coverage_end=END,
+        coverage_verified=True,
+        trade_dates_by_fill_id={fill_id: date(2024, 1, 3)},
+    )
+    assert mapped.positions_as_of(date(2024, 1, 3)).quantity(security) == Decimal("5")
+
