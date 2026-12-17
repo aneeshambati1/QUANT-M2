@@ -61,26 +61,107 @@ class ExtendedCorporateAction:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "action_type", ExtendedCAType(self.action_type))
-        if not self.action_id.strip() or not self.instrument_id.strip():
-            raise ValueError("corporate-action and instrument IDs are required")
-        if self.revision_number < 1:
-            raise ValueError("revision_number must be positive")
-        if self.system_ingested_at.tzinfo is None or self.system_ingested_at.utcoffset() is None:
+        for field_name in ("action_id", "instrument_id"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field_name} is required")
+        if self.issuer_id is not None and (
+            not isinstance(self.issuer_id, str) or not self.issuer_id.strip()
+        ):
+            raise ValueError("issuer_id must be a non-empty string or None")
+        if isinstance(self.revision_number, bool) or (
+            not isinstance(self.revision_number, int) or self.revision_number < 1
+        ):
+            raise ValueError("revision_number must be a positive integer")
+        if not isinstance(self.revision_id, str):
+            raise TypeError("revision_id must be a string")
+        if not isinstance(self.description, str):
+            raise TypeError("description must be a string")
+        if not isinstance(self.system_ingested_at, datetime) or (
+            self.system_ingested_at.tzinfo is None
+            or self.system_ingested_at.utcoffset() is None
+        ):
             raise ValueError("system_ingested_at must be timezone-aware")
         for field_name in ("public_available_at", "announced_at"):
             value = getattr(self, field_name)
-            if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            if value is not None and (
+                not isinstance(value, datetime)
+                or value.tzinfo is None
+                or value.utcoffset() is None
+            ):
                 raise ValueError(f"{field_name} must be timezone-aware")
+        if (
+            self.announced_at is not None
+            and self.public_available_at is not None
+            and self.public_available_at < self.announced_at
+        ):
+            raise ValueError("public_available_at cannot precede announced_at")
         if self.public_available_at is not None and self.system_ingested_at < self.public_available_at:
             raise ValueError("system_ingested_at cannot precede public_available_at")
-        if self.action_type in (ExtendedCAType.SPLIT, ExtendedCAType.BONUS):
-            if self.ratio_numerator <= 0 or self.ratio_denominator <= 0:
-                raise ValueError("split/bonus ratios must be strictly positive")
+        for field_name in ("ex_date", "record_date", "effective_date"):
+            value = getattr(self, field_name)
+            if value is not None and type(value) is not date:
+                raise TypeError(f"{field_name} must be datetime.date or None")
+        for field_name in (
+            "successor_isin", "successor_instrument_id",
+            "predecessor_instrument_id", "source_url", "source_hash",
+        ):
+            value = getattr(self, field_name)
+            if value is not None and (
+                not isinstance(value, str) or not value.strip()
+            ):
+                raise ValueError(f"{field_name} must be a non-empty string or None")
+        if (
+            not isinstance(self.cash_amount_per_share, Decimal)
+            or not self.cash_amount_per_share.is_finite()
+            or self.cash_amount_per_share < 0
+        ):
+            raise ValueError("cash_amount_per_share must be a non-negative finite Decimal")
+        if isinstance(self.ratio_numerator, bool) or not isinstance(self.ratio_numerator, int):
+            raise TypeError("ratio_numerator must be an integer")
+        if isinstance(self.ratio_denominator, bool) or not isinstance(self.ratio_denominator, int):
+            raise TypeError("ratio_denominator must be an integer")
+        if self.ratio_numerator <= 0 or self.ratio_denominator <= 0:
+            raise ValueError("corporate-action ratios must be strictly positive integers")
+        if self.rights_subscription_price is not None and (
+            not isinstance(self.rights_subscription_price, Decimal)
+            or not self.rights_subscription_price.is_finite()
+            or self.rights_subscription_price <= 0
+        ):
+            raise ValueError("rights_subscription_price must be a positive finite Decimal or None")
+        if self.rights_ratio is not None and (
+            not isinstance(self.rights_ratio, str) or not self.rights_ratio.strip()
+        ):
+            raise ValueError("rights_ratio must be a non-empty string or None")
+        if self.action_type == ExtendedCAType.RIGHTS and (
+            self.rights_subscription_price is None or self.rights_ratio is None
+        ):
+            raise ValueError("rights issues require rights_ratio and rights_subscription_price")
+        if self.action_type in {
+            ExtendedCAType.SPLIT, ExtendedCAType.BONUS,
+            ExtendedCAType.DIVIDEND, ExtendedCAType.RIGHTS, ExtendedCAType.BUYBACK,
+        } and self.ex_date is None:
+            raise ValueError(f"{self.action_type.value} requires an ex_date")
+        if self.action_type in {ExtendedCAType.MERGER, ExtendedCAType.DEMERGER} and (
+            self.successor_instrument_id is None and self.successor_isin is None
+        ):
+            raise ValueError("merger/demerger requires a successor instrument or ISIN")
         if self.action_type == ExtendedCAType.DEMERGER:
             if self.demerger_allocation_pct is None:
                 raise ValueError("demerger_allocation_pct is required; no default allocation is assumed")
-            if not Decimal("0") <= self.demerger_allocation_pct <= Decimal("1"):
-                raise ValueError("demerger_allocation_pct must be in [0, 1]")
+            if (
+                not isinstance(self.demerger_allocation_pct, Decimal)
+                or not self.demerger_allocation_pct.is_finite()
+                or not Decimal("0") <= self.demerger_allocation_pct <= Decimal("1")
+            ):
+                raise ValueError("demerger_allocation_pct must be a finite Decimal in [0, 1]")
+        elif self.demerger_allocation_pct is not None:
+            if (
+                not isinstance(self.demerger_allocation_pct, Decimal)
+                or not self.demerger_allocation_pct.is_finite()
+                or not Decimal("0") <= self.demerger_allocation_pct <= Decimal("1")
+            ):
+                raise ValueError("demerger_allocation_pct must be a finite Decimal in [0, 1]")
 
     def was_known_by(self, cutoff: datetime) -> bool:
         if cutoff.tzinfo is None or cutoff.utcoffset() is None:
@@ -106,6 +187,12 @@ class ExtendedCorporateAction:
         return Decimal("1")
 
     def demerger_cost_allocation(self, original_cost: Decimal) -> Dict[str, Decimal]:
+        if (
+            not isinstance(original_cost, Decimal)
+            or not original_cost.is_finite()
+            or original_cost < 0
+        ):
+            raise ValueError("original_cost must be a non-negative finite Decimal")
         if self.action_type != ExtendedCAType.DEMERGER:
             return {"original": original_cost}
         if self.demerger_allocation_pct is None:
@@ -128,6 +215,8 @@ class CorporateActionTimeline:
         self._actions: Dict[str, List[ExtendedCorporateAction]] = {}
 
     def add(self, ca: ExtendedCorporateAction) -> None:
+        if not isinstance(ca, ExtendedCorporateAction):
+            raise TypeError("ca must be an ExtendedCorporateAction")
         key = ca.instrument_id
         existing = self._actions.get(key, [])
         same_revision = [
@@ -145,6 +234,16 @@ class CorporateActionTimeline:
 
     def get_applicable(self, instrument_id: str, trade_date: date,
                        decision_cutoff: datetime) -> List[ExtendedCorporateAction]:
+        if not isinstance(instrument_id, str) or not instrument_id.strip():
+            raise ValueError("instrument_id must be a non-empty string")
+        if type(trade_date) is not date:
+            raise TypeError("trade_date must be a datetime.date")
+        if (
+            not isinstance(decision_cutoff, datetime)
+            or decision_cutoff.tzinfo is None
+            or decision_cutoff.utcoffset() is None
+        ):
+            raise ValueError("decision_cutoff must be timezone-aware")
         actions = self._actions.get(instrument_id, [])
         known_by_id: Dict[str, List[ExtendedCorporateAction]] = {}
         for ca in actions:
