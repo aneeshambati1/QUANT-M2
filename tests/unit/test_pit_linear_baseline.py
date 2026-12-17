@@ -55,7 +55,7 @@ def test_ridge_fit_uses_only_labels_matured_before_cutoff_and_predicts_future():
         feature_as_of=future_date,
         target_start=future_date + timedelta(days=1),
         target_end=future_date + timedelta(days=30),
-        target_horizon_sessions=5,
+        target_horizon_sessions=21,
         feature_snapshot_id=sha256(b"not-matured").hexdigest(),
         feature_version="pit-feature-engineering-v1",
         features={
@@ -97,7 +97,7 @@ def test_ridge_fit_uses_only_labels_matured_before_cutoff_and_predicts_future():
         feature_as_of=date(2025, 1, 2),
         feature_version="pit-feature-engineering-v1",
     )
-    assert prediction.horizon_sessions == 5
+    assert prediction.horizon_sessions == 21
     assert prediction.training_cutoff == cutoff
     assert prediction.training_sample_count == len(_examples())
     assert prediction.expected_return.is_finite()
@@ -168,7 +168,7 @@ def test_ridge_fit_rejects_overlapping_forward_labels_for_same_instrument():
         feature_as_of=overlapping_date,
         target_start=overlapping_date + timedelta(days=1),
         target_end=overlapping_date + timedelta(days=35),
-        target_horizon_sessions=5,
+        target_horizon_sessions=21,
         feature_snapshot_id=sha256(b"overlap").hexdigest(),
         feature_version="pit-feature-engineering-v1",
         features=dict(original.features),
@@ -188,8 +188,8 @@ def test_training_example_rejects_invalid_target_and_feature_snapshot():
             instrument_id=UUID(int=1),
             feature_as_of=date(2024, 1, 1),
             target_start=date(2024, 1, 2),
-            target_end=date(2024, 1, 5),
-            target_horizon_sessions=5,
+            target_end=date(2024, 1, 30),
+            target_horizon_sessions=21,
             feature_snapshot_id="not-a-hash",
             feature_version="v1",
             features={"momentum": Decimal("0.1")},
@@ -200,8 +200,8 @@ def test_training_example_rejects_invalid_target_and_feature_snapshot():
             instrument_id=UUID(int=1),
             feature_as_of=date(2024, 1, 1),
             target_start=date(2024, 1, 2),
-            target_end=date(2024, 1, 5),
-            target_horizon_sessions=5,
+            target_end=date(2024, 1, 30),
+            target_horizon_sessions=21,
             feature_snapshot_id=sha256(b"valid").hexdigest(),
             feature_version="v1",
             features={"momentum": Decimal("0.1")},
