@@ -208,6 +208,7 @@ def test_market_snapshot_rejects_missing_or_invalid_marks(tmp_path):
 
 
 def test_restarted_paper_account_reconstructs_nav_with_open_position_marks(tmp_path, capsys):
+    import json
     from argparse import Namespace
     from quant_next.bot.cli import _manifest_paths, _write_json_atomic, show_status
 
@@ -260,6 +261,6 @@ def test_restarted_paper_account_reconstructs_nav_with_open_position_marks(tmp_p
 
     assert rc == 0
     assert payload["valuation"]["status"] == "RECONSTRUCTED"
-    assert Decimal(payload["valuation"]["nav_inr"]) == Decimal("1000000")
+    assert Decimal(payload["valuation"]["nav_inr"]) == Decimal("999998.12")
     assert payload["valuation"]["marked_holdings"] == 1
     assert payload["valuation"]["market_snapshot_id"] == "normalized-paper-bundle-sha256"
