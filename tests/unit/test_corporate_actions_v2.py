@@ -25,11 +25,13 @@ def _ca(aid, iid, cat, ex, pub, num=2, den=1, successor=None, alloc_pct=None, re
 class TestExtendedCA:
     def test_split_factor(self):
         ca = _ca("s1", "I1", ExtendedCAType.SPLIT, date(2024,6,1), dt(2024,5,15), 2, 1)
-        assert ca.price_adjustment_factor() == Decimal("2")
+        assert ca.price_adjustment_factor() == Decimal("0.5")
+        assert ca.quantity_multiplier() == Decimal("2")
 
     def test_bonus_factor(self):
         ca = _ca("b1", "I1", ExtendedCAType.BONUS, date(2024,6,1), dt(2024,5,15), 3, 2)
-        assert ca.price_adjustment_factor() == Decimal("1.5")
+        assert ca.price_adjustment_factor() == Decimal("2") / Decimal("3")
+        assert ca.quantity_multiplier() == Decimal("1.5")
 
     def test_dividend_factor_is_one(self):
         ca = _ca("d1", "I1", ExtendedCAType.DIVIDEND, date(2024,6,1), dt(2024,5,15))
@@ -57,7 +59,7 @@ class TestExtendedCA:
         tl.add(_ca("s1", "I1", ExtendedCAType.SPLIT, date(2024,3,1), dt(2024,2,15), 2, 1))
         tl.add(_ca("s2", "I1", ExtendedCAType.BONUS, date(2024,6,1), dt(2024,5,15), 3, 2))
         factor = tl.cumulative_adjustment_factor("I1", date(2024,7,1), dt(2024,7,1))
-        assert factor == Decimal("3")
+        assert factor == Decimal("1") / Decimal("3")
 
 
 def test_demerger_requires_an_explicit_allocation_instead_of_assuming_half():
@@ -227,3 +229,62 @@ def test_corporate_action_timeline_rejects_untyped_records_and_queries():
         timeline.get_applicable(" ", date(2024, 6, 1), dt(2024, 6, 2))
     with pytest.raises(TypeError, match="trade_date"):
         timeline.get_applicable("I1", "2024-06-01", dt(2024, 6, 2))
+
+def test_dividend_and_rights_price_factors_require_reference_close():
+    dividend = _ca(
+        "div-ref", "I1", ExtendedCAType.DIVIDEND,
+        date(2024, 6, 1), dt(2024, 5, 15),
+    )
+    dividend = ExtendedCorporateAction(
+        **{
+            **dividend.__dict__,
+            "cash_amount_per_share": Decimal("5"),
+        }
+    )
+    assert dividend.price_adjustment_factor() == Decimal("1")
+    assert dividend.price_adjustment_factor_for_reference(
+        Decimal("100")
+    ) == Decimal("0.95")
+
+    rights = ExtendedCorporateAction(
+        action_id="rights-ref",
+        instrument_id="I1",
+        issuer_id=None,
+        action_type=ExtendedCAType.RIGHTS,
+        announced_at=dt(2024, 5, 15),
+        public_available_at=dt(2024, 5, 15),
+        system_ingested_at=dt(2024, 5, 15),
+        ex_date=date(2024, 6, 1),
+        record_date=date(2024, 6, 1),
+        effective_date=None,
+        rights_ratio="1:4",
+        rights_subscription_price=Decimal("80"),
+    )
+    assert rights.price_adjustment_factor_for_reference(
+        Decimal("100")
+    ) == Decimal("0.96")
+
+
+def test_reference_price_adjustment_rejects_invalid_close_and_invalid_rights_ratio():
+    dividend = _ca(
+        "div-invalid-close", "I1", ExtendedCAType.DIVIDEND,
+        date(2024, 6, 1), dt(2024, 5, 15),
+    )
+    with pytest.raises(ValueError, match="previous_close"):
+        dividend.price_adjustment_factor_for_reference(Decimal("NaN"))
+
+    with pytest.raises(ValueError, match="rights_ratio must be positive"):
+        ExtendedCorporateAction(
+            action_id="rights-bad-ratio",
+            instrument_id="I1",
+            issuer_id=None,
+            action_type=ExtendedCAType.RIGHTS,
+            announced_at=dt(2024, 5, 15),
+            public_available_at=dt(2024, 5, 15),
+            system_ingested_at=dt(2024, 5, 15),
+            ex_date=date(2024, 6, 1),
+            record_date=date(2024, 6, 1),
+            effective_date=None,
+            rights_ratio="four for one",
+            rights_subscription_price=Decimal("80"),
+        )
