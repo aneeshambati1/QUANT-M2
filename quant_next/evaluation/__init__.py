@@ -16,6 +16,7 @@ from .daily_mtm import DailyMTMCalculator, DailyMTMRecord
 from .trial_ledger import (
     SQLiteTrialLedger, TrialLedgerError, TrialLedgerCorruptionError, TrialState,
 )
+from .spa_test import SPATestResult, hansen_spa_test
 from .selection_bias import (
     DeflatedSharpeResult, PBOResult,
     probabilistic_sharpe_ratio, deflated_sharpe_ratio,
@@ -64,5 +65,7 @@ __all__ = [
     'PBOResult',
     'probabilistic_sharpe_ratio',
     'deflated_sharpe_ratio',
-    'combinatorially_symmetric_cross_validation'
+    'combinatorially_symmetric_cross_validation',
+    'SPATestResult',
+    'hansen_spa_test'
 ]
