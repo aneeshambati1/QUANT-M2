@@ -82,8 +82,15 @@ class CorporateAction:
         For splits/bonus: new_price = old_price / factor
         For rights: depends on subscription ratio and price
         """
-        if self.action_type in [CorporateActionType.SPLIT, CorporateActionType.BONUS]:
+        if self.action_type == CorporateActionType.SPLIT:
+            # ratio is new shares per old share (e.g. 2:1 split).
             return Decimal(self.ratio_numerator) / Decimal(self.ratio_denominator)
+        elif self.action_type == CorporateActionType.BONUS:
+            # ratio is bonus shares per existing share; total shares become
+            # old shares plus the bonus allotment (1:1 => 2x quantity).
+            return Decimal(
+                self.ratio_numerator + self.ratio_denominator
+            ) / Decimal(self.ratio_denominator)
         elif self.action_type == CorporateActionType.DIVIDEND:
             # Dividend adjustment is typically small
             return Decimal('1')
