@@ -3,6 +3,8 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
+
 from quant_next.paper.broker import PaperBrokerConfig
 from quant_next.paper.trading_engine import PaperTradingEngine
 
