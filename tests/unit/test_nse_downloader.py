@@ -66,12 +66,13 @@ class TestZipExtraction:
         assert path is not None
         assert "RELIANCE" in path.read_text()
 
-    def test_extract_empty_zip_returns_none(self, tmp_path):
+    def test_extract_empty_zip_is_rejected(self, tmp_path):
         dl = NSEArchiveDownloader(tmp_path)
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("readme.txt", "no csv here")
-        assert dl._extract_csv(buf.getvalue(), date(2024, 1, 1), "x.zip") is None
+        with pytest.raises(ValueError, match="contains no CSV member"):
+            dl._extract_csv(buf.getvalue(), date(2024, 1, 1), "x.zip")
 
 
 class TestSkipExisting:
