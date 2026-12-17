@@ -6,7 +6,9 @@ from uuid import uuid4
 
 import pytest
 
-from quant_next.market_state.axes import compute_market_state_axes
+from quant_next.market_state.axes import (
+    AxisEstimate, MarketStateAxes, compute_market_state_axes,
+)
 
 
 def synthetic_market(n=30, days=320, seed=41):
@@ -296,3 +298,36 @@ def test_axis_estimate_bounds_uncertainty_and_validates_metadata_shape():
                 ("breadth", Decimal("0.6")),
             ),
         )
+
+def test_market_state_axes_direct_construction_validates_cutoff_and_axis_contracts():
+    axis = AxisEstimate(
+        value=None,
+        uncertainty=Decimal("1"),
+        sample_count=0,
+        quality_flags=("insufficient_data",),
+    )
+    valid = dict(
+        as_of=date(2024, 1, 2),
+        knowledge_cutoff=datetime(2024, 1, 2, 15, 30, tzinfo=timezone.utc),
+        version="market-state-axes-v1",
+        trend_breadth=axis,
+        vol_stress=axis,
+        dispersion_corr=axis,
+        liquidity_surveillance=axis,
+        input_snapshot_id="snapshot-001",
+    )
+    assert MarketStateAxes(**valid).input_snapshot_id == "snapshot-001"
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        MarketStateAxes(**{**valid, "knowledge_cutoff": datetime(2024, 1, 2, 15, 30)})
+    with pytest.raises(ValueError, match="cannot be after as_of"):
+        MarketStateAxes(**{
+            **valid,
+            "knowledge_cutoff": datetime(2024, 1, 3, tzinfo=timezone.utc),
+        })
+    with pytest.raises(TypeError, match="vol_stress must be an AxisEstimate"):
+        MarketStateAxes(**{**valid, "vol_stress": None})
+    with pytest.raises(ValueError, match="version must be non-empty"):
+        MarketStateAxes(**{**valid, "version": " "})
+    with pytest.raises(ValueError, match="input_snapshot_id"):
+        MarketStateAxes(**{**valid, "input_snapshot_id": " "})
