@@ -293,16 +293,62 @@ def assess_promotion_evidence(
     else:
         passed.append("operational incidents within policy allowance")
 
+    # Commit the digest to every supplied evidence field and every effective
+    # policy threshold. Hashing only snapshot IDs would let a caller alter
+    # reported metrics, timestamps, or thresholds without changing the
+    # assessment fingerprint.
     encoded = json.dumps(
         {
-            "manifest_sha256": evidence.manifest_sha256,
-            "data_snapshot_sha256": evidence.data_snapshot_sha256,
-            "scenario_snapshot_sha256": evidence.scenario_snapshot_sha256,
-            "trial_ledger_sha256": evidence.trial_ledger_sha256,
-            "results_sha256": evidence.results_sha256,
-            "trial_count_considered": evidence.trial_count_considered,
-            "holdout_sha256": evidence.sealed_holdout_sha256,
-            "policy_version": settings.policy_version,
+            "evidence": {
+                "manifest_sha256": evidence.manifest_sha256,
+                "code_sha": evidence.code_sha,
+                "data_snapshot_sha256": evidence.data_snapshot_sha256,
+                "scenario_snapshot_sha256": evidence.scenario_snapshot_sha256,
+                "trial_ledger_sha256": evidence.trial_ledger_sha256,
+                "results_sha256": evidence.results_sha256,
+                "trial_count_considered": evidence.trial_count_considered,
+                "observation_count": evidence.observation_count,
+                "walk_forward_fold_count": evidence.walk_forward_fold_count,
+                "data_grade": evidence.data_grade,
+                "costs_included": evidence.costs_included,
+                "taxes_included": evidence.taxes_included,
+                "dsr_probability": str(evidence.dsr_probability),
+                "pbo": str(evidence.pbo),
+                "spa_p_value": str(evidence.spa_p_value),
+                "net_annualized_return_after_costs_and_taxes": str(
+                    evidence.net_annualized_return_after_costs_and_taxes
+                ),
+                "maximum_drawdown": str(evidence.maximum_drawdown),
+                "top_k_attribution": [
+                    {
+                        "k": row.k,
+                        "observation_count": row.observation_count,
+                        "net_return_after_costs_and_taxes": str(
+                            row.net_return_after_costs_and_taxes
+                        ),
+                    }
+                    for row in evidence.top_k_attribution
+                ],
+                "sealed_holdout_id": evidence.sealed_holdout_id,
+                "sealed_holdout_sha256": evidence.sealed_holdout_sha256,
+                "holdout_frozen_at": evidence.holdout_frozen_at.isoformat(),
+                "holdout_evaluated_at": evidence.holdout_evaluated_at.isoformat(),
+                "holdout_reused": evidence.holdout_reused,
+                "prospective_paper_sessions": evidence.prospective_paper_sessions,
+                "reconciled_paper_sessions": evidence.reconciled_paper_sessions,
+                "unresolved_operational_incidents": evidence.unresolved_operational_incidents,
+            },
+            "policy": {
+                "policy_version": settings.policy_version,
+                "minimum_observations": settings.minimum_observations,
+                "minimum_walk_forward_folds": settings.minimum_walk_forward_folds,
+                "minimum_dsr_probability": str(settings.minimum_dsr_probability),
+                "maximum_pbo": str(settings.maximum_pbo),
+                "maximum_spa_p_value": str(settings.maximum_spa_p_value),
+                "minimum_prospective_paper_sessions": settings.minimum_prospective_paper_sessions,
+                "maximum_unresolved_incidents": settings.maximum_unresolved_incidents,
+                "require_verified_pit_source": settings.require_verified_pit_source,
+            },
         },
         sort_keys=True,
         separators=(",", ":"),
