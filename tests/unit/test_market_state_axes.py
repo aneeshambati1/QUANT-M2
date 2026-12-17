@@ -274,3 +274,25 @@ def test_axis_diagnostics_reject_non_finite_and_untyped_values():
         )
     with pytest.raises(ValueError, match="axis_name"):
         transition_for_axis("", Decimal("0.2"), Decimal("0.3"))
+
+
+def test_axis_estimate_bounds_uncertainty_and_validates_metadata_shape():
+    from quant_next.market_state.axes import AxisEstimate
+
+    with pytest.raises(ValueError, match="uncertainty must be in"):
+        AxisEstimate(Decimal("0.5"), Decimal("1.01"), 10, ())
+    with pytest.raises(ValueError, match="quality_flags must be a tuple"):
+        AxisEstimate(Decimal("0.5"), Decimal("0.2"), 10, ["missing"])
+    with pytest.raises(ValueError, match="component name must be non-empty"):
+        AxisEstimate(
+            Decimal("0.5"), Decimal("0.2"), 10, (),
+            components=(("", Decimal("0.5")),),
+        )
+    with pytest.raises(ValueError, match="component names must be unique"):
+        AxisEstimate(
+            Decimal("0.5"), Decimal("0.2"), 10, (),
+            components=(
+                ("breadth", Decimal("0.5")),
+                ("breadth", Decimal("0.6")),
+            ),
+        )
