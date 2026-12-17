@@ -218,3 +218,52 @@ class TestEventStore:
         # Verify sequence ordering
         for i in range(len(events) - 1):
             assert events[i].sequence_number < events[i+1].sequence_number
+
+def test_event_store_rejects_submission_before_creation_and_duplicate_submission():
+    from quant_next.execution.events import OrderSubmittedEvent
+
+    store = EventStore()
+    order_id, security_id = uuid4(), uuid4()
+    created_at = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+    store.append(OrderCreatedEvent(
+        event_id=uuid4(),
+        event_type=EventType.ORDER_CREATED,
+        timestamp=created_at,
+        order_id=order_id,
+        security_id=security_id,
+        sequence_number=0,
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("1"),
+        price=Decimal("10"),
+    ))
+
+    with pytest.raises(ExecutionError, match="cannot precede order creation"):
+        store.append(OrderSubmittedEvent(
+            event_id=uuid4(),
+            event_type=EventType.ORDER_SUBMITTED,
+            timestamp=datetime(2026, 12, 17, 8, 59, tzinfo=timezone.utc),
+            order_id=order_id,
+            security_id=security_id,
+            sequence_number=0,
+        ))
+    assert store.get_order_state(order_id).status == OrderStatus.CREATED
+
+    store.append(OrderSubmittedEvent(
+        event_id=uuid4(),
+        event_type=EventType.ORDER_SUBMITTED,
+        timestamp=datetime(2026, 12, 17, 9, 1, tzinfo=timezone.utc),
+        order_id=order_id,
+        security_id=security_id,
+        sequence_number=0,
+    ))
+    with pytest.raises(ExecutionError, match="Cannot submit order"):
+        store.append(OrderSubmittedEvent(
+            event_id=uuid4(),
+            event_type=EventType.ORDER_SUBMITTED,
+            timestamp=datetime(2026, 12, 17, 9, 2, tzinfo=timezone.utc),
+            order_id=order_id,
+            security_id=security_id,
+            sequence_number=0,
+        ))
+    assert len(store.get_all_events()) == 2
