@@ -147,6 +147,7 @@ ALL_PRODUCTION_MODULES: List[str] = [
     "quant_next.discovery",
     "quant_next.discovery.base",
     "quant_next.discovery.disclosure_flow",
+    "quant_next.discovery.pit_earnings_surprise",
     "quant_next.discovery.disclosure_evaluator",
 ]
 

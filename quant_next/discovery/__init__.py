@@ -8,10 +8,26 @@ validation pipeline.
 
 from .base import DiscoveryFamily, DiscoverySignal, SignalStrength
 from .disclosure_flow import DisclosureFlowFamily
+from .pit_earnings_surprise import (
+    EarningsEvidenceGrade,
+    PITEarningsInputFiles,
+    PITEarningsSourceFile,
+    PITEarningsScanReport,
+    PITEarningsScanResult,
+    PITEarningsInputRejected,
+    PITEarningsSurpriseFamily,
+)
 
 __all__ = [
     'DiscoveryFamily',
     'DiscoverySignal',
     'SignalStrength',
-    'DisclosureFlowFamily'
+    'DisclosureFlowFamily',
+    'EarningsEvidenceGrade',
+    'PITEarningsInputFiles',
+    'PITEarningsSourceFile',
+    'PITEarningsScanReport',
+    'PITEarningsScanResult',
+    'PITEarningsInputRejected',
+    'PITEarningsSurpriseFamily',
 ]
