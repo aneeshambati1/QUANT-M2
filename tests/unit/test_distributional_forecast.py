@@ -24,6 +24,8 @@ def calibration(*, calibrated=True, sample_count=250):
         training_cutoff=date(2023, 12, 31),
         evaluation_start=date(2024, 1, 1),
         evaluation_end=date(2024, 12, 31),
+        horizon_sessions=63,
+        model_version="ridge-quantile-v1",
         brier_score=Decimal("0.18"),
         conformal_interval_coverage=Decimal("0.91"),
         nominal_interval_coverage=Decimal("0.90"),
@@ -187,6 +189,8 @@ def test_calibration_evaluation_must_precede_forecast_cutoff():
         training_cutoff=date(2024, 12, 1),
         evaluation_start=date(2025, 1, 1),
         evaluation_end=date(2025, 1, 2),
+        horizon_sessions=63,
+        model_version="ridge-quantile-v1",
         conformal_interval_coverage=Decimal("0.9"),
         nominal_interval_coverage=Decimal("0.9"),
     )
@@ -214,6 +218,8 @@ def test_calibration_must_be_chronological():
             training_cutoff=date(2024, 1, 1),
             evaluation_start=date(2024, 1, 1),
             evaluation_end=date(2024, 3, 1),
+        horizon_sessions=63,
+        model_version="ridge-quantile-v1",
         )
 
 
@@ -272,6 +278,8 @@ def test_non_finite_calibration_metrics_are_rejected():
             training_cutoff=date(2023, 12, 31),
             evaluation_start=date(2024, 1, 1),
             evaluation_end=date(2024, 6, 30),
+        horizon_sessions=63,
+        model_version="ridge-quantile-v1",
             brier_score=Decimal("NaN"),
         )
 
@@ -284,6 +292,8 @@ def test_bad_empirical_coverage_is_not_allocation_eligible():
         training_cutoff=date(2023, 12, 31),
         evaluation_start=date(2024, 1, 1),
         evaluation_end=date(2024, 12, 31),
+        horizon_sessions=63,
+        model_version="ridge-quantile-v1",
         conformal_interval_coverage=Decimal("0.70"),
         nominal_interval_coverage=Decimal("0.90"),
         mean_absolute_calibration_error=Decimal("0.03"),
@@ -301,6 +311,8 @@ def test_missing_quantile_calibration_error_is_not_allocation_eligible():
         training_cutoff=date(2023, 12, 31),
         evaluation_start=date(2024, 1, 1),
         evaluation_end=date(2024, 12, 31),
+        horizon_sessions=63,
+        model_version="ridge-quantile-v1",
         conformal_interval_coverage=Decimal("0.90"),
         nominal_interval_coverage=Decimal("0.90"),
     )
@@ -317,6 +329,8 @@ def test_high_quantile_calibration_error_is_not_allocation_eligible():
         training_cutoff=date(2023, 12, 31),
         evaluation_start=date(2024, 1, 1),
         evaluation_end=date(2024, 12, 31),
+        horizon_sessions=63,
+        model_version="ridge-quantile-v1",
         conformal_interval_coverage=Decimal("0.90"),
         nominal_interval_coverage=Decimal("0.90"),
         mean_absolute_calibration_error=Decimal("0.20"),
