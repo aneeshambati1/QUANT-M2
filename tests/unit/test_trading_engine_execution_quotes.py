@@ -63,6 +63,7 @@ def test_engine_uses_ask_for_buys_and_bid_for_sells(monkeypatch, side, expected_
     engine.process_day()
 
     assert captured["reference_price"] == expected_reference
+    assert captured["reference_price_is_executable_quote"] is True
     assert captured["daily_volume"] == 100_000
     assert engine._security_prices[security] == Decimal("100")
     assert engine._security_bids[security] == Decimal("99.90")
