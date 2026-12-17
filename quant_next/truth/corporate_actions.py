@@ -45,7 +45,36 @@ class CorporateAction:
     new_isin: Optional[str] = None
     description: str = ""
     source: str = "exchange"
-    
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.action_id, UUID) or not isinstance(self.security_id, UUID):
+            raise TypeError("action_id and security_id must be UUIDs")
+        if not isinstance(self.action_type, CorporateActionType):
+            raise TypeError("action_type must be a CorporateActionType")
+        for field_name in ("ex_date", "record_date", "announcement_date"):
+            if type(getattr(self, field_name)) is not date:
+                raise TypeError(f"{field_name} must be a datetime.date")
+        if isinstance(self.ratio_numerator, bool) or not isinstance(self.ratio_numerator, int):
+            raise TypeError("ratio_numerator must be an integer")
+        if isinstance(self.ratio_denominator, bool) or not isinstance(self.ratio_denominator, int):
+            raise TypeError("ratio_denominator must be an integer")
+        if self.ratio_numerator <= 0 or self.ratio_denominator <= 0:
+            raise ValueError("corporate-action ratios must be positive integers")
+        if (
+            not isinstance(self.cash_amount, Decimal)
+            or not self.cash_amount.is_finite()
+            or self.cash_amount < 0
+        ):
+            raise ValueError("cash_amount must be a non-negative finite Decimal")
+        if self.new_isin is not None and (
+            not isinstance(self.new_isin, str) or not self.new_isin.strip()
+        ):
+            raise ValueError("new_isin must be a non-empty string or None")
+        if not isinstance(self.description, str):
+            raise TypeError("description must be a string")
+        if not isinstance(self.source, str) or not self.source.strip():
+            raise ValueError("source must be a non-empty string")
+
     @property
     def adjustment_factor(self) -> Decimal:
         """Calculate price adjustment factor.
@@ -70,6 +99,12 @@ class CorporateAction:
         Returns:
             Adjusted quantity
         """
+        if (
+            not isinstance(original_qty, Decimal)
+            or not original_qty.is_finite()
+            or original_qty < 0
+        ):
+            raise ValueError("original_qty must be a non-negative finite Decimal")
         if self.action_type in [CorporateActionType.SPLIT, CorporateActionType.BONUS]:
             factor = Decimal(self.ratio_numerator) / Decimal(self.ratio_denominator)
             return original_qty * factor
@@ -84,12 +119,21 @@ class CorporateAction:
         Returns:
             Adjusted price
         """
+        if (
+            not isinstance(original_price, Decimal)
+            or not original_price.is_finite()
+            or original_price <= 0
+        ):
+            raise ValueError("original_price must be a positive finite Decimal")
         if self.action_type in [CorporateActionType.SPLIT, CorporateActionType.BONUS]:
             factor = Decimal(self.ratio_numerator) / Decimal(self.ratio_denominator)
             return original_price / factor
         elif self.action_type == CorporateActionType.DIVIDEND:
             # Price drops by dividend amount on ex-date
-            return original_price - self.cash_amount
+            adjusted = original_price - self.cash_amount
+            if adjusted <= 0:
+                raise ValueError("dividend must be less than original_price")
+            return adjusted
         return original_price
 
 
