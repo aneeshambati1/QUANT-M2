@@ -1,13 +1,14 @@
 """Unit tests for event store."""
 
 import pytest
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
 from quant_next.execution.event_store import EventStore
 from quant_next.execution.events import (
-    OrderCreatedEvent, FillReceivedEvent, OrderCancelledEvent,
+    OrderCreatedEvent, OrderSubmittedEvent, FillReceivedEvent,
+    OrderCancelledEvent, OrderRejectedEvent,
     EventType, OrderSide, OrderType, OrderStatus
 )
 from quant_next.core.exceptions import DuplicateEventError, ExecutionError
@@ -267,3 +268,45 @@ def test_event_store_rejects_submission_before_creation_and_duplicate_submission
             sequence_number=0,
         ))
     assert len(store.get_all_events()) == 2
+
+def test_terminal_order_cannot_be_cancelled_or_rejected_by_direct_event_append():
+    store = EventStore()
+    order_id = uuid4()
+    security_id = uuid4()
+    created_at = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+
+    store.append(OrderCreatedEvent(
+        event_id=uuid4(), event_type=EventType.ORDER_CREATED,
+        timestamp=created_at, order_id=order_id, security_id=security_id,
+        sequence_number=0, side=OrderSide.BUY, order_type=OrderType.MARKET,
+        quantity=Decimal("1"),
+    ))
+    store.append(OrderSubmittedEvent(
+        event_id=uuid4(), event_type=EventType.ORDER_SUBMITTED,
+        timestamp=created_at + timedelta(seconds=1), order_id=order_id,
+        security_id=security_id, sequence_number=0,
+    ))
+    store.append(FillReceivedEvent(
+        event_id=uuid4(), event_type=EventType.FILL_RECEIVED,
+        timestamp=created_at + timedelta(seconds=2), order_id=order_id,
+        security_id=security_id, sequence_number=0,
+        fill_quantity=Decimal("1"), fill_price=Decimal("10"),
+    ))
+
+    for event in (
+        OrderCancelledEvent(
+            event_id=uuid4(), event_type=EventType.ORDER_CANCELLED,
+            timestamp=created_at + timedelta(seconds=3), order_id=order_id,
+            security_id=security_id, sequence_number=0,
+        ),
+        OrderRejectedEvent(
+            event_id=uuid4(), event_type=EventType.ORDER_REJECTED,
+            timestamp=created_at + timedelta(seconds=3), order_id=order_id,
+            security_id=security_id, sequence_number=0,
+        ),
+    ):
+        with pytest.raises(ExecutionError):
+            store.append(event)
+
+    assert len(store.get_all_events()) == 3
+    assert store.get_order_state(order_id).status == OrderStatus.FILLED
