@@ -358,3 +358,72 @@ def reconcile_fee_batch(
         note_source_hashes=tuple(sorted({note.source_sha256 for note in notes})),
     )
 
+
+@dataclass(frozen=True)
+class FeeScheduleReviewAssessment:
+    status: str
+    trade_count: int
+    matched_trade_count: int
+    minimum_trade_count: int
+    reconciliation_sha256: str
+    blocking_reasons: tuple[str, ...]
+    automatic_schedule_promotion: bool = False
+    independent_review_required: bool = True
+
+
+def assess_fee_schedule_for_independent_review(
+    report: FeeBatchReconciliationReport,
+    *,
+    minimum_trade_count: int = 100,
+) -> FeeScheduleReviewAssessment:
+    """Decide whether a reconciled fee schedule may enter independent review.
+
+    Even a complete match does not promote a fee schedule. A reviewer must
+    still verify contract-note representativeness, exchange/product coverage,
+    source rights, effective dates and statutory applicability.
+    """
+    if not isinstance(report, FeeBatchReconciliationReport):
+        raise TypeError("report must be a FeeBatchReconciliationReport")
+    if (
+        isinstance(minimum_trade_count, bool)
+        or not isinstance(minimum_trade_count, int)
+        or minimum_trade_count < 1
+    ):
+        raise ValueError("minimum_trade_count must be a positive integer")
+
+    reasons: list[str] = []
+    if report.expected_trade_count < minimum_trade_count:
+        reasons.append("broker contract-note sample count is below policy minimum")
+    if not report.fully_reconciled:
+        reasons.append("broker contract-note batch is not fully reconciled")
+    if not report.note_source_hashes:
+        reasons.append("no source-hashed broker contract notes were supplied")
+
+    canonical = {
+        "expected_trade_count": report.expected_trade_count,
+        "actual_trade_count": report.actual_trade_count,
+        "matched_trade_count": report.matched_trade_count,
+        "missing": report.missing_note_trade_references,
+        "unexpected": report.unexpected_note_trade_references,
+        "mismatched": report.mismatched_trade_references,
+        "note_source_hashes": report.note_source_hashes,
+        "reconciliations": [
+            item.as_dict() for item in report.reconciliations
+        ],
+    }
+    encoded = json.dumps(
+        canonical, sort_keys=True, separators=(",", ":"),
+        ensure_ascii=False, allow_nan=False,
+    )
+    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return FeeScheduleReviewAssessment(
+        status="ELIGIBLE_FOR_INDEPENDENT_REVIEW" if not reasons else "BLOCKED",
+        trade_count=report.expected_trade_count,
+        matched_trade_count=report.matched_trade_count,
+        minimum_trade_count=minimum_trade_count,
+        reconciliation_sha256=digest,
+        blocking_reasons=tuple(reasons),
+        automatic_schedule_promotion=False,
+        independent_review_required=True,
+    )
+
