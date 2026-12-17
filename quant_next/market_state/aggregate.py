@@ -2,7 +2,7 @@
 
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Mapping, Sequence
 from enum import Enum
 from dataclasses import dataclass
 import math
@@ -37,13 +37,59 @@ class AggregateMarketState:
     n_securities: int
     data_quality_flag: str
 
+    def __post_init__(self) -> None:
+        if type(self.as_of) is not date:
+            raise TypeError("as_of must be a datetime.date")
+        if not isinstance(self.regime, MarketRegime):
+            raise TypeError("regime must be a MarketRegime")
+        if isinstance(self.n_securities, bool) or not isinstance(self.n_securities, int) or self.n_securities < 0:
+            raise ValueError("n_securities must be a non-negative integer")
+        if not isinstance(self.data_quality_flag, str) or not self.data_quality_flag.strip():
+            raise ValueError("data_quality_flag must be non-empty")
+        bounded = (
+            ("advance_decline_ratio", self.advance_decline_ratio),
+            ("pct_above_50dma", self.pct_above_50dma),
+            ("pct_above_200dma", self.pct_above_200dma),
+            ("vol_regime_percentile", self.vol_regime_percentile),
+        )
+        for name, value in bounded:
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or not 0.0 <= float(value) <= 1.0
+            ):
+                raise ValueError(f"{name} must be finite and in [0, 1], or None")
+        non_negative = (
+            ("median_realized_vol_20d", self.median_realized_vol_20d),
+            ("cross_sectional_return_std_20d", self.cross_sectional_return_std_20d),
+        )
+        for name, value in non_negative:
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(float(value)) or value < 0
+            ):
+                raise ValueError(f"{name} must be a finite non-negative number or None")
+        if self.universe_median_return_60d is not None and (
+            isinstance(self.universe_median_return_60d, bool)
+            or not isinstance(self.universe_median_return_60d, (int, float))
+            or not math.isfinite(float(self.universe_median_return_60d))
+        ):
+            raise ValueError("universe_median_return_60d must be finite or None")
+
 
 def compute_aggregate_state(
-    adjusted_prices: Dict[str, List[Tuple[date, Decimal]]],
+    adjusted_prices: Mapping[str, Sequence[Tuple[date, Decimal]]],
     as_of: date,
     min_securities: int = 20,
 ) -> AggregateMarketState:
-    """Compute aggregate market state from adjusted price series."""
+    """Compute aggregate market state from validated chronological PIT prices."""
+    if type(as_of) is not date:
+        raise TypeError("as_of must be a datetime.date")
+    if isinstance(min_securities, bool) or not isinstance(min_securities, int) or min_securities < 2:
+        raise ValueError("min_securities must be an integer of at least 2")
+    if not isinstance(adjusted_prices, Mapping):
+        raise TypeError("adjusted_prices must be a mapping of symbol to price history")
+
     returns_20d: List[float] = []
     returns_60d: List[float] = []
     vols_20d: List[float] = []
@@ -54,11 +100,33 @@ def compute_aggregate_state(
     total_valid = 0
 
     for sym, series in adjusted_prices.items():
-        avail = [(d, p) for d, p in series if d <= as_of]
+        if not isinstance(sym, str) or not sym.strip():
+            raise ValueError("adjusted price history symbols must be non-empty strings")
+        if not isinstance(series, (tuple, list)):
+            raise TypeError(f"price history for {sym} must be a tuple or list")
+        avail = []
+        previous_date = None
+        for observation in series:
+            if not isinstance(observation, (tuple, list)) or len(observation) != 2:
+                raise ValueError(f"price history for {sym} must contain (date, Decimal) pairs")
+            session_date, price = observation
+            if type(session_date) is not date:
+                raise TypeError(f"price history dates for {sym} must be datetime.date values")
+            if previous_date is not None and session_date <= previous_date:
+                raise ValueError(
+                    f"price history for {sym} must be strictly increasing and unique"
+                )
+            previous_date = session_date
+            if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+                raise ValueError(f"adjusted prices for {sym} must be positive finite Decimals")
+            if session_date <= as_of:
+                avail.append((session_date, price))
         if len(avail) < 60:
             continue
         total_valid += 1
-        closes = [float(p) for _, p in avail]
+        closes = [float(price) for _, price in avail]
+        if any(not math.isfinite(value) or value <= 0 for value in closes):
+            raise ValueError(f"adjusted price history for {sym} cannot be represented as finite floats")
 
         if len(closes) >= 21:
             r20 = (closes[-1] - closes[-21]) / closes[-21] if closes[-21] > 0 else 0.0
@@ -136,7 +204,19 @@ def _classify_regime(ad_ratio, pct_50, med_vol, med_ret60, ret_std):
 
 
 def _std(values):
+    if not isinstance(values, (tuple, list)) or any(
+        isinstance(value, bool) or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        for value in values
+    ):
+        raise ValueError("standard deviation input must contain finite numeric values")
     if len(values) < 2:
         return 0.0
     mean = sum(values) / len(values)
-    return math.sqrt(sum((v - mean)**2 for v in values) / (len(values) - 1))
+    variance = sum((value - mean) ** 2 for value in values) / (len(values) - 1)
+    if not math.isfinite(variance) or variance < 0:
+        raise ValueError("standard deviation variance is invalid")
+    result = math.sqrt(variance)
+    if not math.isfinite(result):
+        raise ValueError("standard deviation result is invalid")
+    return result
