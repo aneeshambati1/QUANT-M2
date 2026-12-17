@@ -55,7 +55,9 @@ class JointReturnScenario:
     probability: Decimal
     cash_return: Decimal
     instrument_returns: Mapping[UUID, Decimal]
-    # Optional aligned per-session path retained for path-risk evaluation.
+    # Optional aligned per-session path payload. The current objective and
+    # feasibility checks use terminal scenarios only; paths are schema-checked
+    # for a future explicit path-risk module and are not a current risk control.
     path_cash_returns: Tuple[Decimal, ...] = ()
     path_instrument_returns: Tuple[Mapping[UUID, Decimal], ...] = ()
 
@@ -163,10 +165,6 @@ class JointScenarioSet:
             raise ValueError("scenario cutoff_at must be a timezone-aware datetime")
         if isinstance(self.horizon_sessions, bool) or not isinstance(self.horizon_sessions, int) or self.horizon_sessions <= 0:
             raise ValueError("scenario horizon_sessions must be a positive integer")
-        if not isinstance(self.generator_version, str) or not self.generator_version.strip():
-            raise ValueError("scenario generator_version is required")
-        if not isinstance(self.provenance_ref, str) or not self.provenance_ref.strip():
-            raise ValueError("scenario provenance_ref is required")
         if not isinstance(self.generator_version, str) or not self.generator_version.strip():
             raise ValueError("scenario generator_version is required")
         if not isinstance(self.provenance_ref, str) or not self.provenance_ref.strip():
