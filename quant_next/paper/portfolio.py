@@ -1,6 +1,6 @@
 """Virtual portfolio management for paper trading."""
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple, Any, Callable
@@ -109,7 +109,10 @@ class PaperPortfolio:
         self.event_store = EventStore(journal_path=execution_journal_path)
         if opening_account_snapshot is not None:
             for event in self.event_store.get_all_events():
-                event_day = event.timestamp.date()
+                event_timestamp = event.timestamp
+                if event_timestamp.tzinfo is None or event_timestamp.utcoffset() is None:
+                    event_timestamp = event_timestamp.replace(tzinfo=timezone.utc)
+                event_day = event_timestamp.astimezone(ZoneInfo("Asia/Kolkata")).date()
                 if event_day <= opening_account_snapshot.as_of:
                     self.event_store.close()
                     raise OpeningAccountSnapshotError(
