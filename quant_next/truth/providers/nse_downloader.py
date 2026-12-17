@@ -24,6 +24,9 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
+import csv
+import os
+import tempfile
 import time
 import logging
 import hashlib
@@ -84,7 +87,11 @@ class NSEArchiveDownloader:
 
     def download_range(self, start_date: date, end_date: date,
                        skip_weekends: bool = True) -> DownloadReport:
-        """Download all trading days in [start_date, end_date]."""
+        """Download weekdays in a legacy convenience mode; prefer download_sessions."""
+        if type(start_date) is not date or type(end_date) is not date:
+            raise TypeError("start_date and end_date must be datetime.date values")
+        if end_date < start_date:
+            raise ValueError("end_date must be on or after start_date")
         report = DownloadReport(requested=0, downloaded=0, failed=0, skipped_existing=0)
         d = start_date
         while d <= end_date:
@@ -110,8 +117,10 @@ class NSEArchiveDownloader:
     def download_sessions(self, sessions) -> DownloadReport:
         """Download only explicitly supplied exchange sessions, in strict order."""
         days = tuple(sessions)
-        if any(not isinstance(day, date) for day in days):
-            raise TypeError("sessions must contain datetime.date values")
+        if not days:
+            raise ValueError("at least one explicit exchange session is required")
+        if any(type(day) is not date for day in days):
+            raise TypeError("sessions must contain datetime.date values, not datetimes")
         if tuple(sorted(set(days))) != days:
             raise ValueError("sessions must be unique and strictly increasing")
         report = DownloadReport(requested=0, downloaded=0, failed=0, skipped_existing=0)
@@ -188,6 +197,42 @@ class NSEArchiveDownloader:
         with urllib.request.urlopen(req, timeout=self._timeout) as resp:
             return resp.read()
 
+    @staticmethod
+    def _validate_csv_payload(data: bytes) -> None:
+        """Reject HTML/error pages and malformed payloads before writing a CSV."""
+        if not data:
+            raise ValueError("download response is empty")
+        try:
+            decoded = data.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError("download response is not UTF-8 CSV data") from exc
+        prefix = decoded.lstrip()[:256].lower()
+        if prefix.startswith(("<!doctype html", "<html", "<?xml", "{")):
+            raise ValueError("download response is an HTML/JSON/XML error page, not a CSV")
+        try:
+            header = next(csv.reader(io.StringIO(decoded)))
+        except (StopIteration, csv.Error) as exc:
+            raise ValueError("download response does not contain a CSV header") from exc
+        if len(header) < 5 or not any(cell.strip() for cell in header):
+            raise ValueError("download response does not contain a valid bhavcopy CSV header")
+
+    @staticmethod
+    def _atomic_write(path: Path, data: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        finally:
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
+
     def _archive_path(self, archive_name: str, data: bytes) -> Path:
         """Retain the exact downloaded payload separately from the parsed CSV."""
         archive_dir = self._dest / "archives"
@@ -196,25 +241,30 @@ class NSEArchiveDownloader:
         name = archive_name if is_zip else f"{Path(archive_name).stem}.raw"
         target = archive_dir / name
         if not target.exists() or hashlib.sha256(target.read_bytes()).digest() != hashlib.sha256(data).digest():
-            target.write_bytes(data)
+            self._atomic_write(target, data)
         return target
 
     def _extract_csv(self, zip_data: bytes, trade_date: date,
                      zip_fname: str) -> Optional[Path]:
         try:
             with zipfile.ZipFile(io.BytesIO(zip_data)) as zf:
-                csv_names = [n for n in zf.namelist() if n.lower().endswith(".csv")]
+                csv_names = [name for name in zf.namelist() if name.lower().endswith(".csv")]
                 if not csv_names:
-                    return None
+                    raise ValueError("downloaded archive contains no CSV member")
+                if len(csv_names) != 1:
+                    raise ValueError(
+                        f"downloaded archive contains {len(csv_names)} CSV members; refusing ambiguous extraction"
+                    )
                 with zf.open(csv_names[0]) as cf:
                     csv_data = cf.read()
         except zipfile.BadZipFile:
             csv_data = zip_data
 
+        self._validate_csv_payload(csv_data)
         out_name = "PR{:02d}{:02d}{:02d}.csv".format(
             trade_date.day, trade_date.month, trade_date.year % 100)
         out_path = self._dest / out_name
-        out_path.write_bytes(csv_data)
+        self._atomic_write(out_path, csv_data)
         return out_path
 
     def _find_existing(self, trade_date: date) -> Optional[Path]:

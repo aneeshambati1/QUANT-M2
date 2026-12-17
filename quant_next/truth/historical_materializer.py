@@ -161,9 +161,14 @@ class CanonicalHistoricalFeatureMaterializer:
             raise HistoricalMaterializationError(
                 f"no eligible EOD rows for {instrument_id} through {as_of_date}"
             )
+        if self.require_complete_sessions and not self.calendar.has_explicit_sessions:
+            raise HistoricalMaterializationError(
+                "strict feature materialization requires an explicit session_date calendar; "
+                "a weekday/holiday approximation omits special exchange sessions"
+            )
         if self.require_complete_sessions and self.calendar.grade is not CalendarGrade.VERIFIED_OFFICIAL:
             raise HistoricalMaterializationError(
-                "a VERIFIED_OFFICIAL exchange calendar is required for strict feature materialization"
+                "a VERIFIED_OFFICIAL exchange-session calendar is required for strict feature materialization"
             )
         if any(not row.identity_resolved for row in raw):
             raise HistoricalMaterializationError(
