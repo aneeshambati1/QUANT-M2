@@ -52,7 +52,7 @@ class PaperMarketQuote:
     ask: Decimal
     volume: int
     volatility: Decimal
-    tick_size: Decimal = Decimal("0.05")
+    tick_size: Decimal
 
     def __post_init__(self) -> None:
         if not isinstance(self.security_id, UUID):
@@ -73,7 +73,11 @@ class PaperMarketQuote:
                 raise ValueError(f"{name} must be a positive finite Decimal")
         if self.bid > self.ask:
             raise ValueError("quote is crossed: bid exceeds ask")
-        for name, value in (("bid", self.bid), ("ask", self.ask)):
+        for name, value in (
+            ("last_price", self.last_price),
+            ("bid", self.bid),
+            ("ask", self.ask),
+        ):
             if (value / self.tick_size) % _ONE != 0:
                 raise ValueError(f"{name} is not aligned to the instrument tick size")
         if isinstance(self.volume, bool) or not isinstance(self.volume, int) or self.volume <= 0:
