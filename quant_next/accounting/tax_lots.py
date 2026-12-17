@@ -1271,6 +1271,14 @@ class TaxLotLedger:
         disposals.sort(key=lambda d: d.disposal_date)
         return disposals
 
+    def get_disposals(self) -> List[Disposal]:
+        """Return a chronological copy of the immutable disposal history."""
+        with self._lock:
+            return sorted(
+                list(self._disposals),
+                key=lambda item: (item.disposal_date, item.disposal_id.hex),
+            )
+
     def disposals_in_current_basis(self, security_id: UUID) -> List[Dict[str, Any]]:
         """Audit view: each historical disposal reconciled into current share units.
 
