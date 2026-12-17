@@ -468,7 +468,9 @@ def test_historical_cash_query_does_not_reduce_current_withdrawal_capacity():
         reference_id="today-deposit",
     )
 
-    assert ledger.get_position(date(2026, 12, 16)).settled_cash == Decimal("0")
+    historical = ledger.get_position(date(2026, 12, 16))
+    assert historical.settled_cash == Decimal("1000")
+    assert historical.unsettled_receivables == Decimal("500")
     ledger.withdraw(
         Decimal("1200"),
         transaction_date=today,
