@@ -131,6 +131,41 @@ def test_builder_rejects_features_not_available_at_their_historical_cutoff():
     assert report.rejected_unavailable_features == 1
 
 
+def test_feature_effective_date_is_not_used_before_public_availability():
+    sessions = _sessions()
+    rows = list(_features(sessions, indexes=(0,)))
+    available_at = datetime.combine(sessions[1], time(9, 0), tzinfo=IST)
+    delayed = [
+        PITFeatureSnapshot(
+            instrument_id=row.instrument_id,
+            feature_name=row.feature_name,
+            value=row.value,
+            unit=row.unit,
+            feature_version=row.feature_version,
+            input_snapshot_id=row.input_snapshot_id,
+            effective_at=row.effective_at,
+            public_available_at=available_at,
+            system_ingested_at=available_at,
+            source_id=row.source_id,
+        )
+        for row in rows
+    ]
+    examples, report = PITTrainingDatasetBuilder().build(
+        delayed,
+        _bars(sessions),
+        expected_sessions=sessions,
+        training_cutoff=sessions[45] + timedelta(days=1),
+        horizon_sessions=21,
+        required_features=FEATURE_NAMES,
+    )
+
+    assert len(examples) == 1
+    assert examples[0].feature_as_of == sessions[1]
+    assert examples[0].target_start == sessions[2]
+    assert examples[0].target_end == sessions[22]
+    assert report.accepted_examples == 1
+
+
 def test_builder_does_not_use_labels_that_have_not_matured_by_training_cutoff():
     sessions = _sessions()
     examples, report = PITTrainingDatasetBuilder().build(
