@@ -147,18 +147,31 @@ def test_exact_reviewer_attestation_can_approve_only_the_frozen_model_report():
         model_id=model.model_id,
         evaluation_report_sha256=model.training_report.evaluation_report_sha256,
         reviewer_ref="review:investment-risk-committee-2026-05",
-        approved_at=datetime(2026, 5, 2, 10, tzinfo=timezone.utc),
+        approved_at=datetime(2026, 4, 30, 10, tzinfo=timezone.utc),
         rationale="Independent review of the frozen holdout report.",
     )
     forecast = _predict(model, approval)
     assert forecast.horizon(21).calibration.calibrated is True
-    assert forecast.horizon(21).calibration.method.endswith(approval.reviewer_ref)
+    assert f"reviewed:{approval.reviewer_ref}" in forecast.horizon(21).calibration.method
     eligible, reason = forecast.allocation_eligibility(
         21, minimum_calibration_samples=40
     )
     # Reviewer attestation does not bypass independent numerical quality gates.
     assert eligible is False
     assert reason != "forecast calibration is not approved"
+
+
+def test_future_dated_calibration_approval_cannot_be_used():
+    model = _fit()
+    approval = PITCalibrationApproval(
+        model_id=model.model_id,
+        evaluation_report_sha256=model.training_report.evaluation_report_sha256,
+        reviewer_ref="review:future",
+        approved_at=datetime(2026, 5, 2, 10, tzinfo=timezone.utc),
+        rationale="This approval is later than the forecast timestamp.",
+    )
+    with pytest.raises(ValueError, match="cannot be later than the forecast cutoff"):
+        _predict(model, approval)
 
 
 def test_approval_for_another_model_or_report_is_rejected():
