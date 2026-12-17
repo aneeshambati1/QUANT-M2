@@ -29,7 +29,10 @@ from quant_next.portfolio.forecast_conditioning import (
     condition_joint_scenarios,
 )
 from quant_next.market_state.axes import MarketStateAxes
-from quant_next.market_state.policy import compute_market_state_policy_adjustment
+from quant_next.market_state.policy import (
+    MarketStatePolicyAdjustment,
+    compute_market_state_policy_adjustment,
+)
 from quant_next.portfolio.scenario_optimizer import (
     PortfolioCandidate,
     ScenarioOptimizationRejected,
@@ -200,6 +203,10 @@ class PaperBotCycleResult:
     optimization: ScenarioOptimizationResult
     settlement: TradingDayResult
     orders: Tuple[PaperOrderDecision, ...]
+    market_state_adjustment: Optional[MarketStatePolicyAdjustment] = None
+    market_state_version: Optional[str] = None
+    market_state_snapshot_id: Optional[str] = None
+    market_state_knowledge_cutoff: Optional[datetime] = None
 
     @property
     def submitted_order_count(self) -> int:
@@ -604,6 +611,21 @@ class PaperTradingBot:
             optimization=optimization,
             settlement=settlement,
             orders=tuple(decisions),
+            market_state_adjustment=(
+                compute_market_state_policy_adjustment(market_state_axes)
+                if market_state_axes is not None else None
+            ),
+            market_state_version=(
+                market_state_axes.version if market_state_axes is not None else None
+            ),
+            market_state_snapshot_id=(
+                market_state_axes.input_snapshot_id
+                if market_state_axes is not None else None
+            ),
+            market_state_knowledge_cutoff=(
+                market_state_axes.knowledge_cutoff
+                if market_state_axes is not None else None
+            ),
         )
 
     def _validate_quotes(
