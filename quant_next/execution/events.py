@@ -1,6 +1,6 @@
 """Immutable execution event definitions."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional, Dict, Any
 from uuid import UUID, uuid4
