@@ -1,8 +1,40 @@
 """Operator data CLI tests: local-only imports, attestation and coverage."""
 import json
+from hashlib import sha256
 
 from quant_next.truth.cli import main
 from quant_next.truth.pit_store import PersistentPITStore
+
+
+
+
+def _register_source(store_dir, source_id):
+    rc = main([
+        "register-source", "--store-dir", str(store_dir),
+        "--source-id", source_id,
+        "--provider-name", "Fixture Licensed Provider",
+        "--source-type", "licensed_market_data",
+        "--data-types", "eod_ohlcv",
+        "--permission-status", "research_only",
+        "--allowed-uses", "research,backtest",
+        "--effective-from", "2020-01-01T00:00:00+00:00",
+        "--public-available-at", "2026-12-16T08:00:00+00:00",
+        "--system-ingested-at", "2026-12-16T08:05:00+00:00",
+        "--revision-recorded-at", "2026-12-16T08:06:00+00:00",
+        "--source-timezone", "Asia/Kolkata",
+        "--timestamp-semantics", "exchange_event_time",
+        "--terms-reference", "fixture:terms",
+        "--licence-document-sha256", sha256(b"fixture licence").hexdigest(),
+        "--review-reference", "fixture:legal-review",
+        "--reviewed-by", "fixture:reviewer",
+        "--reviewed-at", "2026-12-16T08:04:00+00:00",
+        "--revision-reason", "test source permission",
+    ])
+    assert rc == 0
+
+
+def _permission_args():
+    return ["--permission-cutoff", "2026-12-17T09:00:00+00:00", "--use", "research"]
 
 
 NSE_FIXTURE = (
@@ -18,6 +50,7 @@ def test_local_nse_ingestion_archives_and_reports_unverified_grade(tmp_path, cap
     input_dir.mkdir()
     (input_dir / "PR010124.csv").write_text(NSE_FIXTURE, encoding="utf-8")
     store_dir = tmp_path / "pit"
+    _register_source(store_dir, "nse_bhavcopy")
 
     rc = main([
         "ingest-local", "--exchange", "NSE",
@@ -26,6 +59,7 @@ def test_local_nse_ingestion_archives_and_reports_unverified_grade(tmp_path, cap
         "--store-dir", str(store_dir),
         "--license-tag", "OPERATOR_SUPPLIED",
         "--confirm-authorized-use",
+        *_permission_args(),
     ])
 
     assert rc == 0
@@ -56,6 +90,7 @@ def test_local_ingestion_requires_operator_attestation(tmp_path, capsys):
         "--directory", str(input_dir),
         "--start-date", "2024-01-01", "--end-date", "2024-01-01",
         "--store-dir", str(tmp_path / "pit"),
+        *_permission_args(),
     ])
     assert rc == 2
     assert "--confirm-authorized-use" in capsys.readouterr().err
@@ -66,12 +101,14 @@ def test_date_mismatch_is_quarantined_and_returns_partial_status(tmp_path, capsy
     input_dir.mkdir()
     mismatched = NSE_FIXTURE.replace("01-JAN-2024", "02-JAN-2024")
     (input_dir / "PR010124.csv").write_text(mismatched, encoding="utf-8")
+    _register_source(tmp_path / "pit", "nse_bhavcopy")
     rc = main([
         "ingest-local", "--exchange", "NSE",
         "--directory", str(input_dir),
         "--start-date", "2024-01-01", "--end-date", "2024-01-01",
         "--store-dir", str(tmp_path / "pit"),
         "--confirm-authorized-use",
+        *_permission_args(),
     ])
     payload = json.loads(capsys.readouterr().out)
     assert rc == 2
@@ -99,12 +136,14 @@ def test_coverage_command_reads_store_without_promoting_grade(tmp_path, capsys):
 def test_empty_source_directory_is_not_reported_as_success(tmp_path, capsys):
     input_dir = tmp_path / "nse"
     input_dir.mkdir()
+    _register_source(tmp_path / "pit", "nse_bhavcopy")
     rc = main([
         "ingest-local", "--exchange", "NSE",
         "--directory", str(input_dir),
         "--start-date", "2024-01-01", "--end-date", "2024-01-02",
         "--store-dir", str(tmp_path / "pit"),
         "--confirm-authorized-use",
+        *_permission_args(),
     ])
     payload = json.loads(capsys.readouterr().out)
     assert rc == 2
@@ -125,6 +164,7 @@ def test_local_bse_ingestion_uses_canonical_pipeline_and_preserves_delivery(tmp_
     )
     (input_dir / "20240101.csv").write_text(header + row, encoding="utf-8")
     store_dir = tmp_path / "pit"
+    _register_source(store_dir, "bse_bhavcopy")
 
     rc = main([
         "ingest-local", "--exchange", "BSE",
@@ -133,6 +173,7 @@ def test_local_bse_ingestion_uses_canonical_pipeline_and_preserves_delivery(tmp_
         "--store-dir", str(store_dir),
         "--license-tag", "OPERATOR_SUPPLIED",
         "--confirm-authorized-use",
+        *_permission_args(),
     ])
 
     assert rc == 0
