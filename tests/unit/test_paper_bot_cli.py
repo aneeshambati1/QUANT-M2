@@ -522,3 +522,21 @@ def test_status_does_not_reconstruct_nav_for_unresolved_session(tmp_path, capsys
     payload = json.loads(capsys.readouterr().out)
     assert rc == 2
     assert payload["valuation"]["status"] == "NOT_RECONSTRUCTED"
+
+def test_bundle_loader_requires_and_parses_same_session_return_availability(tmp_path):
+    payload = _bundle_payload()
+    row = payload["return_panel"]["observations"][0]
+    row["session_date"] = "2025-01-03"
+    row["available_at"] = "2025-01-03T14:59:00+05:30"
+    bundle_path = tmp_path / "same-session-available.json"
+    bundle_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    bundle = load_paper_cycle_bundle(bundle_path)
+    assert bundle.return_panel.observations[0].available_at.isoformat() == (
+        "2025-01-03T14:59:00+05:30"
+    )
+
+    row.pop("available_at")
+    bundle_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="explicit available_at"):
+        load_paper_cycle_bundle(bundle_path)
