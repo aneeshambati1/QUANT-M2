@@ -179,7 +179,7 @@ class RiskAuthority:
         if order_state.remaining_quantity > available_to_sell:
             return self._create_rejection(
                 order_state, Decimal('0'),
-                f"Insufficient unreserved position: own {current_position}, "
+                f"Insufficient position after sell reservations: own {current_position}, "
                 f"already reserved by active sells {pending_sell_quantity}, "
                 f"available {available_to_sell}, trying to sell "
                 f"{order_state.remaining_quantity}"
