@@ -320,7 +320,10 @@ class CashLedger:
             InsufficientFundsError: If insufficient settled cash
         """
         self._validate_positive_amount_and_dates(amount, transaction_date, settlement_date, "Withdrawal")
-        
+
+        # Refresh against the persistent valuation clock immediately before
+        # checking buying power; the cached position may be from a prior day.
+        self._update_position()
         if amount > self._position.available_cash:
             raise InsufficientFundsError(
                 f"Insufficient cash for withdrawal: requested {amount}, "
