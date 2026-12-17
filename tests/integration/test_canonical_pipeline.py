@@ -62,7 +62,7 @@ def pipeline(tmp_path):
         store.close()
 
 
-def insert_eod(store, instrument_id, trade_date, close, public_at, ingested_at, series="EQ"):
+def insert_eod(store, instrument_id, trade_date, close, public_at, ingested_at, series="EQ", availability_uncertain=True):
     store.insert_eod({
         "instrument_id": instrument_id.hex,
         "exchange": "NSE",
@@ -82,6 +82,7 @@ def insert_eod(store, instrument_id, trade_date, close, public_at, ingested_at, 
         "parser_version": "fixture-1",
         "public_available_at": public_at,
         "system_ingested_at": ingested_at,
+        "availability_uncertain": availability_uncertain,
     })
 
 
@@ -177,3 +178,99 @@ def test_raw_eod_query_requires_explicit_permission_for_the_requested_use(pipeli
             permission_cutoff=PERMISSION_CUTOFF,
             use=SourceUse.PAPER,
         )
+
+
+def test_historical_public_mode_uses_publisher_clock_and_rejects_uncertain_rows(pipeline):
+    store, service = pipeline
+    instrument_id = uuid4()
+    trade_day = date(2024, 1, 2)
+    public_at = datetime(2024, 1, 2, 19, 0, tzinfo=IST)
+    downloaded_later = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+    insert_eod(
+        store, instrument_id, trade_day, 100, public_at, downloaded_later,
+        availability_uncertain=False,
+    )
+    insert_eod(
+        store, instrument_id, trade_day, 110,
+        datetime(2024, 1, 2, 19, 5, tzinfo=IST),
+        downloaded_later,
+        series="BE",
+        availability_uncertain=True,
+    )
+    public_cutoff = datetime(2024, 1, 3, 20, 0, tzinfo=IST)
+    historical = service.raw_eod_history(
+        instrument_id, trade_day, trade_day, public_cutoff, series=("EQ", "BE"),
+        permission_cutoff=PERMISSION_CUTOFF, use=SourceUse.BACKTEST,
+        mode=__import__("quant_next.truth.pit_model", fromlist=["TemporalMode"]).TemporalMode.HISTORICAL_PUBLIC,
+    )
+    system_replay = service.raw_eod_history(
+        instrument_id, trade_day, trade_day, public_cutoff, series=("EQ", "BE"),
+        permission_cutoff=PERMISSION_CUTOFF, use=SourceUse.BACKTEST,
+        mode=__import__("quant_next.truth.pit_model", fromlist=["TemporalMode"]).TemporalMode.SYSTEM_REPLAY,
+    )
+    assert len(historical) == 1
+    assert historical[0].close == Decimal("100")
+    assert historical[0].system_ingested_at.date() == date(2026, 12, 17)
+    assert system_replay == []
+
+
+def test_source_authorized_corporate_action_round_trips_through_canonical_pipeline(pipeline):
+    from hashlib import sha256
+    from quant_next.truth.corporate_actions_v2 import ExtendedCAType, ExtendedCorporateAction
+    from quant_next.truth.pit_model import TemporalMode
+
+    store, service = pipeline
+    instrument_id = uuid4()
+    source_id = "fixture:corporate-actions"
+    service.source_registry.register(SourceRegistration(
+        source_id=source_id,
+        provider_name="Fixture corporate action feed",
+        source_type="licensed_corporate_actions",
+        data_types=("corporate_actions",),
+        permission_status=SourcePermissionStatus.RESEARCH_ONLY,
+        allowed_uses=(SourceUse.RESEARCH, SourceUse.BACKTEST),
+        effective_from=datetime(2020, 1, 1, tzinfo=timezone.utc),
+        public_available_at=datetime(2026, 12, 16, 8, 0, tzinfo=timezone.utc),
+        system_ingested_at=datetime(2026, 12, 16, 8, 5, tzinfo=timezone.utc),
+        revision_recorded_at=datetime(2026, 12, 16, 8, 6, tzinfo=timezone.utc),
+        source_timezone="Asia/Kolkata",
+        timestamp_semantics="official_publication_time",
+        terms_reference="fixture:ca-terms",
+        licence_document_sha256=sha256(b"fixture ca licence").hexdigest(),
+        review_reference="fixture:ca-review",
+        reviewed_by="fixture:reviewer",
+        reviewed_at=datetime(2026, 12, 16, 8, 4, tzinfo=timezone.utc),
+    ))
+    action = ExtendedCorporateAction(
+        action_id="fixture-split-1",
+        instrument_id=instrument_id.hex,
+        issuer_id="fixture-issuer",
+        action_type=ExtendedCAType.SPLIT,
+        announced_at=datetime(2024, 1, 3, 10, 0, tzinfo=IST),
+        public_available_at=datetime(2024, 1, 3, 10, 0, tzinfo=IST),
+        system_ingested_at=datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc),
+        ex_date=date(2024, 1, 8),
+        record_date=date(2024, 1, 8),
+        effective_date=date(2024, 1, 8),
+        ratio_numerator=2,
+        ratio_denominator=1,
+        source_url="https://fixture.example/split",
+        source_hash=sha256(b"fixture action record").hexdigest(),
+        revision_id="fixture-split-r1",
+        revision_number=1,
+        source_id=source_id,
+        availability_uncertain=False,
+    )
+    persisted = service.ingest_corporate_actions(
+        [action], source_id, permission_cutoff=PERMISSION_CUTOFF,
+        use=SourceUse.BACKTEST,
+    )
+    timeline = service.load_corporate_action_timeline(instrument_id)
+    factor = timeline.historical_price_factor(
+        instrument_id.hex, date(2024, 1, 2), date(2024, 1, 10),
+        datetime(2024, 1, 10, 20, 0, tzinfo=IST),
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+    assert persisted == ("fixture-split-r1",)
+    assert factor == Decimal("0.5")
+    assert len(store.list_corporate_action_revisions(instrument_id.hex)) == 1
