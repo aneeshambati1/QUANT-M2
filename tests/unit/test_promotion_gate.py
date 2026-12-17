@@ -11,6 +11,7 @@ from quant_next.evaluation.promotion_gate import (
     TopKAttribution,
     assess_promotion_evidence,
     assess_promotion_evidence_against_ledger,
+    assess_promotion_evidence_against_registries,
 )
 from quant_next.evaluation.experiment_manifest import ManifestBuilder
 from quant_next.evaluation.trial_ledger import SQLiteTrialLedger
@@ -264,3 +265,58 @@ def test_trial_ledger_fingerprint_changes_when_failed_trial_is_added(tmp_path):
     assert ledger.total_trials() == 2
     ledger.close()
 
+
+
+
+def test_promotion_gate_reconciles_single_use_sealed_holdout_registry(tmp_path):
+    from quant_next.evaluation.sealed_holdout import SealedHoldoutRegistry
+
+    evidence = _evidence()
+    ledger = _make_trial_ledger(tmp_path / "registry-trials.sqlite", count=12)
+    holdouts = SealedHoldoutRegistry(tmp_path / "sealed-holdouts.sqlite")
+    holdouts.freeze_holdout(
+        evidence.sealed_holdout_id,
+        snapshot_sha256=evidence.sealed_holdout_sha256,
+        manifest_sha256=evidence.manifest_sha256,
+        frozen_at=evidence.holdout_frozen_at,
+    )
+    holdouts.record_evaluation(
+        evidence.sealed_holdout_id,
+        evaluation_sha256=evidence.results_sha256,
+        evaluated_at=evidence.holdout_evaluated_at,
+    )
+
+    evidence = replace(
+        evidence,
+        trial_ledger_sha256=ledger.content_fingerprint(),
+    )
+    assessment = assess_promotion_evidence_against_registries(
+        evidence, ledger, holdouts
+    )
+
+    assert assessment.status == "ELIGIBLE_FOR_INDEPENDENT_REVIEW"
+    assert "single-use sealed holdout reconciled to append-only registry" in assessment.passed_checks
+    assert assessment.automatic_promotion is False
+    ledger.close()
+    holdouts.close()
+
+
+def test_promotion_gate_blocks_unregistered_or_mismatched_holdout(tmp_path):
+    from quant_next.evaluation.sealed_holdout import SealedHoldoutRegistry
+
+    evidence = _evidence()
+    ledger = _make_trial_ledger(tmp_path / "unregistered-trials.sqlite", count=12)
+    holdouts = SealedHoldoutRegistry(tmp_path / "unregistered-holdouts.sqlite")
+    evidence = replace(
+        evidence,
+        trial_ledger_sha256=ledger.content_fingerprint(),
+    )
+
+    assessment = assess_promotion_evidence_against_registries(
+        evidence, ledger, holdouts
+    )
+
+    assert assessment.status == "BLOCKED"
+    assert any("not present in the append-only registry" in reason for reason in assessment.blocking_reasons)
+    ledger.close()
+    holdouts.close()
