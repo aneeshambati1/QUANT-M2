@@ -266,3 +266,95 @@ def parse_normalized_contract_note_csv(
     if not notes:
         raise FeeReconciliationError("contract note CSV contains no trade charge rows")
     return tuple(notes)
+
+
+@dataclass(frozen=True)
+class FeeBatchReconciliationReport:
+    expected_trade_count: int
+    actual_trade_count: int
+    matched_trade_count: int
+    missing_note_trade_references: tuple[str, ...]
+    unexpected_note_trade_references: tuple[str, ...]
+    mismatched_trade_references: tuple[str, ...]
+    reconciliations: tuple[FeeReconciliationResult, ...]
+    note_source_hashes: tuple[str, ...]
+
+    @property
+    def match_rate(self) -> Decimal:
+        if self.expected_trade_count == 0:
+            return Decimal("0")
+        return Decimal(self.matched_trade_count) / Decimal(self.expected_trade_count)
+
+    @property
+    def fully_reconciled(self) -> bool:
+        return (
+            self.expected_trade_count > 0
+            and self.expected_trade_count == self.actual_trade_count
+            and self.matched_trade_count == self.expected_trade_count
+            and not self.missing_note_trade_references
+            and not self.unexpected_note_trade_references
+            and not self.mismatched_trade_references
+        )
+
+
+def reconcile_fee_batch(
+    expected_by_trade_reference: Mapping[str, FeeBreakdown],
+    actual_notes: Iterable[BrokerContractNote],
+    *,
+    line_tolerance: Decimal = Decimal("0.01"),
+    total_tolerance: Decimal = Decimal("0.01"),
+) -> FeeBatchReconciliationReport:
+    """Reconcile a complete simulated-trade set against broker contract notes.
+
+    The result reports missing and unexpected notes explicitly; it does not
+    drop trades without a broker note from the denominator, and it does not
+    promote the source fee schedule automatically.
+    """
+    if not isinstance(expected_by_trade_reference, Mapping) or not expected_by_trade_reference:
+        raise ValueError("expected_by_trade_reference must be a non-empty mapping")
+    expected: dict[str, FeeBreakdown] = {}
+    for reference, breakdown in expected_by_trade_reference.items():
+        if not isinstance(reference, str) or not reference.strip():
+            raise ValueError("expected trade references must be non-empty strings")
+        if not isinstance(breakdown, FeeBreakdown):
+            raise TypeError("expected trade values must be FeeBreakdown instances")
+        expected[reference] = breakdown
+
+    notes = tuple(actual_notes)
+    if any(not isinstance(note, BrokerContractNote) for note in notes):
+        raise TypeError("actual_notes must contain BrokerContractNote values")
+    by_reference: dict[str, BrokerContractNote] = {}
+    for note in notes:
+        if note.trade_reference in by_reference:
+            raise FeeReconciliationError(
+                f"duplicate broker contract note for trade {note.trade_reference}"
+            )
+        by_reference[note.trade_reference] = note
+
+    expected_refs = set(expected)
+    actual_refs = set(by_reference)
+    missing = tuple(sorted(expected_refs - actual_refs))
+    unexpected = tuple(sorted(actual_refs - expected_refs))
+    results: list[FeeReconciliationResult] = []
+    mismatched: list[str] = []
+    for reference in sorted(expected_refs & actual_refs):
+        result = reconcile_fee_breakdown(
+            expected[reference],
+            by_reference[reference],
+            line_tolerance=line_tolerance,
+            total_tolerance=total_tolerance,
+        )
+        results.append(result)
+        if not result.matched:
+            mismatched.append(reference)
+    return FeeBatchReconciliationReport(
+        expected_trade_count=len(expected),
+        actual_trade_count=len(notes),
+        matched_trade_count=sum(1 for item in results if item.matched),
+        missing_note_trade_references=missing,
+        unexpected_note_trade_references=unexpected,
+        mismatched_trade_references=tuple(sorted(mismatched)),
+        reconciliations=tuple(results),
+        note_source_hashes=tuple(sorted({note.source_sha256 for note in notes})),
+    )
+
