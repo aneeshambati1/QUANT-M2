@@ -13,7 +13,9 @@ logger = logging.getLogger(__name__)
 class PriceAdjuster:
     """Computes split/bonus-adjusted prices using only CAs known as-of query date.
 
-    Prevents look-ahead: a CA announced after the valuation date is excluded.
+    A corporate action is applied only after its ex-date and only when its
+    announcement date proves it was public by the query cutoff. Missing
+    announcement dates fail closed rather than silently introducing look-ahead.
     """
 
     def __init__(self):
@@ -35,8 +37,15 @@ class PriceAdjuster:
         Only CAs with ex_date <= as_of are applied. This is the PIT guarantee.
         """
         obs = self._observations.get(symbol, [])
-        cas = [c for c in self._cas.get(symbol, [])
-               if c.ex_date <= as_of and c.action_type in ("SPLIT", "BONUS")]
+        cas = [
+            c for c in self._cas.get(symbol, [])
+            if (
+                c.ex_date <= as_of
+                and c.announcement_date is not None
+                and c.announcement_date <= as_of
+                and c.action_type in ("SPLIT", "BONUS")
+            )
+        ]
         # Sort CAs by ex_date descending so we accumulate factors forward→back
         cas_sorted = sorted(cas, key=lambda c: c.ex_date, reverse=True)
 
