@@ -200,3 +200,25 @@ def test_walk_forward_constructor_rejects_invalid_window_sizes(field, value):
 def test_walk_forward_constructor_rejects_non_family_values():
     with pytest.raises(TypeError, match="DiscoveryFamily"):
         MultiFamilyWalkForwardValidator(families=[object()])
+
+def test_walk_forward_rejects_unknown_data_grade_and_malformed_universe():
+    validator = MultiFamilyWalkForwardValidator(families=[MomentumFamily()])
+    with pytest.raises(ValueError, match="data_type must be exactly"):
+        validator.run(
+            adjusted_prices={},
+            universe={"A"},
+            all_dates=[date(2026, 1, 1), date(2026, 1, 2)],
+            data_type="synthtic",
+        )
+    with pytest.raises(ValueError, match="non-empty set"):
+        validator.run(
+            adjusted_prices={},
+            universe=set(),
+            all_dates=[date(2026, 1, 1), date(2026, 1, 2)],
+        )
+    with pytest.raises(TypeError, match="non-empty strings"):
+        validator.run(
+            adjusted_prices={},
+            universe={""},
+            all_dates=[date(2026, 1, 1), date(2026, 1, 2)],
+        )
