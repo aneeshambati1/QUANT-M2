@@ -75,6 +75,33 @@ class MarketStateAxes:
     liquidity_surveillance: AxisEstimate
     input_snapshot_id: Optional[str]
 
+    def __post_init__(self) -> None:
+        if type(self.as_of) is not date:
+            raise TypeError("as_of must be a datetime.date")
+        if (
+            not isinstance(self.knowledge_cutoff, datetime)
+            or self.knowledge_cutoff.tzinfo is None
+            or self.knowledge_cutoff.utcoffset() is None
+        ):
+            raise ValueError("knowledge_cutoff must be timezone-aware")
+        if self.knowledge_cutoff.date() > self.as_of:
+            raise ValueError("knowledge_cutoff cannot be after as_of")
+        if not isinstance(self.version, str) or not self.version.strip():
+            raise ValueError("market-state axes version must be non-empty")
+        for name in (
+            "trend_breadth",
+            "vol_stress",
+            "dispersion_corr",
+            "liquidity_surveillance",
+        ):
+            if not isinstance(getattr(self, name), AxisEstimate):
+                raise TypeError(f"{name} must be an AxisEstimate")
+        if self.input_snapshot_id is not None and (
+            not isinstance(self.input_snapshot_id, str)
+            or not self.input_snapshot_id.strip()
+        ):
+            raise ValueError("input_snapshot_id must be a non-empty string or None")
+
 
 def _d(value: float) -> Decimal:
     return Decimal(str(round(min(1.0, max(0.0, value)), 8)))
