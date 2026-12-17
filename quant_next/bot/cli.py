@@ -87,9 +87,12 @@ def _validate_calendar(
     digest = calendar.load_holiday_csv(
         calendar_csv,
         date_column=date_column,
-        source_id=f"operator-supplied-official-{bundle.exchange}-calendar:{calendar_csv.name}",
-        grade=CalendarGrade.VERIFIED_OFFICIAL,
-        note="Operator-declared official exchange holiday file; hash recorded in session report.",
+        source_id=f"operator-attested-{bundle.exchange}-calendar:{calendar_csv.name}",
+        grade=CalendarGrade.OPERATOR_ATTESTED,
+        note=(
+            "Operator attestation only; the file is not independently authenticated "
+            "as an official exchange calendar. Content hash is recorded in the session report."
+        ),
     )
     if not calendar.holidays:
         raise ValueError("holiday calendar contains no holiday dates; refusing weekend-only coverage")
