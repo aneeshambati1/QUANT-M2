@@ -343,7 +343,6 @@ class CanonicalBacktestResult:
     fee_schedule_grade: str
     tax_policy_grade: str
     tax_estimate_source_refs: Tuple[str, ...]
-    delisted_security_counts: Tuple[int, ...]
     tax_disclosure: str
     pre_registration_survived: bool
     promotion_eligible: bool = False

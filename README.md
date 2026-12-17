@@ -43,6 +43,7 @@ not yet invoked by the paper CLI.
 python -m pip install -e ".[dev]"
 python -m quant_next.bot --help
 quant-m2-data --help
+quant-m2-backtest --help
 ~~~
 
 ## Run it as an operator
@@ -96,6 +97,22 @@ For importing locally supplied NSE/BSE EOD CSVs into the canonical PIT store,
 see [the local EOD ingestion runbook](docs/operations/eod-data-ingestion.md).
 This import tool does not download data or promote source grades. Sample
 risk/operating parameters are in `configs/paper_bot.yaml`.
+
+
+## Canonical historical simulations
+
+Historical evaluation uses the quant-m2-backtest command, which reuses the paper bot's scenario, optimizer, independent risk, paper broker and accounting stack across prepared point-in-time sessions. Each AUM/cost trial is stored in an append-only SQLite ledger and a JSON result report is generated.
+
+~~~bash
+quant-m2-backtest \
+  --bundle data/historical-sessions.json \
+  --bot-config configs/paper_bot.yaml \
+  --trial-ledger artifacts/historical/trials.sqlite \
+  --journal-dir artifacts/historical/execution_journals \
+  --output reports/historical-backtest.json
+~~~
+
+This is a prepared-session runner, not a raw bhavcopy-to-backtest pipeline. The local EOD importer does not yet create adjusted PIT bars, historical forecasts, return panels, benchmarks, tax estimates or complete simulation sessions. Those upstream data-preparation stages still need to be completed and source-reviewed. See docs/operations/historical-simulation.md for the precise contract and limitations. Historical runs are manual by design; no cron selects datasets or launches unreviewed trials.
 
 ## What remains external
 

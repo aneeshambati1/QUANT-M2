@@ -1,0 +1,207 @@
+# Canonical historical simulation
+
+The canonical runner executes the same decision stack as the paper bot:
+CanonicalEngineBacktester -> PaperTradingBot -> scenario generation and
+forecast conditioning -> portfolio optimizer -> RiskAuthority -> PaperBroker
+-> accounting and a per-trial execution journal.
+
+It is intentionally separate from the older BacktestRunner and the
+synthetic-only SimulationHarness. Do not use those legacy paths as canonical
+historical performance evidence.
+
+## Run command
+
+~~~bash
+python -m pip install -e ".[dev]"
+quant-m2-backtest \
+  --bundle data/historical-sessions.json \
+  --bot-config configs/paper_bot.yaml \
+  --trial-ledger artifacts/historical/trials.sqlite \
+  --journal-dir artifacts/historical/execution_journals \
+  --output reports/historical-backtest.json
+~~~
+
+The command validates a prepared JSON bundle, requires ADV for every security,
+checks the supplied exchange calendar and a complete consecutive sequence of
+decision sessions, creates a reproducibility manifest, and executes the
+pre-registered AUM x cost grid. Each grid cell is appended to the durable
+SQLite trial ledger before execution and receives its own paper execution
+journal. The report stores the exact input bundle SHA-256 and ledger
+fingerprint.
+
+The AUM grid requires two or more unique positive values. Cost multipliers
+must include 1x, 2x and 3x. The pre-registration trial budget must include
+these combinations and previous trials already in that ledger. Use a separate
+ledger for a new independent experiment; never delete failed trials to make
+the trial budget or multiple-testing count look better.
+
+## Input contract
+
+This input is a prepared-session contract, not a raw NSE/BSE bhavcopy
+contract. Every session contains:
+
+- paper_cycle: schema-version-1 paper inputs (quotes, forecasts, PIT return
+  panel, sectors, incumbent tax-on-sale estimates, and optional market state).
+- backtest_metadata: benchmark returns and source references, tax metadata,
+  data snapshot IDs, coverage grade and delisted-security count.
+
+The top-level document also includes an experiment manifest, pre-registration,
+exchange calendar, AUM levels, cost multipliers and sessions. Decimal
+amounts/returns should be strings.
+
+~~~json
+{
+  "schema_version": 1,
+  "experiment": {
+    "experiment_name": "baseline-v1",
+    "code_version": "EXACT_GIT_COMMIT_SHA",
+    "data_snapshot_id": "reviewed-data-snapshot-id",
+    "dependencies": {"python": "3.11"},
+    "parameters": {},
+    "random_seeds": {"scenario": 0},
+    "model_versions": {"forecast": "model-version"},
+    "cost_assumptions": {},
+    "tax_assumptions": {},
+    "execution_assumptions": {},
+    "hypothesis": "A pre-specified, falsifiable hypothesis.",
+    "notes": "Reproduction context."
+  },
+  "pre_registration": {
+    "minimum_net_excess_return": "0.02",
+    "maximum_drawdown": "0.20",
+    "trial_budget": 6,
+    "kill_rule": "Stop below 2% net excess return or above 20% drawdown.",
+    "benchmark_id": "NIFTY_500_TRI"
+  },
+  "exchange_calendar": {
+    "source_ref": "reviewed-exchange-calendar",
+    "grade": "VERIFIED_OR_OPERATOR_REVIEWED",
+    "sha256": "64_CHARACTER_SHA256_OF_THE_SOURCE_FILE",
+    "sessions": ["2025-01-10", "2025-01-13"]
+  },
+  "aum_levels": ["1000000", "2000000"],
+  "cost_multipliers": ["1", "2", "3"],
+  "sessions": [
+    {
+      "paper_cycle": {
+        "schema_version": 1,
+        "exchange": "NSE",
+        "as_of": "2025-01-10T15:30:00+05:30",
+        "quotes": [
+          {
+            "security_id": "00000000-0000-0000-0000-000000000001",
+            "symbol": "EXAMPLE",
+            "exchange": "NSE",
+            "timestamp": "2025-01-10T15:29:00+05:30",
+            "last_price": "100.00",
+            "bid": "99.95",
+            "ask": "100.05",
+            "volume": 100000,
+            "average_daily_volume": "150000",
+            "volatility": "0.02",
+            "tick_size": "0.05",
+            "market_restrictions": {
+              "trade_date": "2025-01-10",
+              "market_status": "NORMAL",
+              "buy_allowed": true,
+              "sell_allowed": true,
+              "source_ref": "reviewed-market-restrictions",
+              "source_sha256": "64_CHARACTER_SHA256_OF_THE_SOURCE_FILE",
+              "public_available_at": "2025-01-10T15:00:00+05:30",
+              "system_ingested_at": "2025-01-10T15:01:00+05:30",
+              "auction_only": false
+            }
+          }
+        ],
+        "forecasts": ["...full schema-version-1 DistributionalForecast objects..."],
+        "return_panel": {
+          "snapshot_id": "00000000-0000-0000-0000-000000000002",
+          "cutoff_at": "2025-01-10T15:00:00+05:30",
+          "provenance_ref": "reviewed-return-archive",
+          "instrument_ids": ["00000000-0000-0000-0000-000000000001"],
+          "observations": [
+            {
+              "session_date": "2025-01-09",
+              "cash_return": "0",
+              "instrument_returns": {
+                "00000000-0000-0000-0000-000000000001": "0.01"
+              },
+              "available_at": "2025-01-09T18:00:00+05:30"
+            }
+          ]
+        },
+        "market_state_axes": null,
+        "sectors": {
+          "00000000-0000-0000-0000-000000000001": "INDUSTRIALS"
+        },
+        "tax_cost_rate_on_sales": {}
+      },
+      "backtest_metadata": {
+        "tax_estimate_source_ref": "reviewed-tax-estimate-ref",
+        "tax_policy_grade": "REVIEWED_OR_EXPLICITLY_UNVERIFIED",
+        "data_snapshot_id": "session-data-snapshot",
+        "market_snapshot_id": "session-market-snapshot",
+        "market_provenance_ref": "market-source-reference",
+        "coverage_grade": "source-backed-coverage-grade",
+        "delisted_security_count": 0,
+        "cash_return_label": "ZERO_YIELD_IDLE_CASH",
+        "nifty_500_tri_return": "0.01",
+        "nifty_500_tri_source_ref": "nifty-500-tri-source",
+        "investable_universe_return": "0.008",
+        "investable_universe_source_ref": "investable-universe-source"
+      }
+    }
+  ]
+}
+~~~
+
+The example shows one of at least two required sessions. A runnable file
+contains every decision session in a consecutive slice of the supplied
+exchange calendar, full quote/forecast/return coverage on every session,
+source-backed ADV and all required metadata. Same-day quotes, restrictions and
+forecasts must have publication/ingestion timestamps no later than the
+decision cutoff. The hash and grade are provenance fields, not independent
+proof that a supplied calendar is official or complete.
+
+## What is still upstream
+
+The canonical command runs already materialized PIT sessions; it does not
+transform raw EOD files into a complete backtest dataset. Before a real
+historical simulation, data preparation must provide:
+
+- Reviewed exchange sessions and a historically correct, delisted-inclusive
+  instrument universe.
+- Availability-aware instrument identity, listing/delisting and corporate
+  action data, with verified split/bonus adjustment factors.
+- Complete, source-backed quotes, ADV, volume, market restrictions and
+  sector classifications at each historical decision cutoff.
+- Complete PIT return panels and point-in-time benchmark returns (including
+  NIFTY 500 TRI and the investable-universe benchmark).
+- Chronologically trained, evaluated and approved forecasts, with every
+  label matured before the relevant training/evaluation cutoff.
+- Tax-on-sale estimates and their effective-dated source/policy evidence.
+
+The current local EOD importer archives and ingests raw bars; it does not
+automatically build all of these. CanonicalHistoricalPipeline explicitly
+returns raw closes and does not apply corporate-action adjustments. The
+feature/forecast pipeline and complete canonical-session materializer are
+therefore still upstream work.
+
+The default broker fee setup is marked unverified. The simulation assumes
+zero-yield idle cash and the result excludes final statutory capital-gains-tax
+settlement and terminal liquidation costs. These limitations are included in
+the report.
+
+A successful run means the requested grid completed without a trial failure.
+It does not mean the strategy passed promotion review, is profitable, or is
+ready for live capital. No live broker route is enabled.
+
+## Scheduling
+
+Historical simulations are manually launched with a frozen dataset and
+pre-registration. CI runs on pushes and pull requests. The current paper
+workflow is manual-dispatch and runs one supplied paper session; the
+intraday scheduler is only an in-process checkpoint planner, not an operating
+scheduled service. No cron is configured to launch historical simulations.
+A persistent scheduler needs exchange-calendar awareness, missed-run
+recovery, data-freshness gates and operational monitoring before automation.

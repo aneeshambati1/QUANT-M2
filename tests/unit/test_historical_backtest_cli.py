@@ -1,0 +1,192 @@
+import json
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from uuid import UUID
+
+import pytest
+
+from quant_next.bot.input_bundle import parse_paper_cycle_bundle
+from quant_next.evaluation.backtest_cli import (
+    HistoricalBacktestBundleError,
+    load_historical_backtest_bundle,
+)
+
+IST = timezone(timedelta(hours=5, minutes=30))
+SECURITY = UUID(int=1)
+
+
+def _cycle(day: date) -> dict:
+    cutoff = datetime.combine(day, datetime.min.time(), tzinfo=IST).replace(hour=15)
+    decision = datetime.combine(day, datetime.min.time(), tzinfo=IST).replace(hour=15, minute=30)
+    history = []
+    for offset in range(8, 0, -1):
+        d = day - timedelta(days=offset)
+        history.append({
+            "session_date": d.isoformat(),
+            "cash_return": "0",
+            "instrument_returns": {str(SECURITY): "0.001"},
+            "available_at": datetime.combine(d, datetime.min.time(), tzinfo=IST).replace(hour=18).isoformat(),
+        })
+    forecast = {
+        "instrument_id": str(SECURITY),
+        "cutoff_at": (cutoff - timedelta(minutes=5)).isoformat(),
+        "model_version": "fixture-v1",
+        "feature_version": "fixture-features-v1",
+        "snapshot_id": str(UUID(int=2)),
+        "data_grade": "verified_pit",
+        "out_of_distribution_score": "0.01",
+        "estimated_round_trip_cost": "0.002",
+        "horizons": [{
+            "horizon_sessions": 63,
+            "expected_return": "0.08",
+            "median_return": "0.06",
+            "quantiles": [
+                {"level": "0.05", "value": "-0.08"},
+                {"level": "0.25", "value": "-0.02"},
+                {"level": "0.50", "value": "0.06"},
+                {"level": "0.75", "value": "0.10"},
+                {"level": "0.95", "value": "0.16"},
+            ],
+            "expected_shortfall_05": "-0.12",
+            "probability_positive": "0.65",
+            "duration": {
+                "expected_sessions": "63", "q10_sessions": "21",
+                "q50_sessions": "63", "q90_sessions": "126",
+            },
+            "calibration": {
+                "sample_count": 250, "calibrated": True,
+                "method": "chronological_oof_plus_conformal",
+                "training_cutoff": "2023-12-31",
+                "evaluation_start": "2024-01-01",
+                "evaluation_end": "2024-12-31",
+                "horizon_sessions": 63, "model_version": "fixture-v1",
+                "conformal_interval_coverage": "0.90",
+                "nominal_interval_coverage": "0.90",
+                "mean_absolute_calibration_error": "0.02",
+            },
+        }],
+    }
+    return {
+        "schema_version": 1, "exchange": "NSE", "as_of": decision.isoformat(),
+        "quotes": [{
+            "security_id": str(SECURITY), "symbol": "TEST", "exchange": "NSE",
+            "timestamp": decision.isoformat(), "last_price": "100.00",
+            "bid": "99.95", "ask": "100.05", "volume": 100000,
+            "average_daily_volume": "150000", "volatility": "0.02",
+            "tick_size": "0.05",
+        }],
+        "forecasts": [forecast],
+        "return_panel": {
+            "snapshot_id": str(UUID(int=3)), "cutoff_at": cutoff.isoformat(),
+            "provenance_ref": f"fixture-return-{day.isoformat()}",
+            "instrument_ids": [str(SECURITY)], "observations": history,
+        },
+        "sectors": {str(SECURITY): "INDUSTRIALS"},
+        "tax_cost_rate_on_sales": {},
+    }
+
+
+def _meta(day: date) -> dict:
+    return {
+        "tax_estimate_source_ref": "fixture-tax",
+        "tax_policy_grade": "UNVERIFIED_TEST_FIXTURE",
+        "data_snapshot_id": f"fixture-data-{day.isoformat()}",
+        "market_snapshot_id": f"fixture-market-{day.isoformat()}",
+        "market_provenance_ref": "fixture-market-source",
+        "coverage_grade": "SYNTHETIC_FIXTURE",
+        "delisted_security_count": 0,
+        "cash_return_label": "ZERO_YIELD_IDLE_CASH",
+        "nifty_500_tri_return": "0.005",
+        "nifty_500_tri_source_ref": "fixture-nifty",
+        "investable_universe_return": "0.004",
+        "investable_universe_source_ref": "fixture-investable-universe",
+    }
+
+
+def _document() -> dict:
+    days = (date(2025, 1, 10), date(2025, 1, 13))
+    return {
+        "schema_version": 1,
+        "experiment": {
+            "experiment_name": "fixture-historical-run",
+            "code_version": "test-commit",
+            "data_snapshot_id": "fixture-data-snapshot",
+            "random_seeds": {"scenario": 0},
+        },
+        "pre_registration": {
+            "minimum_net_excess_return": "0",
+            "maximum_drawdown": "0.5",
+            "trial_budget": 6,
+            "kill_rule": "Stop when maximum drawdown exceeds fifty percent.",
+        },
+        "exchange_calendar": {
+            "source_ref": "fixture-calendar",
+            "grade": "SYNTHETIC_FIXTURE",
+            "sha256": "a" * 64,
+            "sessions": [d.isoformat() for d in days],
+        },
+        "aum_levels": ["1000000", "2000000"],
+        "cost_multipliers": ["1", "2", "3"],
+        "sessions": [
+            {"paper_cycle": _cycle(d), "backtest_metadata": _meta(d)} for d in days
+        ],
+    }
+
+
+def test_paper_bundle_preserves_adv_as_decimal():
+    parsed = parse_paper_cycle_bundle(_cycle(date(2025, 1, 10)))
+    assert parsed.quotes[0].average_daily_volume == Decimal("150000")
+
+
+def test_paper_bundle_keeps_absent_adv_missing():
+    data = _cycle(date(2025, 1, 10))
+    del data["quotes"][0]["average_daily_volume"]
+    parsed = parse_paper_cycle_bundle(data)
+    assert parsed.quotes[0].average_daily_volume is None
+
+
+def test_historical_bundle_materializes_chronological_sessions(tmp_path):
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(_document()), encoding="utf-8")
+    bundle, digest = load_historical_backtest_bundle(path)
+    assert len(bundle["sessions"]) == 2
+    assert bundle["sessions"][0].decision_at.date() == date(2025, 1, 10)
+    assert bundle["sessions"][1].decision_at.date() == date(2025, 1, 13)
+    assert len(digest) == 64
+    assert bundle["sessions"][0].quotes[0].average_daily_volume == Decimal("150000")
+
+
+def test_historical_bundle_rejects_missing_adv(tmp_path):
+    data = _document()
+    del data["sessions"][0]["paper_cycle"]["quotes"][0]["average_daily_volume"]
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="average_daily_volume"):
+        load_historical_backtest_bundle(path)
+
+
+def test_historical_bundle_rejects_non_chronological_sessions(tmp_path):
+    data = _document()
+    data["sessions"].reverse()
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="chronological"):
+        load_historical_backtest_bundle(path)
+
+
+def test_historical_bundle_rejects_calendar_gaps(tmp_path):
+    data = _document()
+    data["exchange_calendar"]["sessions"].insert(1, "2025-01-11")
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="gaps"):
+        load_historical_backtest_bundle(path)
+
+
+def test_historical_bundle_rejects_missing_benchmark_reference(tmp_path):
+    data = _document()
+    del data["sessions"][0]["backtest_metadata"]["nifty_500_tri_source_ref"]
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="nifty_500_tri_source_ref"):
+        load_historical_backtest_bundle(path)
