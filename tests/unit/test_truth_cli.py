@@ -577,3 +577,104 @@ def test_build_pit_training_dataset_cli_materializes_features_and_matured_labels
     assert len(payload["dataset_bundle_sha256"]) == 64
     assert payload["source_hashes"] == [raw_hash]
     assert capsys.readouterr().out == ""
+
+
+def _write_forecaster_fixture_bundle(path):
+    from uuid import UUID
+
+    examples = []
+    base = date(2020, 1, 1)
+    for sample in range(50):
+        feature_day = base + timedelta(days=sample * 45)
+        for security in range(6):
+            instrument_id = UUID(int=security + 1)
+            momentum = Decimal(sample % 13 - 6) / Decimal("100")
+            volatility = Decimal((sample * 3 + security) % 11 + 1) / Decimal("100")
+            trend = Decimal((sample * 7 + security * 2) % 17 - 8) / Decimal("100")
+            noise = Decimal((sample * 5 + security * 3) % 9 - 4) / Decimal("10000")
+            target = (
+                Decimal("0.08") * momentum
+                - Decimal("0.05") * volatility
+                + Decimal("0.03") * trend
+                + noise
+            )
+            examples.append({
+                "instrument_id": str(instrument_id),
+                "feature_as_of": feature_day.isoformat(),
+                "target_start": (feature_day + timedelta(days=1)).isoformat(),
+                "target_end": (feature_day + timedelta(days=30)).isoformat(),
+                "target_horizon_sessions": 21,
+                "feature_snapshot_id": sha256(
+                    f"feature:{security}:{sample}".encode()
+                ).hexdigest(),
+                "label_snapshot_id": sha256(
+                    f"label:{security}:{sample}".encode()
+                ).hexdigest(),
+                "feature_version": "pit-feature-v1",
+                "features": {
+                    "momentum_12_1": str(momentum),
+                    "realized_volatility_63": str(volatility),
+                    "price_vs_sma_50": str(trend),
+                },
+                "target_return": str(target),
+            })
+    payload = {
+        "schema_version": 1,
+        "operation": "pit_training_dataset",
+        "dataset_cutoff": "2026-01-01",
+        "examples": examples,
+    }
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+    payload["dataset_bundle_sha256"] = sha256(canonical.encode("utf-8")).hexdigest()
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_fit_pit_forecaster_cli_verifies_bundle_and_writes_frozen_model(tmp_path):
+    dataset = tmp_path / "dataset.json"
+    model = tmp_path / "model.json"
+    report = tmp_path / "report.json"
+    _write_forecaster_fixture_bundle(dataset)
+    rc = main([
+        "fit-pit-forecaster",
+        "--dataset-json", str(dataset),
+        "--training-cutoff", "2022-01-01",
+        "--evaluation-start", "2023-07-01",
+        "--evaluation-cutoff", "2026-01-01",
+        "--minimum-training-samples", "30",
+        "--minimum-residual-samples", "40",
+        "--minimum-evaluation-samples", "40",
+        "--model-output", str(model),
+        "--report-output", str(report),
+    ])
+    assert rc == 0
+    model_payload = json.loads(model.read_text(encoding="utf-8"))
+    report_payload = json.loads(report.read_text(encoding="utf-8"))
+    assert model_payload["model_id"] == report_payload["model_id"]
+    assert report_payload["training_sample_count"] >= 30
+    assert report_payload["residual_sample_count"] >= 40
+    assert report_payload["evaluation_sample_count"] >= 40
+    assert report_payload["approval_required"] is True
+    assert report_payload["allocation_eligible"] is False
+    assert report_payload["promotion"] == "NOT_PERFORMED"
+    assert report_payload["real_money_execution"] == "NOT_PERFORMED"
+
+
+def test_fit_pit_forecaster_cli_rejects_tampered_dataset_bundle(tmp_path, capsys):
+    dataset = tmp_path / "dataset.json"
+    _write_forecaster_fixture_bundle(dataset)
+    payload = json.loads(dataset.read_text(encoding="utf-8"))
+    payload["examples"][0]["target_return"] = "0.123"
+    dataset.write_text(json.dumps(payload), encoding="utf-8")
+    rc = main([
+        "fit-pit-forecaster",
+        "--dataset-json", str(dataset),
+        "--training-cutoff", "2022-01-01",
+        "--evaluation-start", "2023-07-01",
+        "--evaluation-cutoff", "2026-01-01",
+        "--model-output", str(tmp_path / "model.json"),
+        "--report-output", str(tmp_path / "report.json"),
+    ])
+    assert rc == 2
+    assert "dataset bundle integrity check failed" in capsys.readouterr().err
