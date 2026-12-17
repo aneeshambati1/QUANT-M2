@@ -243,7 +243,7 @@ effective dates and statutory applicability still require separate review.
 - This runner has no live broker credentials or live order path. Do not use it
   to trade real money.
 
-## 5. Status reports are not account backups
+## 6. Status reports are not account backups
 
 The engine's `save_state(filepath)` method writes an atomic, checksummed
 operator status report. The report deliberately marks
@@ -259,7 +259,7 @@ a separately governed account-state source. If that complete source is not
 available, do not continue the account as though the missing state were zero.
 
 
-## 6. Recover an interrupted session safely
+## 7. Recover an interrupted session safely
 
 A session attempt is persisted before the engine can submit orders. If a process fails after that marker is written, the next run refuses to replay the session. Inspect the manifest, journal events, active orders, cash/lot reconciliation and any session report before resolving it.
 
