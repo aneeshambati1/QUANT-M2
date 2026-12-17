@@ -21,6 +21,8 @@ from quant_next.discovery.rotation_family import RotationFamily
 from quant_next.discovery.volatility_timing_family import VolatilityTimingFamily
 from quant_next.paper.trading_engine import PaperTradingEngine
 from quant_next.persistence.health_monitor import HealthMonitor, HealthStatus
+from quant_next.risk.authority import RiskAuthority
+from quant_next.risk.limits import DefaultLimits
 
 
 AS_OF = date(2024, 12, 31)
@@ -82,6 +84,22 @@ def _run_synthetic(harness, prices, universe):
 def _build_simulation():
     prices, universe, sectors = _synthetic_universe()
     engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+    # This is a synthetic structural test that deliberately exercises the
+    # order/fill path. Use an explicitly test-only 10% per-name limit so the
+    # legacy research allocator's proposals can reach the paper broker.
+    # Production DefaultLimits remain unchanged at the conservative 5%.
+    synthetic_limits = DefaultLimits(
+        max_position_pct=Decimal("0.10")
+    ).to_risk_limits(approved_by="synthetic-structural-test")
+    synthetic_risk = RiskAuthority(
+        engine.portfolio.tax_lots,
+        engine.portfolio.cash_ledger,
+        engine.portfolio.nav_calculator,
+        initial_limits=synthetic_limits,
+    )
+    synthetic_risk.order_manager = engine.portfolio.order_manager
+    engine.portfolio.risk_authority = synthetic_risk
+
     config = OrchestratorConfig(
         enable_market_state=True,
         enable_adaptive_exits=True,
