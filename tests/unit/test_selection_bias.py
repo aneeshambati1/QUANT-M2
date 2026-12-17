@@ -1,84 +1,70 @@
-"""Tests for Deflated Sharpe Ratio and CSCV PBO diagnostics."""
-import math
-import random
-
+"""Tests for research selection-bias diagnostics."""
+import numpy as np
 import pytest
 
 from quant_next.evaluation.selection_bias import (
-    combinatorially_symmetric_cross_validation,
     deflated_sharpe_ratio,
-    probabilistic_sharpe_ratio,
+    probability_of_backtest_overfitting,
 )
 
 
-def test_probabilistic_sharpe_is_bounded_and_increases_with_observed_edge():
-    weak = probabilistic_sharpe_ratio(0.1, 0.0, 252, 0.0, 3.0)
-    strong = probabilistic_sharpe_ratio(0.8, 0.0, 252, 0.0, 3.0)
-    assert 0.0 <= weak <= 1.0
-    assert 0.0 <= strong <= 1.0
-    assert strong > weak
+def test_deflated_sharpe_penalizes_multiple_trials():
+    rng = np.random.default_rng(7)
+    returns = rng.normal(0.001, 0.01, 600)
+    one_trial = deflated_sharpe_ratio(returns, trials=1)
+    many_trials = deflated_sharpe_ratio(returns, trials=500)
+
+    assert one_trial.observations == 600
+    assert many_trials.trials == 500
+    assert many_trials.expected_max_sharpe_per_period > one_trial.expected_max_sharpe_per_period
+    assert many_trials.probability_sharpe_exceeds_benchmark < one_trial.probability_sharpe_exceeds_benchmark
+    assert 0.0 <= many_trials.probability_sharpe_exceeds_benchmark <= 1.0
 
 
-def test_deflated_sharpe_uses_full_trial_universe_and_expected_maximum():
-    trial_sharpes = [0.2, 0.4, 0.1, 0.3, 0.7, -0.1, 0.25, 0.5]
-    result = deflated_sharpe_ratio(
-        observed_sharpe=0.7,
-        trial_sharpes=trial_sharpes,
-        sample_count=252,
-        skewness=-0.2,
-        kurtosis=4.0,
-    )
-    assert result.trial_count == len(trial_sharpes)
-    assert result.expected_max_sharpe > sum(trial_sharpes) / len(trial_sharpes)
-    assert 0.0 <= result.probability <= 1.0
-
-
-def test_deflated_sharpe_rejects_incomplete_or_non_finite_trial_history():
-    with pytest.raises(ValueError, match="at least two"):
-        deflated_sharpe_ratio(0.5, [0.5], 252)
+def test_deflated_sharpe_rejects_invalid_inputs():
+    with pytest.raises(ValueError, match="three"):
+        deflated_sharpe_ratio([0.01, 0.02], trials=2)
+    with pytest.raises(ValueError, match="volatility"):
+        deflated_sharpe_ratio([0.01] * 20, trials=2)
     with pytest.raises(ValueError, match="finite"):
-        deflated_sharpe_ratio(0.5, [0.2, float("nan")], 252)
+        deflated_sharpe_ratio([0.01, float("nan"), 0.02], trials=2)
+    with pytest.raises(ValueError, match="positive integer"):
+        deflated_sharpe_ratio([0.01, 0.02, 0.03], trials=0)
 
 
-def test_cscv_pbo_returns_complete_split_diagnostics():
-    rng = random.Random(71)
-    returns = [
-        [
-            0.001 + rng.gauss(0.0, 0.01),
-            rng.gauss(0.0, 0.012),
-            -0.0002 + rng.gauss(0.0, 0.008),
-            0.0003 + rng.gauss(0.0, 0.02),
-        ]
-        for _ in range(160)
-    ]
-    result = combinatorially_symmetric_cross_validation(returns, fold_count=8)
-    assert result.split_count == 70
-    assert len(result.logits) == 70
-    assert len(result.selected_in_sample_strategies) == 70
-    assert len(result.selected_out_of_sample_percentiles) == 70
-    assert 0.0 <= result.probability_of_backtest_overfitting <= 1.0
-    assert all(math.isfinite(value) for value in result.logits)
+def test_pbo_enumerates_cscv_complements_and_is_bounded():
+    scores = np.array([
+        [0.03, 0.01, 0.02],
+        [0.02, 0.01, 0.00],
+        [0.01, 0.02, 0.01],
+        [0.00, 0.03, 0.02],
+        [0.02, 0.00, 0.01],
+        [0.01, 0.02, 0.03],
+    ])
+    result = probability_of_backtest_overfitting(scores)
+
+    assert result.blocks == 6
+    assert result.strategies == 3
+    assert result.combinations == 20
+    assert len(result.logits) == 20
+    assert len(result.selected_strategy_indices) == 20
+    assert 0.0 <= result.probability_overfit <= 1.0
+    assert 0.0 < result.median_oos_rank_fraction < 1.0
 
 
-def test_cscv_rejects_malformed_or_non_finite_return_matrices():
-    with pytest.raises(ValueError, match="rectangular"):
-        combinatorially_symmetric_cross_validation(
-            [[0.1, 0.2], [0.2], [0.1, 0.3], [0.0, 0.1],
-             [0.1, 0.2], [0.2, 0.3], [0.1, 0.1], [0.2, 0.2]],
-            fold_count=4,
-        )
+def test_pbo_ties_are_not_counted_as_below_median():
+    result = probability_of_backtest_overfitting(np.ones((4, 2)))
+    assert result.combinations == 6
+    assert result.probability_overfit == 0.0
+    assert all(value == 0.0 for value in result.logits)
+
+
+def test_pbo_rejects_invalid_shapes_nonfinite_and_excess_combinations():
+    with pytest.raises(ValueError, match="even"):
+        probability_of_backtest_overfitting(np.ones((5, 2)))
+    with pytest.raises(ValueError, match="two"):
+        probability_of_backtest_overfitting(np.ones((4, 1)))
     with pytest.raises(ValueError, match="finite"):
-        combinatorially_symmetric_cross_validation(
-            [[0.1, float("nan")]] * 16,
-            fold_count=4,
-        )
-
-
-def test_cscv_requires_even_folds_and_bounded_combinatorial_work():
-    data = [[0.01 * (i % 3), 0.02 * ((i + 1) % 4)] for i in range(32)]
-    with pytest.raises(ValueError, match="even integer"):
-        combinatorially_symmetric_cross_validation(data, fold_count=5)
-    with pytest.raises(ValueError, match="maximum_splits"):
-        combinatorially_symmetric_cross_validation(
-            data, fold_count=8, maximum_splits=10
-        )
+        probability_of_backtest_overfitting([[1.0, float("nan")]] * 4)
+    with pytest.raises(ValueError, match="above limit"):
+        probability_of_backtest_overfitting(np.ones((10, 2)), max_combinations=5)
