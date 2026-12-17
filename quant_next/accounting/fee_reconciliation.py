@@ -7,6 +7,7 @@ correct. Vendor-specific files must first be normalised into this contract.
 from __future__ import annotations
 
 import csv
+import json
 import hashlib
 import io
 import re
