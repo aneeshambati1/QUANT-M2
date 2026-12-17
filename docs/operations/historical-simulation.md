@@ -323,6 +323,35 @@ three windows have sufficient matured examples, and reserve a later sealed
 period for a final untouched check. Do not tune the split dates to improve
 the metrics.
 
+
+For sequential expanding-window checks, predeclare multiple chronological
+windows in a JSON manifest:
+
+~~~json
+[
+  {"training_cutoff":"2021-01-01","evaluation_start":"2022-01-01","evaluation_cutoff":"2023-01-01"},
+  {"training_cutoff":"2022-01-01","evaluation_start":"2023-01-01","evaluation_cutoff":"2024-01-01"}
+]
+~~~
+
+~~~bash
+quant-m2-data walk-forward-pit-forecaster \
+  --dataset-json reports/pit-training-dataset.json \
+  --split-manifest-json configs/pit-walk-forward-folds.json \
+  --model-output-dir artifacts/pit-walk-forward \
+  --minimum-training-samples 30 \
+  --minimum-residual-samples 100 \
+  --minimum-evaluation-samples 100 \
+  --report-output reports/pit-walk-forward.json
+~~~
+
+The command requires at least two folds, strictly increasing training cutoffs,
+and non-overlapping OOS evaluation windows. Each later training cutoff must
+fall inside the prior OOS window so matured prior outcomes can enter the next
+expanding training/calibration history. It saves one model and report per
+fold plus a combined manifest-hashed report. This is still forecast validation,
+not a portfolio simulation or a strategy return backtest.
+
 The report includes Brier score, interval coverage, pinball loss, expected
 return MAE, quantile hit rates, and provenance digests. A completed fit is
 not an approval: the artifact remains allocation-ineligible, reviewer
