@@ -313,3 +313,52 @@ def test_run_cycle_rejects_malformed_metadata_before_mutating_engine():
         )
     assert engine._current_date is None
     assert engine.portfolio.order_manager.get_active_orders() == []
+
+
+def test_paper_bot_requires_complete_sector_classification_before_settlement():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+    with pytest.raises(PaperBotCycleRejected, match="sector classifications must cover"):
+        bot.run_cycle(
+            as_of=as_of,
+            quotes=(quote,),
+            forecasts=(forecast,),
+            return_panel=panel,
+        )
+    assert engine._current_date is None
+    assert engine.portfolio.order_manager.get_active_orders() == []
+
+
+def test_paper_bot_requires_tax_estimate_for_pending_buy_before_settlement():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+    prior_session = as_of.date() - timedelta(days=1)
+    engine.update_market_data(
+        prior_session,
+        {security_id: Decimal("100")},
+        {security_id: 100000},
+        {security_id: Decimal("0.02")},
+        {security_id: "NSE"},
+    )
+    pending_id = engine.submit_order(
+        security_id=security_id,
+        side="buy",
+        quantity=Decimal("1"),
+        price=Decimal("100"),
+        order_type="limit",
+    )
+    assert pending_id is not None
+    current_session_before = engine._current_date
+
+    with pytest.raises(PaperBotCycleRejected, match="incumbent/pending buy"):
+        bot.run_cycle(
+            as_of=as_of,
+            quotes=(quote,),
+            forecasts=(forecast,),
+            return_panel=panel,
+            sector_by_security={security_id: "TECH"},
+        )
+    # The bot must not settle a pending buy before discovering that its
+    # newly acquired position has no tax-on-sale estimate.
+    assert engine._current_date == current_session_before
+    assert engine.portfolio.order_manager.get_order(pending_id).is_active
