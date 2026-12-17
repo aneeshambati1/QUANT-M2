@@ -1,7 +1,7 @@
 """Unit tests for event store."""
 
 import pytest
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
 
