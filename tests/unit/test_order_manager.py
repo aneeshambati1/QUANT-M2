@@ -386,3 +386,25 @@ def test_fill_timestamp_cannot_precede_order_submission_event():
 
     assert len(manager.event_store.get_all_events()) == before_fill
     assert manager.get_order(order_id).filled_quantity == Decimal("0")
+
+def test_fill_cannot_be_recorded_before_order_submission():
+    manager = OrderManager(EventStore())
+    order_id = manager.create_order(
+        security_id=uuid4(),
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("1"),
+        price=Decimal("10"),
+    )
+    event_count = len(manager.event_store.get_all_events())
+
+    with pytest.raises(ExecutionError, match="before submission"):
+        manager.record_fill(
+            order_id,
+            Decimal("1"),
+            Decimal("10"),
+            fill_timestamp=datetime.now(timezone.utc),
+        )
+
+    assert len(manager.event_store.get_all_events()) == event_count
+    assert manager.get_order(order_id).filled_quantity == Decimal("0")
