@@ -67,8 +67,10 @@ class CanonicalHistoricalFeatureMaterializer:
         feature_store: Optional[PITFeatureStore] = None,
         currency: str = "INR",
     ) -> None:
-        if not isinstance(pipeline, CanonicalHistoricalPipeline):
-            raise TypeError("pipeline must be a CanonicalHistoricalPipeline")
+        if not callable(getattr(pipeline, "raw_eod_history", None)) or not callable(
+            getattr(pipeline, "load_corporate_action_timeline", None)
+        ) or not hasattr(pipeline, "store"):
+            raise TypeError("pipeline must expose canonical EOD history, CA timeline and PIT store")
         if not isinstance(calendar, ExchangeCalendar):
             raise TypeError("calendar must be an ExchangeCalendar")
         if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
@@ -156,6 +158,12 @@ class CanonicalHistoricalFeatureMaterializer:
             )
         by_date = {}
         for row in raw:
+            if mode is TemporalMode.HISTORICAL_PUBLIC and (
+                row.public_available_at is None or row.availability_uncertain
+            ):
+                raise HistoricalMaterializationError(
+                    f"public availability is missing or uncertain for {instrument_id} on {row.trade_date}"
+                )
             if row.close is None or row.volume is None:
                 raise HistoricalMaterializationError(
                     f"missing close or volume for {instrument_id} on {row.trade_date}"
@@ -172,7 +180,7 @@ class CanonicalHistoricalFeatureMaterializer:
 
         timeline = self.pipeline.load_corporate_action_timeline(instrument_id)
         known_actions = tuple(timeline.get_historical_adjusting_actions(
-            str(instrument_id), start_date, as_of_date, decision_cutoff, mode=mode,
+            instrument_id.hex, start_date, as_of_date, decision_cutoff, mode=mode,
         ))
         previous_closes: dict[date, Decimal] = {}
         for action in known_actions:
@@ -191,7 +199,7 @@ class CanonicalHistoricalFeatureMaterializer:
         for day in sorted(by_date):
             row = by_date[day]
             factor = timeline.historical_price_factor(
-                str(instrument_id),
+                instrument_id.hex,
                 day,
                 as_of_date,
                 decision_cutoff,

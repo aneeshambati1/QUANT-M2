@@ -309,8 +309,13 @@ class PersistentPITStore:
         from quant_next.truth.corporate_actions_v2 import ExtendedCorporateAction
         if not isinstance(action, ExtendedCorporateAction):
             raise TypeError("action must be an ExtendedCorporateAction")
+        from uuid import UUID
+        try:
+            canonical_instrument_id = UUID(action.instrument_id).hex
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError("corporate-action instrument_id must be a canonical UUID") from exc
         return {
-            "action_id": action.action_id, "instrument_id": action.instrument_id,
+            "action_id": action.action_id, "instrument_id": canonical_instrument_id,
             "issuer_id": action.issuer_id, "action_type": action.action_type.value,
             "announced_at": action.announced_at.isoformat() if action.announced_at else None,
             "public_available_at": action.public_available_at.isoformat() if action.public_available_at else None,

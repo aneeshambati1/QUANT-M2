@@ -418,6 +418,50 @@ class CanonicalHistoricalPipeline:
         key = self._instrument_key(instrument_id) if instrument_id is not None else None
         return self.store.load_corporate_action_timeline(key)
 
+    def ingest_corporate_actions(
+        self,
+        actions,
+        source_id: str,
+        *,
+        permission_cutoff: datetime,
+        use: SourceUse = SourceUse.RESEARCH,
+    ) -> tuple[str, ...]:
+        """Persist source-attributed CA revisions after a source permission check."""
+        from quant_next.truth.corporate_actions_v2 import ExtendedCorporateAction
+        if not isinstance(source_id, str) or not source_id.strip():
+            raise ValueError("source_id must be non-empty")
+        self.source_registry.authorize(
+            source_id,
+            "corporate_actions",
+            use,
+            knowledge_cutoff=permission_cutoff,
+            effective_at=permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        rows = tuple(actions)
+        if not rows:
+            raise ValueError("at least one corporate action is required")
+        persisted = []
+        for action in rows:
+            if not isinstance(action, ExtendedCorporateAction):
+                raise TypeError("actions must contain ExtendedCorporateAction values")
+            if action.source_id != source_id:
+                raise ValueError("each corporate action must carry the authorized source_id")
+            if not action.source_hash or not re.fullmatch(r"[0-9a-f]{64}", action.source_hash):
+                raise ValueError("each corporate action requires a lowercase SHA-256 source_hash")
+            if not action.source_url:
+                raise ValueError("each corporate action requires a source_url")
+            try:
+                UUID(action.instrument_id)
+            except ValueError as exc:
+                raise ValueError("corporate-action instrument_id must be a canonical UUID") from exc
+            persisted.append(self.store.append_corporate_action_revision(action))
+        return tuple(persisted)
+
+    def load_corporate_action_timeline(self, instrument_id: UUID | str | None = None):
+        key = self._instrument_key(instrument_id) if instrument_id is not None else None
+        return self.store.load_corporate_action_timeline(key)
+
     def raw_eod_history(
         self,
         instrument_id: UUID | str,
