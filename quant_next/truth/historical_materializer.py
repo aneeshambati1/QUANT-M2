@@ -94,10 +94,15 @@ class CanonicalHistoricalFeatureMaterializer:
         return datetime.combine(day, time(15, 30), IST)
 
     @staticmethod
-    def _adjustment_basis_id(actions, mode: TemporalMode, as_of_date: date) -> str:
+    def _adjustment_basis_id(actions, mode: TemporalMode) -> str:
+        """Fingerprint the selected adjustment events, not the decision date.
+
+        Equal action sets imply equal price bases across sessions. Including
+        as_of_date here would manufacture a basis change on every day and cause
+        the purge-aware dataset builder to reject otherwise consistent labels.
+        """
         payload = {
             "mode": mode.value,
-            "as_of_date": as_of_date.isoformat(),
             "actions": [
                 {
                     "action_id": item.action_id,
@@ -219,7 +224,7 @@ class CanonicalHistoricalFeatureMaterializer:
                     )
                 previous_closes[action.ex_date] = prior.close
 
-        basis_id = self._adjustment_basis_id(known_actions, mode, as_of_date)
+        basis_id = self._adjustment_basis_id(known_actions, mode)
         bars = []
         for day in sorted(by_date):
             row = by_date[day]

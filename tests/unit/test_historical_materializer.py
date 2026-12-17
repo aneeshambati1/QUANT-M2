@@ -133,3 +133,17 @@ def test_materializer_rejects_unresolved_identity_and_bad_source_hash():
             permission_cutoff=datetime(2026, 12, 18, 1, tzinfo=timezone.utc),
             use=SourceUse.BACKTEST, mode=TemporalMode.HISTORICAL_PUBLIC,
         )
+
+
+def test_adjustment_basis_is_stable_when_known_action_set_is_unchanged():
+    first = CanonicalHistoricalFeatureMaterializer._adjustment_basis_id(
+        (), TemporalMode.HISTORICAL_PUBLIC,
+    )
+    later = CanonicalHistoricalFeatureMaterializer._adjustment_basis_id(
+        (), TemporalMode.HISTORICAL_PUBLIC,
+    )
+    system = CanonicalHistoricalFeatureMaterializer._adjustment_basis_id(
+        (), TemporalMode.SYSTEM_REPLAY,
+    )
+    assert first == later
+    assert first != system
