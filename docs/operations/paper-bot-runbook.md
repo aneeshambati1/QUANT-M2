@@ -69,6 +69,8 @@ Create a JSON file with this top-level shape:
 }
 ~~~
 
+Each `return_panel.observations` row requires `session_date`, `cash_return`, and `instrument_returns`. If a row's session date equals the calendar date of `cutoff_at`, it must also include `available_at`: a timezone-aware timestamp proving the return was available no later than the cutoff. A same-session row without this timestamp, or with availability after the cutoff, is rejected. For earlier sessions, `available_at` is optional but, when supplied, must still be no later than the cutoff. The availability timestamp is included in the return-panel fingerprint.
+
 Each quote entry must include `security_id`, `symbol`, `exchange`,
 timezone-aware `timestamp`, `last_price`, `bid`, `ask`, integer
 `volume`, decimal `volatility`, and the instrument-specific `tick_size` from the PIT security master or trusted quote source. The tick size is mandatory; the runtime does not guess a universal tick value.
