@@ -189,6 +189,11 @@ class CashLedger:
             )
             self._record_transaction(opening)
     
+    @property
+    def as_of(self) -> Optional[date]:
+        """Configured valuation date used to identify historical NAV requests."""
+        return self._as_of
+
     def set_as_of(self, as_of: date) -> None:
         """Set the persistent valuation date used for settlement calculations.
         
