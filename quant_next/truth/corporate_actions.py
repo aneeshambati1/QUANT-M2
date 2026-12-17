@@ -213,8 +213,12 @@ class CorporateActionProcessor:
         Returns:
             Cumulative adjustment factor
         """
+        if type(from_date) is not date or type(to_date) is not date:
+            raise TypeError("from_date and to_date must be datetime.date values")
+        if from_date > to_date:
+            raise ValueError("from_date cannot be after to_date")
         actions = self.get_actions_for_security(security_id, to_date)
-        
+
         factor = Decimal('1')
         for action in actions:
             # Only apply actions with ex_date in range
@@ -239,12 +243,41 @@ class CorporateActionProcessor:
         Returns:
             Adjusted prices
         """
+        if type(as_of) is not date:
+            raise TypeError("as_of must be a datetime.date")
+        if not isinstance(prices, list):
+            raise TypeError("prices must be a list of price mappings")
         actions = self.get_actions_for_security(security_id, as_of)
-        
+
         adjusted = []
-        for price_data in prices:
-            price_date = price_data['date']
-            close_price = Decimal(str(price_data['close']))
+        for index, price_data in enumerate(prices):
+            if not isinstance(price_data, dict):
+                raise CorporateActionError(
+                    f"price row {index} must be a mapping"
+                )
+            if "date" not in price_data or "close" not in price_data:
+                raise CorporateActionError(
+                    f"price row {index} requires date and close"
+                )
+            price_date = price_data["date"]
+            if type(price_date) is not date:
+                raise CorporateActionError(
+                    f"price row {index} date must be a datetime.date"
+                )
+            if price_date > as_of:
+                raise CorporateActionError(
+                    f"future price row {price_date} exceeds adjustment cutoff {as_of}"
+                )
+            try:
+                close_price = Decimal(str(price_data["close"]))
+            except Exception as exc:
+                raise CorporateActionError(
+                    f"price row {index} close is not numeric"
+                ) from exc
+            if not close_price.is_finite() or close_price <= 0:
+                raise CorporateActionError(
+                    f"price row {index} close must be a positive finite value"
+                )
             
             # Apply adjustments for actions after this date
             adj_factor = Decimal('1')
