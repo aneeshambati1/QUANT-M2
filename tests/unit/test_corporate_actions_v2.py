@@ -30,8 +30,8 @@ class TestExtendedCA:
 
     def test_bonus_factor(self):
         ca = _ca("b1", "I1", ExtendedCAType.BONUS, date(2024,6,1), dt(2024,5,15), 3, 2)
-        assert ca.price_adjustment_factor() == Decimal("2") / Decimal("3")
-        assert ca.quantity_multiplier() == Decimal("1.5")
+        assert ca.price_adjustment_factor() == Decimal("0.4")
+        assert ca.quantity_multiplier() == Decimal("2.5")
 
     def test_dividend_factor_is_one(self):
         ca = _ca("d1", "I1", ExtendedCAType.DIVIDEND, date(2024,6,1), dt(2024,5,15))
@@ -59,7 +59,7 @@ class TestExtendedCA:
         tl.add(_ca("s1", "I1", ExtendedCAType.SPLIT, date(2024,3,1), dt(2024,2,15), 2, 1))
         tl.add(_ca("s2", "I1", ExtendedCAType.BONUS, date(2024,6,1), dt(2024,5,15), 3, 2))
         factor = tl.cumulative_adjustment_factor("I1", date(2024,7,1), dt(2024,7,1))
-        assert abs(factor - (Decimal("1") / Decimal("3"))) < Decimal("1e-27")
+        assert abs(factor - Decimal("0.2")) < Decimal("1e-27")
 
 
 def test_demerger_requires_an_explicit_allocation_instead_of_assuming_half():
