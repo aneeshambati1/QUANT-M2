@@ -60,7 +60,7 @@ class TestAggregateMarketState:
     def test_high_volatility_detected(self):
         prices = _make_universe(30, 300, base_drift=0.0)
         for sym in list(prices.keys())[:20]:
-            prices[sym] = _make_series(300, drift=0.0, vol=0.06, seed=hash(sym)%1000)
+            prices[sym] = _make_series(300, drift=0.0, vol=0.06, seed=sum(ord(char) for char in sym) % 1000)
         state = compute_aggregate_state(prices, date(2024, 12, 31))
         assert state.median_realized_vol_20d > 0.20
 
