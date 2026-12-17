@@ -65,10 +65,13 @@ def fetch_market_data_bundle(
             length = response.headers.get("Content-Length")
             if length is not None:
                 try:
-                    if int(length) > max_bytes:
-                        raise PaperBundleError("market-data API response exceeds the size limit")
-                except ValueError:
+                    content_length = int(length)
+                except (TypeError, ValueError):
                     raise PaperBundleError("market-data API Content-Length is invalid") from None
+                if content_length < 0:
+                    raise PaperBundleError("market-data API Content-Length is invalid")
+                if content_length > max_bytes:
+                    raise PaperBundleError("market-data API response exceeds the size limit")
             payload = response.read(max_bytes + 1)
     except HTTPError as exc:
         raise PaperBundleError(f"market-data API request failed with HTTP {exc.code}") from None
