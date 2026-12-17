@@ -490,3 +490,90 @@ def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys)
     assert report["calendar_grade"] == "verified_official"
     assert report["forecast_training"] == "NOT_PERFORMED"
 
+
+
+def test_build_pit_training_dataset_cli_materializes_features_and_matured_labels(tmp_path, capsys):
+    from datetime import time
+    from uuid import uuid4
+    from zoneinfo import ZoneInfo
+    from quant_next.truth.exchange_calendar import ExchangeCalendar
+
+    ist = ZoneInfo("Asia/Kolkata")
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    source_id = "eod_training_fixture"
+    _register_backtest_source(store, source_id, "eod_ohlcv")
+    instrument_id = uuid4()
+    raw_hash = store.store_raw_file(
+        b"SYNTHETIC FIXTURE ONLY - not exchange market data",
+        source_id,
+        "synthetic-history.csv",
+        license_tag="SYNTHETIC_TEST_FIXTURE",
+        acquired_method="test_fixture",
+    )
+    sessions = ExchangeCalendar("NSE").trading_days(
+        date(2024, 1, 1), date(2025, 2, 15)
+    )[:275]
+    for index, day in enumerate(sessions):
+        price = Decimal("100") + Decimal(index) / Decimal("10")
+        store.insert_eod({
+            "instrument_id": instrument_id.hex,
+            "exchange": "NSE",
+            "symbol": "FIXTURE",
+            "isin": "INE002A01018",
+            "trade_date": day,
+            "series": "EQ",
+            "open": price,
+            "high": price,
+            "low": price,
+            "close": price,
+            "last_price": price,
+            "volume": 100_000 + index,
+            "turnover": price * Decimal(100_000 + index),
+            "identity_resolved": True,
+            "source_file_hash": raw_hash,
+            "source_id": source_id,
+            "parser_version": "fixture-1",
+            "public_available_at": datetime.combine(day, time(19), ist),
+            "system_ingested_at": datetime.combine(day, time(16), ist),
+            "availability_uncertain": True,
+        })
+    store.close()
+
+    ids_file = tmp_path / "instruments.csv"
+    ids_file.write_text(f"instrument_id\n{instrument_id}\n", encoding="utf-8")
+    holidays = tmp_path / "holidays.csv"
+    holidays.write_text("holiday_date\n2023-12-25\n", encoding="utf-8")
+    dataset_cutoff = sessions[-1]
+    cutoff = datetime.combine(dataset_cutoff, time(23, 59), ist)
+    output = tmp_path / "dataset.json"
+
+    rc = main([
+        "build-pit-training-dataset",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--instrument-ids-file", str(ids_file),
+        "--series", "EQ",
+        "--currency", "INR",
+        "--start-date", sessions[0].isoformat(),
+        "--dataset-cutoff", dataset_cutoff.isoformat(),
+        "--training-knowledge-cutoff", cutoff.isoformat(),
+        "--horizon-sessions", "21",
+        "--permission-cutoff", "2026-12-18T01:00:00+00:00",
+        "--mode", "system_replay",
+        "--use", "backtest",
+        "--calendar-holidays-csv", str(holidays),
+        "--calendar-source-id", "fixture:calendar-attestation",
+        "--calendar-grade", "verified_official",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["operation"] == "pit_training_dataset"
+    assert payload["instrument_ids"] == [str(instrument_id)]
+    assert payload["dataset_report"]["accepted_examples"] == 1
+    assert payload["examples"][0]["target_horizon_sessions"] == 21
+    assert len(payload["examples"][0]["label_snapshot_id"]) == 64
+    assert len(payload["dataset_bundle_sha256"]) == 64
+    assert payload["source_hashes"] == [raw_hash]
+    assert capsys.readouterr().out == ""
