@@ -2,7 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
-from typing import List, Tuple
+from typing import List, Tuple, Optional
 from enum import Enum
 from dataclasses import dataclass
 import math
