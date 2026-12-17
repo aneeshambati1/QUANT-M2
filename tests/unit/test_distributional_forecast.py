@@ -252,3 +252,36 @@ def test_non_finite_calibration_metrics_are_rejected():
             evaluation_end=date(2024, 6, 30),
             brier_score=Decimal("NaN"),
         )
+
+
+def test_bad_empirical_coverage_is_not_allocation_eligible():
+    record = CalibrationMetrics(
+        sample_count=250,
+        calibrated=True,
+        method="chronological_oof_plus_conformal",
+        training_cutoff=date(2023, 12, 31),
+        evaluation_start=date(2024, 1, 1),
+        evaluation_end=date(2024, 12, 31),
+        conformal_interval_coverage=Decimal("0.70"),
+        nominal_interval_coverage=Decimal("0.90"),
+        mean_absolute_calibration_error=Decimal("0.03"),
+    )
+    eligible, reason = forecast(record).allocation_eligibility(63)
+    assert not eligible
+    assert "nominal-coverage tolerance" in reason
+
+
+def test_missing_quantile_calibration_error_is_not_allocation_eligible():
+    record = CalibrationMetrics(
+        sample_count=250,
+        calibrated=True,
+        method="chronological_oof_plus_conformal",
+        training_cutoff=date(2023, 12, 31),
+        evaluation_start=date(2024, 1, 1),
+        evaluation_end=date(2024, 12, 31),
+        conformal_interval_coverage=Decimal("0.90"),
+        nominal_interval_coverage=Decimal("0.90"),
+    )
+    eligible, reason = forecast(record).allocation_eligibility(63)
+    assert not eligible
+    assert "mean absolute calibration error is not reported" in reason
