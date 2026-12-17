@@ -75,14 +75,14 @@ class TestD2NAVIdentity:
         self.nav = NAVCalculator(self.cash, self.tax)
 
     def test_restricted_cash_counted_once_as_asset(self):
-        self.cash._position.restricted_cash = Decimal('20000')
+        self.cash.set_restricted_cash(Decimal("20000"), date(2026, 1, 1), "test-margin-restriction")
         snap = self.nav.calculate_nav(date(2026, 1, 1), {})
         assert snap.nav == Decimal('100000')
         assert snap.available_cash == Decimal('80000')
         assert self.nav.validate_nav_components(snap) == []
 
     def test_full_identity_numerical_example(self):
-        self.cash._position.restricted_cash = Decimal('20000')
+        self.cash.set_restricted_cash(Decimal("20000"), date(2026, 1, 1), "test-margin-restriction")
         self.cash.record_sale_proceeds(Decimal('45000'), date(2026, 1, 1), date(2026, 1, 5))
         self.cash.record_purchase(Decimal('40000'), date(2026, 1, 1), date(2026, 1, 5))
         sec = uuid4()
