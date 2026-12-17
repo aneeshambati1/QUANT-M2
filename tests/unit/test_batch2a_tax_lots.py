@@ -702,3 +702,38 @@ def test_split_transformation_is_atomic_when_any_lot_cannot_be_represented(monke
     assert ledger._lots[first.lot_id].quantity == Decimal("10")
     assert ledger._lots[second.lot_id].quantity == Decimal("5")
     assert ledger.applied_corporate_actions() == {}
+
+
+def test_bonus_lot_creation_is_atomic_when_a_later_generated_lot_fails(monkeypatch):
+    import quant_next.accounting.tax_lots as tax_lots_module
+
+    ledger = TaxLotLedger()
+    security_id = uuid4()
+    first = ledger.acquire(
+        security_id, date(2020, 1, 1), Decimal("100"), Decimal("10")
+    )
+    second = ledger.acquire(
+        security_id, date(2020, 1, 2), Decimal("120"), Decimal("20")
+    )
+    before_lots = dict(ledger._lots)
+    before_history = list(ledger._acquisition_history)
+    before_fifo = dict(ledger._fifo_counters)
+    original_tax_lot = tax_lots_module.TaxLot
+    calls = {"count": 0}
+
+    def fail_on_second_bonus(**kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise ValueError("synthetic second-lot construction failure")
+        return original_tax_lot(**kwargs)
+
+    monkeypatch.setattr(tax_lots_module, "TaxLot", fail_on_second_bonus)
+    with pytest.raises(TaxLotError, match="bonus lot construction failed"):
+        ledger.create_bonus_lots(
+            security_id, date(2024, 6, 1), 1, 1, reference_id="bonus-atomic"
+        )
+
+    assert ledger._lots == before_lots
+    assert ledger._acquisition_history == before_history
+    assert ledger._fifo_counters == before_fifo
+    assert ledger.bonus_action_references() == {}
