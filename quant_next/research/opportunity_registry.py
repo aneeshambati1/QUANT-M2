@@ -113,8 +113,12 @@ class OpportunityRecord:
                 raise ValueError(f"{name} must be a list of non-empty strings")
         if not isinstance(self.expected_horizon, MechanismHorizon):
             raise TypeError("expected_horizon must be a MechanismHorizon")
-        if not isinstance(self.estimated_capacity, Decimal) or not self.estimated_capacity.is_finite() or self.estimated_capacity <= 0:
-            raise ValueError("estimated_capacity must be a positive finite Decimal")
+        if self.estimated_capacity is not None and (
+            not isinstance(self.estimated_capacity, Decimal)
+            or not self.estimated_capacity.is_finite()
+            or self.estimated_capacity <= 0
+        ):
+            raise ValueError("estimated_capacity must be a positive finite Decimal or None")
         if self.estimated_edge is not None and (
             not isinstance(self.estimated_edge, Decimal) or not self.estimated_edge.is_finite()
         ):
@@ -180,7 +184,7 @@ class OpportunityRecord:
             'contradicting_evidence': self.contradicting_evidence,
             'bear_case': self.bear_case,
             'expected_horizon': self.expected_horizon.value,
-            'estimated_capacity': str(self.estimated_capacity),
+            'estimated_capacity': str(self.estimated_capacity) if self.estimated_capacity is not None else None,
             'estimated_edge': str(self.estimated_edge) if self.estimated_edge is not None else None,
             'confidence_score': self.confidence_score,
             'executability_assessment': self.executability_assessment,
