@@ -360,9 +360,22 @@ class RiskAuthority:
         existing position lacks a current mark, NAV is invalid for new risk.
         """
         prices = dict(security_prices or {})
+        # Risk authorization is evaluated against the current decision book.
+        # Supply its explicit lot-derived quantity snapshot; the generic NAV
+        # calculator must never infer historical quantities from mutable lots.
+        position_quantities: Dict[UUID, Decimal] = {}
+        for lot in self.tax_lots._lots.values():
+            if lot.remaining_quantity > 0:
+                position_quantities[lot.security_id] = (
+                    position_quantities.get(lot.security_id, Decimal("0"))
+                    + lot.remaining_quantity
+                )
         try:
             snapshot = self.nav_calc.calculate_nav(
-                as_of or date.today(), prices, allow_incomplete=False
+                as_of or date.today(),
+                prices,
+                allow_incomplete=False,
+                position_quantities=position_quantities,
             )
         except Exception as exc:
             logger.error("Risk NAV unavailable; rejecting new risk: %s", exc)
