@@ -140,3 +140,90 @@ def test_naive_decision_cutoff_is_rejected():
     tl.add(_ca("s1", "I1", ExtendedCAType.SPLIT, date(2024, 6, 1), dt(2024, 5, 15)))
     with pytest.raises(ValueError, match="timezone-aware"):
         tl.get_applicable("I1", date(2024, 6, 15), datetime(2024, 6, 20))
+
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"action_id": None}, "action_id is required"),
+        ({"instrument_id": " "}, "instrument_id is required"),
+        ({"revision_number": True}, "revision_number must be a positive integer"),
+        ({"ratio_numerator": True}, "ratio_numerator must be an integer"),
+        ({"cash_amount_per_share": Decimal("NaN")}, "cash_amount_per_share"),
+        ({"public_available_at": dt(2024, 5, 14), "announced_at": dt(2024, 5, 15)}, "cannot precede announced_at"),
+    ],
+)
+def test_extended_corporate_action_rejects_malformed_contract_values(kwargs, match):
+    base = dict(
+        action_id="valid",
+        instrument_id="I1",
+        issuer_id=None,
+        action_type=ExtendedCAType.SPLIT,
+        announced_at=dt(2024, 5, 15),
+        public_available_at=dt(2024, 5, 15),
+        system_ingested_at=dt(2024, 5, 15),
+        ex_date=date(2024, 6, 1),
+        record_date=date(2024, 6, 1),
+        effective_date=date(2024, 6, 1),
+    )
+    base.update(kwargs)
+    with pytest.raises((ValueError, TypeError), match=match):
+        ExtendedCorporateAction(**base)
+
+
+def test_rights_issue_requires_subscription_terms_and_validates_them():
+    with pytest.raises(ValueError, match="require rights_ratio"):
+        _ca(
+            "rights-missing", "I1", ExtendedCAType.RIGHTS,
+            date(2024, 6, 1), dt(2024, 5, 15),
+        )
+
+    rights = ExtendedCorporateAction(
+        action_id="rights-valid",
+        instrument_id="I1",
+        issuer_id=None,
+        action_type=ExtendedCAType.RIGHTS,
+        announced_at=dt(2024, 5, 15),
+        public_available_at=dt(2024, 5, 15),
+        system_ingested_at=dt(2024, 5, 15),
+        ex_date=date(2024, 6, 1),
+        record_date=date(2024, 6, 1),
+        effective_date=None,
+        rights_ratio="1:4",
+        rights_subscription_price=Decimal("100"),
+    )
+    assert rights.rights_ratio == "1:4"
+
+
+def test_demerger_allocation_rejects_non_finite_and_invalid_original_cost():
+    ca = _ca(
+        "dm-finite", "I1", ExtendedCAType.DEMERGER,
+        date(2024, 6, 1), dt(2024, 5, 15),
+        successor="CHILD1", alloc_pct=Decimal("0.3"),
+    )
+    with pytest.raises(ValueError, match="finite Decimal"):
+        ExtendedCorporateAction(
+            action_id="dm-nan",
+            instrument_id="I1",
+            issuer_id=None,
+            action_type=ExtendedCAType.DEMERGER,
+            announced_at=dt(2024, 5, 15),
+            public_available_at=dt(2024, 5, 15),
+            system_ingested_at=dt(2024, 5, 15),
+            ex_date=date(2024, 6, 1),
+            record_date=date(2024, 6, 1),
+            effective_date=date(2024, 6, 1),
+            successor_instrument_id="CHILD1",
+            demerger_allocation_pct=Decimal("NaN"),
+        )
+    with pytest.raises(ValueError, match="original_cost"):
+        ca.demerger_cost_allocation(Decimal("NaN"))
+
+
+def test_corporate_action_timeline_rejects_untyped_records_and_queries():
+    timeline = CorporateActionTimeline()
+    with pytest.raises(TypeError, match="ExtendedCorporateAction"):
+        timeline.add("not-an-action")
+    with pytest.raises(ValueError, match="instrument_id"):
+        timeline.get_applicable(" ", date(2024, 6, 1), dt(2024, 6, 2))
+    with pytest.raises(TypeError, match="trade_date"):
+        timeline.get_applicable("I1", "2024-06-01", dt(2024, 6, 2))
