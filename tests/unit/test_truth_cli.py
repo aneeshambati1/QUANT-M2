@@ -310,3 +310,181 @@ def test_audit_coverage_cli_uses_archived_csv_and_reports_complete_synthetic_fix
     assert report["eod_source_grades"] == [
         {"source_id": "eod_fixture", "grade": "verified_exchange"}
     ]
+
+
+def test_local_nse_ingestion_can_attach_archived_publication_evidence(tmp_path, capsys):
+    input_dir = tmp_path / "nse"
+    input_dir.mkdir()
+    (input_dir / "PR010124.csv").write_text(NSE_FIXTURE, encoding="utf-8")
+    evidence = tmp_path / "publication.csv"
+    evidence.write_text(
+        "trade_date,public_available_at\\n"
+        "2024-01-01,2024-01-01T19:00:00+05:30\\n",
+        encoding="utf-8",
+    )
+    store_dir = tmp_path / "pit"
+    _register_source(store_dir, "nse_bhavcopy")
+    rc = main([
+        "ingest-local", "--exchange", "NSE",
+        "--directory", str(input_dir),
+        "--start-date", "2024-01-01", "--end-date", "2024-01-01",
+        "--store-dir", str(store_dir),
+        "--license-tag", "OPERATOR_SUPPLIED",
+        "--confirm-authorized-use",
+        "--publication-evidence-csv", str(evidence),
+        *_permission_args(),
+    ])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    expected_hash = sha256(evidence.read_bytes()).hexdigest()
+    assert report["publication_evidence_sha256"] == expected_hash
+    assert report["files"][0]["availability_uncertain"] is False
+    store = PersistentPITStore(store_dir)
+    try:
+        row = store.con.execute(
+            """SELECT public_available_at, availability_uncertain, availability_evidence_hash
+               FROM fact_eod_ohlcv_raw"""
+        ).fetchone()
+        assert row[0] == datetime(2024, 1, 1, 13, 30, tzinfo=timezone.utc)
+        assert row[1] is False
+        assert row[2] == expected_hash
+    finally:
+        store.close()
+
+
+def test_corporate_action_cli_persists_source_authorized_revision(tmp_path, capsys):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "ca_fixture", "corporate_actions")
+    store.close()
+    instrument_id = uuid4()
+    actions_file = tmp_path / "actions.json"
+    actions_file.write_text(json.dumps([{
+        "action_id": "fixture-split",
+        "instrument_id": instrument_id.hex,
+        "issuer_id": "fixture-issuer",
+        "action_type": "SPLIT",
+        "announced_at": "2024-01-03T10:00:00+05:30",
+        "public_available_at": "2024-01-03T10:00:00+05:30",
+        "system_ingested_at": "2026-12-17T20:00:00+00:00",
+        "ex_date": "2024-01-10",
+        "record_date": "2024-01-10",
+        "effective_date": "2024-01-10",
+        "ratio_numerator": 2,
+        "ratio_denominator": 1,
+        "source_url": "https://fixture.example/corporate-action",
+        "revision_id": "fixture-split-r1",
+        "revision_number": 1,
+        "availability_uncertain": False,
+    }]), encoding="utf-8")
+    rc = main([
+        "ingest-corporate-actions",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--source-id", "ca_fixture",
+        "--actions-json", str(actions_file),
+        "--permission-cutoff", "2026-12-18T01:00:00+00:00",
+        "--use", "backtest",
+    ])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["revisions_persisted"] == 1
+    assert report["input_sha256"] == sha256(actions_file.read_bytes()).hexdigest()
+
+    store = PersistentPITStore(store_dir)
+    try:
+        revisions = store.list_corporate_action_revisions(instrument_id.hex)
+        assert len(revisions) == 1
+        assert revisions[0].action_id == "fixture-split"
+        assert revisions[0].source_hash == report["input_sha256"]
+        assert revisions[0].source_id == "ca_fixture"
+    finally:
+        store.close()
+
+
+def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys):
+    from datetime import time
+    from uuid import uuid4
+
+    from quant_next.truth.exchange_calendar import ExchangeCalendar
+    from quant_next.truth.pit_store import PersistentPITStore
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    source_id = "eod_feature_fixture"
+    _register_backtest_source(store, source_id, "eod_ohlcv")
+    instrument_id = uuid4()
+    raw_hash = store.store_raw_file(
+        b"SYNTHETIC FIXTURE ONLY - not exchange market data",
+        source_id,
+        "synthetic-eod-fixture.csv",
+        license_tag="SYNTHETIC_TEST_FIXTURE",
+        acquired_method="test_fixture",
+    )
+
+    # 253 consecutive weekdays are enough for the default 12-1 momentum feature.
+    calendar_helper = ExchangeCalendar("NSE")
+    sessions = calendar_helper.trading_days(date(2024, 1, 1), date(2025, 2, 1))[-253:]
+    for index, day in enumerate(sessions):
+        price = Decimal(100 + index)
+        store.insert_eod({
+            "instrument_id": instrument_id.hex,
+            "exchange": "NSE",
+            "symbol": "FIXTURE",
+            "isin": "INE002A01018",
+            "trade_date": day,
+            "series": "EQ",
+            "open": price,
+            "high": price,
+            "low": price,
+            "close": price,
+            "last_price": price,
+            "volume": 1000,
+            "turnover": price * 1000,
+            "identity_resolved": True,
+            "source_file_hash": raw_hash,
+            "source_id": source_id,
+            "parser_version": "fixture-1",
+            "public_available_at": datetime.combine(day, time(19), IST),
+            "system_ingested_at": datetime.combine(day, time(16), IST),
+            "availability_uncertain": True,
+        })
+    store.close()
+
+    holiday_file = tmp_path / "holidays.csv"
+    holiday_file.write_text("holiday_date\\n2023-12-25\\n", encoding="utf-8")
+    as_of = sessions[-1]
+    rc = main([
+        "materialize-features",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--instrument-id", str(instrument_id),
+        "--series", "EQ",
+        "--currency", "INR",
+        "--start-date", sessions[0].isoformat(),
+        "--as-of-date", as_of.isoformat(),
+        "--decision-cutoff", datetime.combine(as_of, time(20), IST).isoformat(),
+        "--permission-cutoff", "2026-12-18T01:00:00+00:00",
+        "--mode", "system_replay",
+        "--use", "backtest",
+        "--calendar-holidays-csv", str(holiday_file),
+        "--calendar-source-id", "fixture:verified-calendar-attestation",
+        "--calendar-grade", "verified_official",
+    ])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["operation"] == "canonical_pit_feature_materialization"
+    assert report["raw_bar_count"] == 253
+    assert report["adjusted_bar_count"] == 253
+    assert {feature["feature_name"] for feature in report["feature_snapshots"]} == {
+        "momentum_12_1",
+        "short_term_reversal_1m",
+        "realized_volatility_63",
+        "average_daily_turnover_20",
+        "price_vs_sma_50",
+    }
+    assert report["calendar_grade"] == "verified_official"
+    assert report["forecast_training"] == "NOT_PERFORMED"
+
