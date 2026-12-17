@@ -127,6 +127,36 @@ def test_snapshot_restores_acquisition_and_disposal_idempotency_references():
     assert sum((lot.remaining_quantity for lot in restored_lots.get_lots_for_security(security)), Decimal("0")) == Decimal("15")
 
 
+def test_opening_snapshot_requires_reconciliation_attestation(tmp_path):
+    cash, tax_lots, loss_pools, security = _ledgers()
+    base = dict(
+        account_id="A",
+        as_of=AS_OF,
+        source_id="fixture",
+        source_sha256=_source_hash(),
+        source_grade="BROKER_RECONCILED",
+        reconciliation_reference="reconciliation:fixture",
+        reconciled_by="reviewer:finance",
+        reconciled_at=datetime(2026, 12, 17, 16, 0, tzinfo=timezone.utc),
+        cash_ledger=cash,
+        tax_lot_ledger=tax_lots,
+        loss_pool_manager=loss_pools,
+        marks={security: Decimal("95")},
+    )
+    with pytest.raises(OpeningAccountSnapshotError, match="reconciliation_reference"):
+        create_opening_account_snapshot(**{**base, "reconciliation_reference": ""})
+    with pytest.raises(OpeningAccountSnapshotError, match="reconciled_by"):
+        create_opening_account_snapshot(**{**base, "reconciled_by": ""})
+    with pytest.raises(OpeningAccountSnapshotError, match="timezone-aware"):
+        create_opening_account_snapshot(
+            **{**base, "reconciled_at": datetime(2026, 12, 17, 16, 0)}
+        )
+    with pytest.raises(OpeningAccountSnapshotError, match="cannot precede"):
+        create_opening_account_snapshot(
+            **{**base, "reconciled_at": datetime(2026, 12, 16, 16, 0, tzinfo=timezone.utc)}
+        )
+
+
 def test_snapshot_checksum_detects_any_post_export_mutation():
     snapshot, *_ = _snapshot()
     payload = deepcopy(snapshot.payload)
