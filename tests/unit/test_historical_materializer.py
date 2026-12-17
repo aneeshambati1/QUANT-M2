@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from quant_next.truth.canonical_pipeline import PITRawEODRecord
-from quant_next.truth.exchange_calendar import ExchangeCalendar
+from quant_next.truth.exchange_calendar import CalendarGrade, ExchangeCalendar
 from quant_next.truth.feature_engineering import PITFeatureEngineeringConfig
 from quant_next.truth.historical_materializer import (
     CanonicalHistoricalFeatureMaterializer,
@@ -73,7 +73,10 @@ def _row(instrument, day, value, *, resolved=True, uncertain=False):
 
 def test_materializer_creates_point_in_time_adjusted_bars_and_features():
     instrument = uuid4()
-    calendar = ExchangeCalendar("NSE")
+    calendar = ExchangeCalendar(
+        "NSE", holidays=(), source_id="fixture:official-calendar",
+        grade=CalendarGrade.VERIFIED_OFFICIAL,
+    )
     sessions = calendar.trading_days(date(2024, 1, 1), date(2025, 2, 1))[-253:]
     rows = [_row(instrument, day, str(100 + index)) for index, day in enumerate(sessions)]
     pipeline = FakePipeline(rows)
@@ -106,7 +109,10 @@ def test_materializer_rejects_unresolved_identity_and_bad_source_hash():
     instrument = uuid4()
     day = date(2025, 1, 2)
     row = _row(instrument, day, "100", resolved=False)
-    materializer = CanonicalHistoricalFeatureMaterializer(FakePipeline([row]), ExchangeCalendar("NSE"))
+    materializer = CanonicalHistoricalFeatureMaterializer(FakePipeline([row]), ExchangeCalendar(
+        "NSE", holidays=(), source_id="fixture:official-calendar",
+        grade=CalendarGrade.VERIFIED_OFFICIAL,
+    ))
     cutoff = datetime(2025, 1, 2, 20, tzinfo=IST)
     with pytest.raises(HistoricalMaterializationError, match="unresolved instrument identity"):
         materializer.build_adjusted_bars(

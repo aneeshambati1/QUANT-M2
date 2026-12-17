@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 from quant_next.truth.canonical_pipeline import CanonicalHistoricalPipeline
 from quant_next.truth.corporate_actions_v2 import ExtendedCAType
-from quant_next.truth.exchange_calendar import ExchangeCalendar
+from quant_next.truth.exchange_calendar import CalendarGrade, ExchangeCalendar
 from quant_next.truth.feature_engineering import (
     InsufficientPITHistory,
     PITAdjustedBar,
@@ -66,6 +66,7 @@ class CanonicalHistoricalFeatureMaterializer:
         feature_config: Optional[PITFeatureEngineeringConfig] = None,
         feature_store: Optional[PITFeatureStore] = None,
         currency: str = "INR",
+        require_complete_sessions: bool = True,
     ) -> None:
         if not callable(getattr(pipeline, "raw_eod_history", None)) or not callable(
             getattr(pipeline, "load_corporate_action_timeline", None)
@@ -79,8 +80,11 @@ class CanonicalHistoricalFeatureMaterializer:
             raise TypeError("feature_store must be a PITFeatureStore or None")
         if feature_store is not None and feature_store._store is not pipeline.store:
             raise ValueError("feature_store and canonical pipeline must share one PIT store")
+        if not isinstance(require_complete_sessions, bool):
+            raise TypeError("require_complete_sessions must be a boolean")
         self.pipeline = pipeline
         self.calendar = calendar
+        self.require_complete_sessions = require_complete_sessions
         self.feature_pipeline = PITFeatureEngineeringPipeline(feature_config)
         self.feature_store = feature_store
         self.currency = currency
@@ -152,6 +156,10 @@ class CanonicalHistoricalFeatureMaterializer:
             raise HistoricalMaterializationError(
                 f"no eligible EOD rows for {instrument_id} through {as_of_date}"
             )
+        if self.require_complete_sessions and self.calendar.grade is not CalendarGrade.VERIFIED_OFFICIAL:
+            raise HistoricalMaterializationError(
+                "a VERIFIED_OFFICIAL exchange calendar is required for strict feature materialization"
+            )
         if any(not row.identity_resolved for row in raw):
             raise HistoricalMaterializationError(
                 "unresolved instrument identity is not eligible for feature materialization"
@@ -179,6 +187,17 @@ class CanonicalHistoricalFeatureMaterializer:
                     f"invalid EOD source hash for {instrument_id} on {row.trade_date}"
                 )
             by_date[row.trade_date] = row
+
+        if self.require_complete_sessions:
+            expected_sessions = tuple(self.calendar.trading_days(start_date, as_of_date))
+            observed_sessions = tuple(sorted(by_date))
+            if observed_sessions != expected_sessions:
+                missing = sorted(set(expected_sessions) - set(observed_sessions))
+                unexpected = sorted(set(observed_sessions) - set(expected_sessions))
+                raise HistoricalMaterializationError(
+                    "EOD bars must cover every verified exchange session in the requested "
+                    f"window; missing={missing[:5]}, unexpected={unexpected[:5]}"
+                )
 
         timeline = self.pipeline.load_corporate_action_timeline(
             instrument_id,
