@@ -94,7 +94,7 @@ class CashRestrictionEvent:
             raise ValueError("reference_id must be a non-empty string or None")
 
 
-@dataclass
+@dataclass(frozen=True)
 class CashPosition:
     """Current cash position snapshot.
     
@@ -110,7 +110,25 @@ class CashPosition:
     unsettled_payables: Decimal = Decimal('0')
     restricted_cash: Decimal = Decimal('0')
     last_updated: datetime = field(default_factory=datetime.utcnow)
-    
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("settled_cash", self.settled_cash),
+            ("unsettled_receivables", self.unsettled_receivables),
+            ("unsettled_payables", self.unsettled_payables),
+            ("restricted_cash", self.restricted_cash),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"{name} must be a finite Decimal")
+        if self.unsettled_receivables < 0:
+            raise ValueError("unsettled_receivables cannot be negative")
+        if self.unsettled_payables < 0:
+            raise ValueError("unsettled_payables cannot be negative")
+        if self.restricted_cash < 0:
+            raise ValueError("restricted_cash cannot be negative")
+        if not isinstance(self.last_updated, datetime):
+            raise TypeError("last_updated must be a datetime")
+
     @property
     def total_cash(self) -> Decimal:
         """Total cash including unsettled amounts."""
