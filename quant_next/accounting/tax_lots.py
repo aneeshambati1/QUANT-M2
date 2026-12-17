@@ -895,35 +895,48 @@ class TaxLotLedger:
                 source_lots = [l for l in self._lots.values()
                                if l.security_id == security_id and not l.is_fully_disposed()]
 
-            bonus_lots: List[TaxLot] = []
-            for src in sorted(source_lots, key=lambda l: l.fifo_rank):
+            source_lots.sort(key=lambda lot: (lot.fifo_rank, lot.lot_id.hex))
+            planned_bonus_lots: List[TaxLot] = []
+            next_fifo_rank = self._fifo_counters.get(security_id, 0)
+            for src in source_lots:
                 bonus_qty = src.remaining_quantity * multiplier
+                if not bonus_qty.is_finite():
+                    raise TaxLotError(
+                        f"bonus ratio produced a non-finite quantity for source lot {src.lot_id}"
+                    )
                 if bonus_qty <= 0:
                     continue
 
-                if security_id not in self._fifo_counters:
-                    self._fifo_counters[security_id] = 0
-                self._fifo_counters[security_id] += 1
+                next_fifo_rank += 1
+                try:
+                    bonus_lot = TaxLot(
+                        lot_id=uuid4(), security_id=security_id,
+                        acquisition_date=allotment_date,
+                        acquisition_price=face_value,
+                        quantity=bonus_qty, remaining_quantity=bonus_qty,
+                        acquisition_costs=Decimal('0'),
+                        stt_paid_on_acquisition=False,
+                        fifo_rank=next_fifo_rank,
+                        reference_id=f"{reference_id}_bonus_{src.lot_id}" if reference_id else None,
+                        is_bonus=True,
+                    )
+                except (ArithmeticError, ValueError, TypeError) as exc:
+                    raise TaxLotError(
+                        f"bonus lot construction failed for source lot {src.lot_id}: {exc}"
+                    ) from exc
+                planned_bonus_lots.append(bonus_lot)
 
-                bonus_lot = TaxLot(
-                    lot_id=uuid4(), security_id=security_id,
-                    acquisition_date=allotment_date,
-                    acquisition_price=face_value,
-                    quantity=bonus_qty, remaining_quantity=bonus_qty,
-                    acquisition_costs=Decimal('0'),
-                    stt_paid_on_acquisition=False,
-                    fifo_rank=self._fifo_counters[security_id],
-                    reference_id=f"{reference_id}_bonus_{src.lot_id}" if reference_id else None,
-                    is_bonus=True)
-
+            # Commit only after every generated lot has passed its invariants.
+            for bonus_lot in planned_bonus_lots:
                 self._lots[bonus_lot.lot_id] = bonus_lot
                 self._acquisition_history.append(bonus_lot)
-                bonus_lots.append(bonus_lot)
+            if planned_bonus_lots:
+                self._fifo_counters[security_id] = next_fifo_rank
 
             # Record reference even when zero lots were produced.
             if reference_id is not None:
                 self._bonus_refs[reference_id] = (
-                    payload, [b.lot_id for b in bonus_lots])
+                    payload, [bonus_lot.lot_id for bonus_lot in planned_bonus_lots])
 
         logger.info(f"Created {len(bonus_lots)} bonus lots for {security_id} "
                     f"({bonus_ratio_numerator}:{bonus_ratio_denominator})")
