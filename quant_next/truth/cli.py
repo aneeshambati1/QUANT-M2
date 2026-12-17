@@ -110,8 +110,9 @@ def _parser() -> argparse.ArgumentParser:
     download_nse.add_argument("--start-date", type=_iso_date, required=True)
     download_nse.add_argument("--end-date", type=_iso_date, required=True)
     download_nse.add_argument("--directory", type=Path, required=True)
-    download_nse.add_argument("--calendar-holidays-csv", type=Path, required=True)
-    download_nse.add_argument("--calendar-date-column", default="holiday_date")
+    download_nse.add_argument("--calendar-sessions-csv", type=Path, required=True,
+                              help="CSV of actual exchange sessions, including special weekend sessions")
+    download_nse.add_argument("--calendar-sessions-date-column", default="session_date")
     download_nse.add_argument("--calendar-source-id", required=True)
     download_nse.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
                               default=CalendarGrade.VERIFIED_OFFICIAL.value)
@@ -176,7 +177,11 @@ def _parser() -> argparse.ArgumentParser:
                              default=TemporalMode.HISTORICAL_PUBLIC.value)
     materialize.add_argument("--use", choices=tuple(x.value for x in SourceUse),
                              default=SourceUse.BACKTEST.value)
-    materialize.add_argument("--calendar-holidays-csv", type=Path, required=True)
+    materialize.add_argument("--calendar-sessions-csv", type=Path,
+                              help="CSV of actual exchange sessions; required for strict materialization")
+    materialize.add_argument("--calendar-sessions-date-column", default="session_date")
+    materialize.add_argument("--calendar-holidays-csv", type=Path,
+                              help="weekday holiday list; exploratory only, cannot represent special sessions")
     materialize.add_argument("--calendar-date-column", default="holiday_date")
     materialize.add_argument("--calendar-source-id", required=True)
     materialize.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
@@ -209,7 +214,11 @@ def _parser() -> argparse.ArgumentParser:
                          default=TemporalMode.HISTORICAL_PUBLIC.value)
     dataset.add_argument("--use", choices=tuple(x.value for x in SourceUse),
                          default=SourceUse.BACKTEST.value)
-    dataset.add_argument("--calendar-holidays-csv", type=Path, required=True)
+    dataset.add_argument("--calendar-sessions-csv", type=Path,
+                         help="CSV of actual exchange sessions; required for strict dataset builds")
+    dataset.add_argument("--calendar-sessions-date-column", default="session_date")
+    dataset.add_argument("--calendar-holidays-csv", type=Path,
+                         help="weekday holiday list; exploratory only, cannot represent special sessions")
     dataset.add_argument("--calendar-date-column", default="holiday_date")
     dataset.add_argument("--calendar-source-id", required=True)
     dataset.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
@@ -678,6 +687,55 @@ def _ingest_corporate_actions(args: argparse.Namespace) -> int:
 
 
 
+def _load_exchange_calendar(
+    args: argparse.Namespace,
+    exchange: str,
+    *,
+    require_explicit_sessions: bool,
+    require_verified_grade: bool = False,
+) -> tuple[ExchangeCalendar, str, str]:
+    """Load an exact session calendar, or an explicitly exploratory holiday approximation."""
+    calendar = ExchangeCalendar(exchange=exchange)
+    sessions_path = getattr(args, "calendar_sessions_csv", None)
+    holidays_path = getattr(args, "calendar_holidays_csv", None)
+    if sessions_path is not None and holidays_path is not None:
+        raise ValueError("choose either --calendar-sessions-csv or --calendar-holidays-csv, not both")
+    grade = CalendarGrade(args.calendar_grade)
+    if sessions_path is not None:
+        digest = calendar.load_session_csv(
+            sessions_path,
+            date_column=args.calendar_sessions_date_column,
+            source_id=args.calendar_source_id,
+            grade=grade,
+            note=f"Operator-supplied {exchange} explicit session schedule; grade is an attestation.",
+        )
+        mode = "explicit_sessions"
+    elif holidays_path is not None:
+        if require_explicit_sessions:
+            raise ValueError(
+                "strict historical work requires --calendar-sessions-csv with every actual "
+                "exchange session; a weekday/holiday approximation omits special sessions"
+            )
+        if grade is CalendarGrade.VERIFIED_OFFICIAL:
+            raise ValueError(
+                "a holiday-only file cannot be graded VERIFIED_OFFICIAL as a complete session "
+                "schedule; use an explicit session CSV or an exploratory grade"
+            )
+        digest = calendar.load_holiday_csv(
+            holidays_path,
+            date_column=args.calendar_date_column,
+            source_id=args.calendar_source_id,
+            grade=grade,
+            note=f"Operator-supplied {exchange} holiday list; weekdays are otherwise assumed.",
+        )
+        mode = "weekday_plus_holidays_approximation"
+    else:
+        raise ValueError("supply --calendar-sessions-csv (preferred) or --calendar-holidays-csv")
+    if require_verified_grade and calendar.grade is not CalendarGrade.VERIFIED_OFFICIAL:
+        raise ValueError("strict historical work requires a VERIFIED_OFFICIAL explicit session calendar")
+    return calendar, digest, mode
+
+
 def _download_nse_range(args: argparse.Namespace) -> int:
     if not args.confirm_public_report_use:
         raise ValueError(
@@ -688,13 +746,8 @@ def _download_nse_range(args: argparse.Namespace) -> int:
         raise ValueError("--end-date must be on or after --start-date")
     if args.delay_seconds < 0 or args.max_retries < 1 or args.timeout_seconds < 1:
         raise ValueError("delay must be non-negative; retries and timeout must be positive")
-    calendar = ExchangeCalendar(exchange="NSE")
-    calendar_sha = calendar.load_holiday_csv(
-        args.calendar_holidays_csv,
-        date_column=args.calendar_date_column,
-        source_id=args.calendar_source_id,
-        grade=CalendarGrade(args.calendar_grade),
-        note="Operator-supplied NSE exchange calendar; grade is an attestation.",
+    calendar, calendar_sha, calendar_mode = _load_exchange_calendar(
+        args, "NSE", require_explicit_sessions=True,
     )
     sessions = tuple(calendar.trading_days(args.start_date, args.end_date))
     if not sessions:
@@ -714,6 +767,8 @@ def _download_nse_range(args: argparse.Namespace) -> int:
         "end_date": args.end_date.isoformat(),
         "calendar_source_id": args.calendar_source_id,
         "calendar_grade": calendar.grade.value,
+        "calendar_mode": calendar_mode,
+        "calendar_session_count": len(sessions),
         "calendar_file_sha256": calendar_sha,
         "operator_use_attestation": "CONFIRMED_NOT_INDEPENDENTLY_VERIFIED",
         "requested_sessions": report.requested,
@@ -751,13 +806,11 @@ def _materialize_features(args: argparse.Namespace) -> int:
 
     store = PersistentPITStore(args.store_dir)
     try:
-        calendar = ExchangeCalendar(exchange=args.exchange)
-        calendar_sha = calendar.load_holiday_csv(
-            args.calendar_holidays_csv,
-            date_column=args.calendar_date_column,
-            source_id=args.calendar_source_id,
-            grade=CalendarGrade(args.calendar_grade),
-            note="Operator-supplied exchange holiday calendar; grade is an attestation.",
+        calendar, calendar_sha, calendar_mode = _load_exchange_calendar(
+            args,
+            args.exchange,
+            require_explicit_sessions=not args.allow_incomplete_session_calendar,
+            require_verified_grade=not args.allow_incomplete_session_calendar,
         )
         security_master = PITSecurityMaster(store)
         universe = PITInstrumentUniverseBuilder(security_master, calendar)
@@ -818,6 +871,7 @@ def _materialize_features(args: argparse.Namespace) -> int:
             "source_hashes": list(result.source_hashes),
             "calendar_grade": result.calendar_grade,
             "calendar_file_sha256": calendar_sha,
+            "calendar_mode": calendar_mode,
             "feature_store": "APPENDED",
             "forecast_training": "NOT_PERFORMED",
             "benchmark_or_tax_materialization": "NOT_PERFORMED",
@@ -1121,19 +1175,19 @@ def _build_pit_training_dataset(args: argparse.Namespace) -> int:
     run_error = None
     rows_written = 0
     try:
-        calendar = ExchangeCalendar(exchange=args.exchange)
-        calendar_sha = calendar.load_holiday_csv(
-            args.calendar_holidays_csv,
-            date_column=args.calendar_date_column,
-            source_id=args.calendar_source_id,
-            grade=CalendarGrade(args.calendar_grade),
-            note="Operator-supplied exchange holiday calendar; grade is an attestation.",
+        calendar, calendar_sha, calendar_mode = _load_exchange_calendar(
+            args,
+            args.exchange,
+            require_explicit_sessions=not args.allow_incomplete_session_calendar,
+            require_verified_grade=not args.allow_incomplete_session_calendar,
         )
-        if (
-            not args.allow_incomplete_session_calendar
-            and calendar.grade is not CalendarGrade.VERIFIED_OFFICIAL
+        if not args.allow_incomplete_session_calendar and (
+            not calendar.has_explicit_sessions
+            or calendar.grade is not CalendarGrade.VERIFIED_OFFICIAL
         ):
-            raise ValueError("strict dataset build requires a VERIFIED_OFFICIAL calendar grade")
+            raise ValueError(
+                "strict dataset build requires an explicit VERIFIED_OFFICIAL session_date calendar"
+            )
         sessions = tuple(calendar.trading_days(args.start_date, args.dataset_cutoff))
         if not sessions or sessions[-1] != args.dataset_cutoff:
             raise ValueError("--dataset-cutoff must be a trading session in the supplied calendar")
@@ -1258,6 +1312,7 @@ def _build_pit_training_dataset(args: argparse.Namespace) -> int:
             "session_cutoff_schedule_sha256": report.session_cutoff_schedule_sha256,
             "calendar_grade": calendar.grade.value,
             "calendar_file_sha256": calendar_sha,
+            "calendar_mode": calendar_mode,
             "features_materialized": features_built,
             "label_bars_materialized": len(label_bars),
             "persisted_features": bool(args.persist_features),
