@@ -467,3 +467,48 @@ class TestPaperBroker:
             PaperBrokerConfig(market_fill_probability=Decimal("1.1"))
         with pytest.raises(ValueError, match="base_spread_bps"):
             PaperBrokerConfig(base_spread_bps=Decimal("NaN"))
+
+
+def test_executable_quote_reference_does_not_add_the_spread_twice():
+    from quant_next.paper.broker import PaperBroker, PaperBrokerConfig
+
+    config = PaperBrokerConfig(
+        market_fill_probability=Decimal("1"),
+        partial_fill_probability=Decimal("0"),
+        base_spread_bps=Decimal("200"),
+        base_slippage_bps=Decimal("0"),
+        slippage_uncertainty_bps=Decimal("0"),
+        impact_coefficient=Decimal("0"),
+        random_seed=5,
+    )
+    quote_broker = PaperBroker(config)
+    last_price_broker = PaperBroker(config)
+
+    common = dict(
+        security_id=uuid4(),
+        side=OrderSide.BUY,
+        order_type=OrderType.MARKET,
+        quantity=Decimal("10"),
+        limit_price=None,
+        reference_price=Decimal("100.10"),
+        daily_volume=100_000,
+        volatility=Decimal("0"),
+        trade_date=date(2026, 12, 17),
+        exchange="NSE",
+        tick_size=Decimal("0.01"),
+    )
+    quote_result = quote_broker.simulate_fill(
+        **common,
+        reference_price_is_executable_quote=True,
+    )
+    last_result = last_price_broker.simulate_fill(
+        **common,
+        reference_price_is_executable_quote=False,
+    )
+
+    assert quote_result["filled"] is True
+    assert last_result["filled"] is True
+    assert quote_result["fill_price"] == Decimal("100.10")
+    assert last_result["fill_price"] == Decimal("102.11")
+    assert quote_result["reference_price_is_executable_quote"] is True
+
