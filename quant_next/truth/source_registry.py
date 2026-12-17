@@ -18,7 +18,6 @@ from typing import Iterable, Mapping, Optional
 from quant_next.truth.pit_model import (
     PITRevision,
     TemporalMode,
-    make_revision_id,
 )
 from quant_next.truth.pit_store import PersistentPITStore
 
@@ -214,13 +213,13 @@ class SourceRegistry:
             raise TypeError("registration must be a SourceRegistration")
         payload = self._payload(registration)
         content_hash = hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest()
-        revision_id = make_revision_id(
-            registration.source_id,
-            _RECORD_TYPE,
-            content_hash,
-            registration.revision_recorded_at,
-            nonce=registration.revision_reason,
-        )
+        revision_id = hashlib.sha256(_canonical({
+            "source_id": registration.source_id,
+            "record_type": _RECORD_TYPE,
+            "content_hash": content_hash,
+            "revision_recorded_at": registration.revision_recorded_at.isoformat(),
+            "revision_reason": registration.revision_reason,
+        }).encode("utf-8")).hexdigest()
         history = self._store.history(registration.source_id, _RECORD_TYPE)
         latest = max(history, key=lambda item: item.revision_recorded_at, default=None)
         if latest is not None and registration.supersedes_revision_id != latest.revision_id:
