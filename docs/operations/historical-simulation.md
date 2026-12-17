@@ -451,6 +451,88 @@ benchmarks or tax estimates; those remain mandatory inputs to the prepared
 historical-session bundle. The command does not promote a model or authorize
 execution.
 
+## Assemble the prepared historical backtest bundle
+
+Prepare one market-input JSON document per decision session. It must use
+`schema_version: 1` and `operation: "paper_session_market_inputs"`, and
+contain the complete `paper_cycle` market fields except `forecasts`, plus
+the exact `backtest_metadata` required by the canonical backtest. Quotes must
+come from source-backed, decision-time bid/ask data; do not derive quotes from
+daily closes. Include real ADV, source-attributed restrictions, sectors,
+per-security tax estimates, PIT return panels and both benchmark return
+references.
+
+Create an assembly manifest beside the `market/` and `forecasts/` folders:
+
+~~~json
+{
+  "schema_version": 1,
+  "operation": "historical_backtest_assembly",
+  "experiment": {
+    "experiment_name": "preregistered-india-equity-study",
+    "code_version": "REPLACE_WITH_EXACT_40_CHARACTER_GIT_SHA",
+    "data_snapshot_id": "reviewed-source-snapshot-id",
+    "random_seeds": {"scenario": 0}
+  },
+  "pre_registration": {
+    "minimum_net_excess_return": "0.01",
+    "maximum_drawdown": "0.20",
+    "trial_budget": 6,
+    "kill_rule": "Stop if drawdown exceeds the preregistered maximum.",
+    "benchmark_id": "NIFTY_500_TRI"
+  },
+  "exchange_calendar": {
+    "source_ref": "reviewed-exchange-calendar",
+    "grade": "VERIFIED_OFFICIAL",
+    "sha256": "REPLACE_WITH_SHA256_OF_CANONICAL_SESSION_ARRAY",
+    "sessions": ["2025-01-02", "2025-01-03"]
+  },
+  "aum_levels": ["1000000", "5000000"],
+  "cost_multipliers": ["1", "2", "3"],
+  "sessions": [
+    {
+      "market_input": "market/2025-01-02.json",
+      "forecast_result": "forecasts/2025-01-02.json"
+    },
+    {
+      "market_input": "market/2025-01-03.json",
+      "forecast_result": "forecasts/2025-01-03.json"
+    }
+  ]
+}
+~~~
+
+The calendar and dates above are illustrative only. Replace them with the
+complete, reviewed, chronological exchange-session list and recompute its
+SHA-256 exactly as the `quant-m2-backtest` bundle loader specifies. All
+manifest paths must be relative to the manifest directory and cannot escape
+that directory.
+
+Run assembly before the backtest:
+
+~~~bash
+quant-m2-assemble-backtest \\
+  --manifest configs/historical-assembly.json \\
+  --output artifacts/historical/prepared-bundle.json
+
+quant-m2-backtest \\
+  --bundle artifacts/historical/prepared-bundle.json \\
+  --output artifacts/historical/report.json
+~~~
+
+The assembler joins the one-session forecast files to the separate market
+inputs, requires the forecast output to declare reviewer approval and
+allocation eligibility, requires `verified_pit` forecast grade, checks
+session/cutoff and exact instrument coverage, retains source hashes, and
+runs the canonical bundle validator atomically before writing. It also rejects
+missing/duplicate forecast sources and manifest path traversal.
+
+These checks validate the supplied artifacts' structure and stated evidence;
+they do not cryptographically authenticate reviewer identity, source issuer,
+licence, exchange data completeness, tax policy, benchmark source or quote
+quality. Those remain independent operator/reviewer responsibilities. A
+successfully assembled bundle is not evidence of profitability.
+
 
 For sequential expanding-window checks, predeclare multiple chronological
 windows in a JSON manifest:
@@ -501,11 +583,13 @@ historical simulation, data preparation must provide:
   NIFTY 500 TRI and the investable-universe benchmark).
 - Chronologically trained and evaluated forecasts, with every label matured
   before the relevant training/evaluation cutoff. The fit and expanding
-  walk-forward commands produce frozen model artifacts and reports; the new
+  walk-forward commands produce frozen model artifacts and reports; the
   `forecast-pit-session` command converts exact-cutoff PIT feature revisions
-  into paper-compatible forecast objects. Reviewer approval, evidence for
-  duration/OOD/cost inputs and the full forecast-to-prepared-session bridge
-  remain separate.
+  into paper-compatible forecast objects; and `quant-m2-assemble-backtest`
+  joins those outputs with separately sourced market inputs into a validated
+  prepared-session bundle. Independent source/licence review, reviewer
+  approval, evidence for duration/OOD/cost inputs and the completeness of
+  quote/benchmark/tax/return-panel history remain separate.
 - Tax-on-sale estimates and their effective-dated source/policy evidence.
 
 The local importer archives raw EOD bars. The PIT materializer can produce
@@ -515,9 +599,10 @@ forecaster CLI can fit one frozen model or a sequential expanding-window
 walk-forward series. These steps require publication evidence, corporate
 actions, a reviewed calendar and an operator-supplied delisted-inclusive
 instrument list. CanonicalHistoricalPipeline's raw query APIs remain raw-price
-APIs; adjustment is performed by the separate PIT materializer. The
-multi-instrument forecast-to-prepared-session bridge, benchmarks/return panels,
-complete market restrictions/sector/ADV data, and tax inputs remain upstream.
+APIs; adjustment is performed by the separate PIT materializer. The new
+assembler connects forecasts to prebuilt market inputs, but does not produce
+benchmarks/return panels, complete market restrictions/sector/ADV data,
+source-backed quotes or tax inputs.
 
 The default broker fee setup is marked unverified. The simulation assumes
 zero-yield idle cash and the result excludes final statutory capital-gains-tax
