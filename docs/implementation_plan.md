@@ -2,8 +2,8 @@
 
 **Status:** approved for phased implementation on 16 December 2026; each phase remains gated by its acceptance criteria.  
 **Repository review:** 17 December 2026.  
-**Latest code-tested application head observed:** 3229a5ad15885072dfe9c95273857b0266aa1ad2.  
-**Latest full regression evidence observed:** 1,423 passed, 1 skipped; critical risk/execution CI 61 passed (push run `50054850017`, pull-request run `50054859441`).  
+**Latest code-tested application head observed:** 51ffa0b4f5c95d9c4dff55438928d726d69197a7.  
+**Latest full regression evidence observed:** 1,514 passed, 1 skipped; critical risk/execution CI 61 passed (push run `50079277073`, pull-request run `50079285349`).  
 **Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
 
 This plan turns the target architecture into an ordered programme. It separates
@@ -17,7 +17,9 @@ research/paper-only throughout this plan.
 This is the current verified state, not a declaration that the target programme
 is complete. The latest application-code head has a green full suite and
 critical-safety suite. CI evidence applies to the exact code-tested commit
-listed above; documentation-only synchronization commits do not change application logic.
+listed above. The current head also repairs opening-account snapshot validation
+and rejects future exchange-session bars even when their fact effective clock is
+incorrectly backdated.
 
 | Workstream | Delivered in repository | Still required before promotion |
 |---|---|---|
