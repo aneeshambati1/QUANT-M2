@@ -140,9 +140,9 @@ class NAVCalculator:
                 missing securities listed. Default False raises
                 IncompleteValuationError.
             position_quantities: Point-in-time economic position quantities
-                keyed by canonical instrument ID. Required when as_of precedes
-                the cash ledger's configured valuation date; supply verified
-                PositionHistory.positions_as_of() output for historical NAV.
+                keyed by canonical instrument ID. Required whenever as_of
+                differs from the cash ledger's valuation clock; for historical
+                NAV supply verified PositionHistory.positions_as_of() output.
             
         Returns:
             NAV snapshot
@@ -151,8 +151,8 @@ class NAVCalculator:
             IncompleteValuationError: If a price is missing and
                 allow_incomplete is False.
         
-        Historical NAV fails closed when the ledger's configured valuation
-        date is later than as_of and no point-in-time quantity map is supplied.
+        NAV fails closed whenever the requested date differs from the ledger
+        valuation clock and no explicit point-in-time quantity map is supplied.
         """
         if type(as_of) is not date:
             raise TypeError("as_of must be a datetime.date")
