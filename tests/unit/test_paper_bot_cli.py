@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from quant_next.bot.cli import _validate_calendar, build_parser
+from quant_next.bot.cli import _load_config, _validate_calendar, build_parser
 from quant_next.bot.input_bundle import PaperBundleError, load_paper_cycle_bundle
 from quant_next.portfolio.scenario_generation import (
     HistoricalReturnObservation,
@@ -109,6 +109,34 @@ def test_bundle_loader_builds_typed_paper_cycle_inputs(tmp_path):
     assert bundle.return_panel.observations[0].instrument_returns
     assert list(bundle.sector_by_security.values()) == ["TECH"]
 
+
+def test_bundle_loader_parses_source_attributed_market_restrictions():
+    payload = _bundle_payload()
+    payload["quotes"][0]["market_restrictions"] = {
+        "trade_date": "2025-01-03",
+        "market_status": "OPEN",
+        "buy_allowed": True,
+        "sell_allowed": True,
+        "source_ref": "exchange-circular:fixture",
+        "source_sha256": "a" * 64,
+        "lower_price_band": "90",
+        "upper_price_band": "110",
+        "auction_only": False,
+        "surveillance_code": "NONE",
+    }
+    bundle = load_paper_cycle_bundle(payload)
+    restriction = bundle.quotes[0].market_restrictions
+    assert restriction is not None
+    assert restriction.trade_date == date(2025, 1, 3)
+    assert restriction.market_status == "OPEN"
+    assert restriction.upper_price_band == Decimal("110")
+    assert restriction.source_sha256 == "a" * 64
+
+
+def test_operational_paper_profile_requires_market_restriction_snapshots():
+    from pathlib import Path
+    config = _load_config(Path("configs/paper_bot.yaml"))
+    assert config.require_market_restrictions is True
 
 def test_bundle_loader_rejects_timezone_naive_decision_time(tmp_path):
     payload = _bundle_payload()
