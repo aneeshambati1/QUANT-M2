@@ -183,18 +183,16 @@ class NAVCalculator:
         position_count = 0
         
         # A supplied point-in-time position map takes precedence over the
-        # mutable current tax-lot view. If the cash ledger has a configured
-        # valuation date later than this request, using today's tax lots would
-        # leak future fills into historical NAV. Refuse that unsafe fallback.
-        if (
-            position_quantities is None
-            and self.cash_ledger.as_of is not None
-            and as_of < self.cash_ledger.as_of
-        ):
+        # mutable current tax-lot view. Without an explicit cash-ledger clock,
+        # the current book is treated as today's state; it cannot be projected
+        # backward or forward as if it were a historical position snapshot.
+        valuation_clock = self.cash_ledger.as_of or date.today()
+        if position_quantities is None and as_of != valuation_clock:
             from quant_next.accounting.position_history import PositionHistoryIncompleteError
             raise PositionHistoryIncompleteError(
-                "historical NAV requires verified point-in-time position quantities; "
-                "supply position_quantities or use calculate_nav_from_position_history"
+                "NAV requires verified point-in-time position quantities when "
+                "as_of differs from the ledger valuation date; supply "
+                "position_quantities or use calculate_nav_from_position_history"
             )
         if position_quantities is None:
             quantities = {
