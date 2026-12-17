@@ -16,7 +16,7 @@ from quant_next.truth.pit_model import (
     PITRevision, TemporalMode, select_revision, reconstruct_history, to_utc,
 )
 
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.2"
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS pit_revisions (
@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS fact_eod_ohlcv_raw (
     last_price DECIMAL(18,4), volume BIGINT, turnover DECIMAL(20,2), num_trades BIGINT,
     deliverable_qty BIGINT, delivery_pct DECIMAL(9,4), trading_status VARCHAR,
     identity_resolved BOOLEAN NOT NULL DEFAULT FALSE, source_file_hash VARCHAR NOT NULL,
+    source_id VARCHAR NOT NULL DEFAULT 'unknown',
     parser_version VARCHAR, public_available_at TIMESTAMP, system_ingested_at TIMESTAMP NOT NULL,
     row_fingerprint VARCHAR NOT NULL, UNIQUE(row_fingerprint)
 );
@@ -177,6 +178,11 @@ class PersistentPITStore:
         self.db_path = self.base_dir / "pit.duckdb"
         self.con = duckdb.connect(str(self.db_path))
         self.con.execute(_DDL)
+        # Upgrade databases created before per-row source attribution.
+        self.con.execute(
+            "ALTER TABLE fact_eod_ohlcv_raw "
+            "ADD COLUMN IF NOT EXISTS source_id VARCHAR DEFAULT 'unknown'"
+        )
         ddl_hash = hashlib.sha256(_DDL.encode()).hexdigest()
         self.con.execute("INSERT OR IGNORE INTO fact_schema_versions VALUES (?,?,?,?)",
                          [SCHEMA_VERSION, _ts(datetime.now(timezone.utc)), ddl_hash,
@@ -272,11 +278,12 @@ class PersistentPITStore:
         cols = ["instrument_id","issuer_id","isin","exchange","symbol","trade_date","series",
                 "prev_close","open","high","low","close","last_price","volume","turnover",
                 "num_trades","deliverable_qty","delivery_pct","trading_status",
-                "identity_resolved","source_file_hash","parser_version",
+                "identity_resolved","source_file_hash","source_id","parser_version",
                 "public_available_at","system_ingested_at"]
         vals = [row.get(c) for c in cols]
-        vals[22] = _ts(row.get("public_available_at"))
-        vals[23] = _ts(row.get("system_ingested_at"))
+        vals[21] = row.get("source_id") or "unknown"
+        vals[23] = _ts(row.get("public_available_at"))
+        vals[24] = _ts(row.get("system_ingested_at"))
         self.con.execute(
             f"INSERT INTO fact_eod_ohlcv_raw ({','.join(cols)}, row_fingerprint) "
             f"VALUES ({','.join(['?']*len(cols))}, ?)", vals + [fp])
