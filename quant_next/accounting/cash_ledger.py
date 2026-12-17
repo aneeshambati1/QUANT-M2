@@ -51,6 +51,19 @@ class CashTransaction:
     running_balance: Decimal = Decimal('0')
 
 
+@dataclass(frozen=True)
+class CashRestrictionEvent:
+    """Point-in-time change to cash that is unavailable for trading.
+
+    Restrictions affect buying power, not NAV: restricted own cash remains an
+    asset. Events are effective-dated so historical NAV cannot inherit today's
+    margin/collateral restriction.
+    """
+    effective_date: date
+    restricted_cash: Decimal
+    reference_id: Optional[str] = None
+
+
 @dataclass
 class CashPosition:
     """Current cash position snapshot.
@@ -106,6 +119,7 @@ class CashLedger:
     def __init__(self, initial_balance: Decimal = Decimal('0'),
                  as_of: Optional[date] = None):
         self._transactions: List[CashTransaction] = []
+        self._restriction_events: List[CashRestrictionEvent] = []
         self._position = CashPosition()
         self._pending_settlements: Dict[date, Tuple[Decimal, Decimal]] = {}  # date -> (receivable, payable)
         self._as_of: Optional[date] = as_of
@@ -131,6 +145,56 @@ class CashLedger:
         """
         self._as_of = as_of
     
+    def set_restricted_cash(
+        self,
+        amount: Decimal,
+        effective_date: date,
+        reference_id: Optional[str] = None,
+    ) -> CashRestrictionEvent:
+        """Record the total restricted-cash balance effective on a date.
+
+        The amount is a balance, not a delta. Updates must be chronological;
+        repeated updates on one date are allowed and the last one wins.
+        """
+        if type(effective_date) is not date:
+            raise TypeError("effective_date must be a datetime.date")
+        if not isinstance(amount, Decimal) or not amount.is_finite() or amount < 0:
+            raise ValueError("restricted cash must be a finite non-negative Decimal")
+        if self._restriction_events and effective_date < self._restriction_events[-1].effective_date:
+            raise ValueError("cash restriction events must be recorded chronologically")
+
+        settled_as_of = sum(
+            (txn.amount for txn in self._transactions
+             if txn.transaction_date <= effective_date
+             and txn.settlement_date <= effective_date),
+            Decimal("0"),
+        )
+        if amount > settled_as_of:
+            raise ValueError(
+                f"restricted cash {amount} exceeds settled cash {settled_as_of} "
+                f"as of {effective_date}"
+            )
+
+        event = CashRestrictionEvent(
+            effective_date=effective_date,
+            restricted_cash=amount,
+            reference_id=reference_id,
+        )
+        self._restriction_events.append(event)
+        self._update_position()
+        return event
+
+    def get_restriction_events(self) -> List[CashRestrictionEvent]:
+        """Return an immutable-history copy of recorded restriction changes."""
+        return list(self._restriction_events)
+
+    def _restricted_cash_as_of(self, as_of: date) -> Decimal:
+        eligible = [
+            event for event in self._restriction_events
+            if event.effective_date <= as_of
+        ]
+        return eligible[-1].restricted_cash if eligible else Decimal("0")
+
     def deposit(self, amount: Decimal, transaction_date: date,
                settlement_date: date, description: str = "Deposit",
                reference_id: Optional[str] = None) -> CashTransaction:
@@ -394,7 +458,7 @@ class CashLedger:
             settled_cash=settled,
             unsettled_receivables=receivables,
             unsettled_payables=payables,
-            restricted_cash=self._position.restricted_cash,
+            restricted_cash=self._restricted_cash_as_of(today),
             last_updated=datetime.utcnow()
         )
     
