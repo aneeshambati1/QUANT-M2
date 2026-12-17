@@ -1,5 +1,5 @@
 """Source-attributed market restrictions for paper execution."""
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -24,6 +24,8 @@ def _restrictions(**overrides):
         sell_allowed=True,
         source_ref="exchange-circular-fixture",
         source_sha256="b" * 64,
+        public_available_at=datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc),
+        system_ingested_at=datetime(2026, 12, 17, 9, 1, tzinfo=timezone.utc),
         lower_price_band=Decimal("90"),
         upper_price_band=Decimal("110"),
     )
