@@ -515,8 +515,14 @@ def smooth_axis(
     alpha: Decimal = Decimal("0.25"),
 ) -> Optional[Decimal]:
     """Causal exponential smoothing; missing current data remains missing."""
-    if not Decimal("0") < alpha <= Decimal("1"):
-        raise ValueError("alpha must be in (0, 1]")
+    if not isinstance(alpha, Decimal) or not alpha.is_finite() or not Decimal("0") < alpha <= Decimal("1"):
+        raise ValueError("alpha must be a finite Decimal in (0, 1]")
+    for name, item in (("previous_value", previous_value), ("current_value", current_value)):
+        if item is not None and (
+            not isinstance(item, Decimal) or not item.is_finite()
+            or not Decimal("0") <= item <= Decimal("1")
+        ):
+            raise ValueError(f"{name} must be a finite Decimal in [0, 1] or None")
     if current_value is None:
         return None
     if previous_value is None:
@@ -530,6 +536,8 @@ def transition_for_axis(
     current_value: Optional[Decimal],
     alpha: Decimal = Decimal("0.25"),
 ) -> AxisTransition:
+    if not isinstance(axis_name, str) or not axis_name.strip():
+        raise ValueError("axis_name must be non-empty")
     smoothed = smooth_axis(previous_value, current_value, alpha)
     delta = (
         current_value - previous_value
@@ -556,16 +564,22 @@ def apply_hysteresis(
     The function returns a diagnostic state only. It must not be used to
     automatically set portfolio weights or cash reserves.
     """
-    if not Decimal("0") <= exit_below < enter_above <= Decimal("1"):
-        raise ValueError("thresholds must satisfy 0 <= exit_below < enter_above <= 1")
+    if previous_active is not None and not isinstance(previous_active, bool):
+        raise TypeError("previous_active must be a boolean or None")
+    if (
+        not isinstance(exit_below, Decimal) or not exit_below.is_finite()
+        or not isinstance(enter_above, Decimal) or not enter_above.is_finite()
+        or not Decimal("0") <= exit_below < enter_above <= Decimal("1")
+    ):
+        raise ValueError("thresholds must be finite Decimals satisfying 0 <= exit_below < enter_above <= 1")
     if value is None:
         return HysteresisResult(
             active=previous_active,
             changed=False,
             reason="axis unavailable; retained prior diagnostic state",
         )
-    if not Decimal("0") <= value <= Decimal("1"):
-        raise ValueError("hysteresis input must be in [0, 1]")
+    if not isinstance(value, Decimal) or not value.is_finite() or not Decimal("0") <= value <= Decimal("1"):
+        raise ValueError("hysteresis input must be a finite Decimal in [0, 1]")
     if previous_active is None:
         active = value >= enter_above
         return HysteresisResult(active, active, "initialized from enter threshold")
@@ -588,11 +602,26 @@ def compute_novelty_diagnostic(
     diagnostic is descriptive and requires a caller-supplied prior-only
     reference window; it is not a calibrated probability.
     """
-    if minimum_samples < 5:
-        raise ValueError("minimum_samples must be at least 5")
+    if (
+        isinstance(minimum_samples, bool)
+        or not isinstance(minimum_samples, int)
+        or minimum_samples < 5
+    ):
+        raise ValueError("minimum_samples must be an integer of at least 5")
+    if not isinstance(reference_values, Sequence) or isinstance(reference_values, (str, bytes)):
+        raise TypeError("reference_values must be a sequence of Decimal observations")
+    clean_values = []
+    for item in reference_values:
+        if not isinstance(item, Decimal) or not item.is_finite():
+            raise ValueError("reference values must be finite Decimals")
+        clean_values.append(item)
+    if value is not None and (
+        not isinstance(value, Decimal) or not value.is_finite()
+    ):
+        raise ValueError("current novelty value must be a finite Decimal or None")
     if value is None:
-        return NoveltyDiagnostic(None, len(reference_values), "current_axis_missing")
-    clean = sorted(Decimal(item) for item in reference_values)
+        return NoveltyDiagnostic(None, len(clean_values), "current_axis_missing")
+    clean = sorted(clean_values)
     if len(clean) < minimum_samples:
         return NoveltyDiagnostic(None, len(clean), "insufficient_reference_history")
     q05 = clean[max(0, int(0.05 * (len(clean) - 1)))]
