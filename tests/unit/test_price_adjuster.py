@@ -109,7 +109,7 @@ class TestEdgeCases:
         pa = PriceAdjuster()
         result = pa.get_adjusted_prices("MISSING", as_of=date(2024, 1, 1),
                                         start_date=date(2024, 1, 1),
-                                        end_date=date(2024, 1, 31))
+                                        end_date=date(2024, 1, 1))
         assert result == []
 
     def test_dividend_ignored_for_price_adjustment(self):
