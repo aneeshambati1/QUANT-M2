@@ -3,7 +3,7 @@
 import pytest
 from datetime import date
 from decimal import Decimal
-from uuid import uuid4, UUID
+from uuid import uuid4, UUID, uuid5, NAMESPACE_DNS
 
 from quant_next.portfolio.joint_optimizer import (
     JointPortfolioOptimizer, OptimizedAllocation, PortfolioOptimizationResult,
@@ -17,7 +17,7 @@ from quant_next.research.mechanism_spec import MechanismHorizon
 def _make_signal(sym="TEST", strength=SignalStrength.MODERATE, edge="0.05",
                  horizon=MechanismHorizon.SHORT_TERM):
     return DiscoverySignal(
-        signal_id=uuid4(), security_id=UUID(int=hash(sym) % (2**128)),
+        signal_id=uuid4(), security_id=uuid5(NAMESPACE_DNS, f"quant-m2-test:{sym}"),
         family_name="momentum_cross_sectional", signal_date=date(2024, 12, 31),
         signal_strength=strength, thesis=f"Test {sym}",
         supporting_evidence=["test"], contradicting_evidence=[], bear_case="risk",
@@ -320,7 +320,7 @@ class TestCashBudgetAndExistingExposure:
 
 class TestExitIntegration:
     def test_exit_frees_capital_for_new_signals(self):
-        sec_id = UUID(int=hash("OLD") % (2**128))
+        sec_id = uuid5(NAMESPACE_DNS, "quant-m2-test:OLD")
         positions = {sec_id: {"symbol": "OLD", "quantity": Decimal("1000")}}
         exit_sig = ExitSignal(
             security_id=sec_id, symbol="OLD", reason=ExitReason.HOLDING_PERIOD_EXPIRED,
