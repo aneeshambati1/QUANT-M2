@@ -26,6 +26,11 @@ from quant_next.truth.corporate_actions_v2 import ExtendedCAType, ExtendedCorpor
 from quant_next.truth.historical_materializer import CanonicalHistoricalFeatureMaterializer
 from quant_next.truth.feature_engineering import PITFeatureEngineeringConfig
 from quant_next.evaluation.pit_dataset import PITTrainingDatasetBuilder
+from quant_next.evaluation.pit_linear_baseline import PITTrainingExample, PITLinearRidgeConfig
+from quant_next.evaluation.pit_distributional_forecaster import (
+    PITDistributionalConfig,
+    PITDistributionalForecaster,
+)
 from quant_next.truth.pit_feature_store import PITFeatureStore
 from quant_next.truth.pit_model import TemporalMode
 from quant_next.truth.historical_coverage import (
@@ -192,6 +197,23 @@ def _parser() -> argparse.ArgumentParser:
     dataset.add_argument("--persist-features", action="store_true",
                          help="append generated PIT feature revisions to the PIT store")
     dataset.add_argument("--output", type=Path, required=True)
+
+
+    fit_forecaster = commands.add_parser(
+        "fit-pit-forecaster",
+        help="fit the frozen three-window PIT distributional forecaster from a verified dataset bundle",
+    )
+    fit_forecaster.add_argument("--dataset-json", type=Path, required=True)
+    fit_forecaster.add_argument("--training-cutoff", type=_iso_date, required=True)
+    fit_forecaster.add_argument("--evaluation-start", type=_iso_date, required=True)
+    fit_forecaster.add_argument("--evaluation-cutoff", type=_iso_date, required=True)
+    fit_forecaster.add_argument("--minimum-training-samples", type=int, default=30)
+    fit_forecaster.add_argument("--minimum-residual-samples", type=int, default=100)
+    fit_forecaster.add_argument("--minimum-evaluation-samples", type=int, default=100)
+    fit_forecaster.add_argument("--ridge-alpha", default="1.0")
+    fit_forecaster.add_argument("--nominal-interval-coverage", default="0.90")
+    fit_forecaster.add_argument("--model-output", type=Path, required=True)
+    fit_forecaster.add_argument("--report-output", type=Path, required=True)
 
     coverage = commands.add_parser(
         "coverage",
@@ -706,6 +728,132 @@ def _materialize_features(args: argparse.Namespace) -> int:
 
 
 
+
+def _fit_pit_forecaster(args: argparse.Namespace) -> int:
+    if not args.dataset_json.exists() or not args.dataset_json.is_file():
+        raise ValueError(f"dataset bundle does not exist: {args.dataset_json}")
+    raw_bytes = args.dataset_json.read_bytes()
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("dataset bundle must be valid UTF-8 JSON") from exc
+    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+        raise ValueError("unsupported PIT dataset bundle schema")
+    supplied_bundle_hash = payload.get("dataset_bundle_sha256")
+    if not isinstance(supplied_bundle_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", supplied_bundle_hash):
+        raise ValueError("dataset bundle is missing a valid dataset_bundle_sha256")
+    unhashed = dict(payload)
+    del unhashed["dataset_bundle_sha256"]
+    canonical = json.dumps(
+        unhashed, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+    computed_bundle_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    if computed_bundle_hash != supplied_bundle_hash:
+        raise ValueError("dataset bundle integrity check failed")
+    if payload.get("operation") != "pit_training_dataset":
+        raise ValueError("input is not a PIT training dataset bundle")
+    dataset_cutoff = _iso_date(payload.get("dataset_cutoff", ""))
+    if args.evaluation_cutoff > dataset_cutoff:
+        raise ValueError("evaluation cutoff cannot exceed the dataset cutoff")
+    if not isinstance(payload.get("examples"), list) or not payload["examples"]:
+        raise ValueError("dataset bundle contains no training examples")
+
+    examples = []
+    for index, item in enumerate(payload["examples"], start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"dataset example {index} must be an object")
+        if not item.get("label_snapshot_id"):
+            raise ValueError(f"dataset example {index} lacks label source provenance")
+        features = item.get("features")
+        if not isinstance(features, dict) or not features:
+            raise ValueError(f"dataset example {index} has no feature vector")
+        try:
+            examples.append(PITTrainingExample(
+                instrument_id=UUID(item["instrument_id"]),
+                feature_as_of=_iso_date(item["feature_as_of"]),
+                target_start=_iso_date(item["target_start"]),
+                target_end=_iso_date(item["target_end"]),
+                target_horizon_sessions=int(item["target_horizon_sessions"]),
+                feature_snapshot_id=item["feature_snapshot_id"],
+                feature_version=item["feature_version"],
+                features={key: Decimal(value) for key, value in features.items()},
+                target_return=Decimal(item["target_return"]),
+                label_snapshot_id=item["label_snapshot_id"],
+            ))
+        except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+            raise ValueError(f"invalid PIT training example {index}: {exc}") from exc
+
+    config = PITDistributionalConfig(
+        ridge=PITLinearRidgeConfig(
+            ridge_alpha=Decimal(args.ridge_alpha),
+            minimum_samples=args.minimum_training_samples,
+        ),
+        minimum_residual_samples=args.minimum_residual_samples,
+        minimum_evaluation_samples=args.minimum_evaluation_samples,
+        nominal_interval_coverage=Decimal(args.nominal_interval_coverage),
+    )
+    model = PITDistributionalForecaster.fit(
+        tuple(examples),
+        training_cutoff=args.training_cutoff,
+        evaluation_start=args.evaluation_start,
+        evaluation_cutoff=args.evaluation_cutoff,
+        config=config,
+    )
+    model_artifact_sha256 = model.save(args.model_output)
+    report = model.training_report
+    metrics = report.calibration.metrics
+    output = {
+        "schema_version": 1,
+        "operation": "pit_distributional_forecaster_fit",
+        "dataset_bundle_sha256": supplied_bundle_hash,
+        "dataset_cutoff": dataset_cutoff.isoformat(),
+        "training_cutoff": report.training_cutoff.isoformat(),
+        "residual_pool_end": report.residual_pool_end.isoformat(),
+        "evaluation_start": metrics.evaluation_start.isoformat(),
+        "evaluation_end": report.evaluation_end.isoformat(),
+        "model_id": model.model_id,
+        "model_version": model.model_version,
+        "model_artifact_sha256": model_artifact_sha256,
+        "model_artifact_path": str(args.model_output),
+        "training_sample_count": report.training_sample_count,
+        "residual_sample_count": report.residual_sample_count,
+        "evaluation_sample_count": report.evaluation_sample_count,
+        "residual_pool_sha256": report.residual_pool_sha256,
+        "evaluation_report_sha256": report.evaluation_report_sha256,
+        "metrics": {
+            "sample_count": metrics.sample_count,
+            "calibrated": metrics.calibrated,
+            "method": metrics.method,
+            "brier_score": str(metrics.brier_score) if metrics.brier_score is not None else None,
+            "conformal_interval_coverage": (
+                str(metrics.conformal_interval_coverage)
+                if metrics.conformal_interval_coverage is not None else None
+            ),
+            "nominal_interval_coverage": (
+                str(metrics.nominal_interval_coverage)
+                if metrics.nominal_interval_coverage is not None else None
+            ),
+            "mean_absolute_calibration_error": (
+                str(metrics.mean_absolute_calibration_error)
+                if metrics.mean_absolute_calibration_error is not None else None
+            ),
+            "mean_pinball_loss": str(report.calibration.mean_pinball_loss),
+            "expected_return_mae": str(report.calibration.expected_return_mae),
+            "observed_positive_rate": str(report.calibration.observed_positive_rate),
+            "quantile_hit_rates": [
+                {"quantile": str(level), "hit_rate": str(rate)}
+                for level, rate in report.calibration.quantile_hit_rates
+            ],
+        },
+        "approval_required": True,
+        "allocation_eligible": model.allocation_eligible,
+        "promotion": "NOT_PERFORMED",
+        "real_money_execution": "NOT_PERFORMED",
+    }
+    _write_json(args.report_output, output)
+    return 0
+
+
 def _read_instrument_ids(path: Path) -> tuple[tuple[UUID, ...], str]:
     if not path.exists() or not path.is_file():
         raise ValueError(f"instrument ID file does not exist: {path}")
@@ -1174,6 +1322,8 @@ def main(argv: list[str] | None = None) -> int:
             return _materialize_features(args)
         if args.command == "build-pit-training-dataset":
             return _build_pit_training_dataset(args)
+        if args.command == "fit-pit-forecaster":
+            return _fit_pit_forecaster(args)
         if args.command == "audit-coverage":
             return _audit_coverage(args)
         return _read_store(args)
