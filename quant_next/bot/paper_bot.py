@@ -18,6 +18,7 @@ from uuid import UUID
 
 from quant_next.discovery.forecast import DistributionalForecast
 from quant_next.paper.trading_engine import PaperTradingEngine, TradingDayResult
+from quant_next.paper.market_restrictions import MarketExecutionRestrictions
 from quant_next.portfolio.scenario_generation import (
     MovingBlockBootstrapScenarioGenerator,
     PITHistoricalReturnPanel,
@@ -53,6 +54,7 @@ class PaperMarketQuote:
     volume: int
     volatility: Decimal
     tick_size: Decimal
+    market_restrictions: Optional[MarketExecutionRestrictions] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.security_id, UUID):
@@ -92,6 +94,10 @@ class PaperMarketQuote:
             or self.volatility < 0
         ):
             raise ValueError("volatility must be a finite non-negative Decimal")
+        if self.market_restrictions is not None and not isinstance(
+            self.market_restrictions, MarketExecutionRestrictions
+        ):
+            raise TypeError("market_restrictions must be MarketExecutionRestrictions or None")
         object.__setattr__(self, "symbol", self.symbol.strip().upper())
         object.__setattr__(self, "exchange", self.exchange.strip().upper())
 
@@ -114,8 +120,11 @@ class PaperBotConfig:
     maximum_ood_score: Decimal = Decimal("0.20")
     minimum_order_value: Decimal = Decimal("1000")
     max_participation_rate: Decimal = Decimal("0.01")
+    require_market_restrictions: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.require_market_restrictions, bool):
+            raise TypeError("require_market_restrictions must be a boolean")
         for name, value in (
             ("horizon_sessions", self.horizon_sessions),
             ("scenario_count", self.scenario_count),
@@ -209,6 +218,7 @@ class PaperTradingBot:
         self.config = config or PaperBotConfig()
         self.engine.broker.config.max_participation_rate = self.config.max_participation_rate
         self.engine.broker.config.require_participation_limit = True
+        self.engine.broker.config.require_market_restrictions = self.config.require_market_restrictions
         if getattr(engine, "_strategy_callback", None) is not None:
             raise ValueError(
                 "PaperTradingBot requires exclusive ownership of the paper engine; "
@@ -431,10 +441,16 @@ class PaperTradingBot:
         optimizer = self._build_optimizer_from_risk_limits()
 
         tick_sizes = {sid: quote.tick_size for sid, quote in quote_by_id.items()}
+        market_restrictions = {
+            sid: quote.market_restrictions
+            for sid, quote in quote_by_id.items()
+            if quote.market_restrictions is not None
+        }
         self.engine.update_market_data(
             trade_date, prices, volumes, volatilities, exchanges, tick_sizes,
             market_snapshot_id=market_snapshot_id,
             market_provenance_ref=market_provenance_ref,
+            market_restrictions=market_restrictions,
         )
         settlement = self.engine.process_day()
         self._last_cycle_date = trade_date
@@ -557,6 +573,14 @@ class PaperTradingBot:
             if quote.security_id in result:
                 raise PaperBotCycleRejected(
                     f"duplicate quote for instrument {quote.security_id}"
+                )
+            if self.config.require_market_restrictions and quote.market_restrictions is None:
+                raise PaperBotCycleRejected(
+                    f"source-attributed market restrictions are required for {quote.symbol}"
+                )
+            if quote.market_restrictions is not None and quote.market_restrictions.trade_date != as_of.date():
+                raise PaperBotCycleRejected(
+                    f"market restriction date does not match the quote session for {quote.symbol}"
                 )
             age = as_of - quote.timestamp
             if age < timedelta(0) or age > self.config.max_quote_age:
