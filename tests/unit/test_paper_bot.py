@@ -391,6 +391,21 @@ def test_operational_bot_requires_and_propagates_market_restriction_evidence():
         system_ingested_at=as_of - timedelta(minutes=4),
         lower_price_band=Decimal("90"), upper_price_band=Decimal("110"),
     )
+    late_restriction = replace(
+        restriction,
+        public_available_at=as_of + timedelta(minutes=1),
+    )
+    with pytest.raises(PaperBotCycleRejected, match="not knowable at the decision cutoff"):
+        bot.run_cycle(
+            as_of=as_of,
+            quotes=(replace(quote, market_restrictions=late_restriction),),
+            forecasts=(forecast,),
+            return_panel=panel,
+            sector_by_security={security_id: "TECH"},
+        )
+    assert engine._current_date is None
+    assert engine.portfolio.order_manager.get_active_orders() == []
+
     quote_with_restrictions = replace(quote, market_restrictions=restriction)
     result = bot.run_cycle(
         as_of=as_of, quotes=(quote_with_restrictions,), forecasts=(forecast,),
