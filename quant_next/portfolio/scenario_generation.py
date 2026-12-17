@@ -48,6 +48,8 @@ class HistoricalReturnObservation:
     def __post_init__(self) -> None:
         if type(self.session_date) is not date:
             raise TypeError("session_date must be datetime.date")
+        if not isinstance(self.instrument_returns, Mapping):
+            raise TypeError("instrument_returns must be a mapping keyed by UUID")
         if (
             not isinstance(self.cash_return, Decimal)
             or not self.cash_return.is_finite()
@@ -87,10 +89,18 @@ class PITHistoricalReturnPanel:
     def __post_init__(self) -> None:
         if not isinstance(self.snapshot_id, UUID):
             raise TypeError("snapshot_id must be a UUID")
-        if self.cutoff_at.tzinfo is None or self.cutoff_at.utcoffset() is None:
-            raise ValueError("cutoff_at must be timezone-aware")
-        if not self.provenance_ref.strip():
+        if (
+            not isinstance(self.cutoff_at, datetime)
+            or self.cutoff_at.tzinfo is None
+            or self.cutoff_at.utcoffset() is None
+        ):
+            raise ValueError("cutoff_at must be a timezone-aware datetime")
+        if not isinstance(self.provenance_ref, str) or not self.provenance_ref.strip():
             raise ValueError("provenance_ref is required")
+        if not isinstance(self.instrument_ids, tuple):
+            raise TypeError("instrument_ids must be a tuple of UUID values")
+        if not isinstance(self.observations, tuple):
+            raise TypeError("observations must be a tuple of historical return rows")
         instrument_ids = tuple(self.instrument_ids)
         if not instrument_ids:
             raise ValueError("at least one instrument is required")
