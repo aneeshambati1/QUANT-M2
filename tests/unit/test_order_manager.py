@@ -461,6 +461,7 @@ def test_cancel_and_reject_timestamps_do_not_move_behind_future_session_events()
     reject_manager.submit_order(
         reject_order, submitted_at=future - timedelta(minutes=1)
     )
+    assert reject_manager.get_order(reject_order).updated_at == future - timedelta(minutes=1)
     reject_manager.reject_order(reject_order, reason="future session test")
     reject_event = reject_manager.event_store.get_all_events()[-1]
     assert reject_event.timestamp >= future - timedelta(minutes=1)
