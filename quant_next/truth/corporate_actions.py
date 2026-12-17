@@ -26,8 +26,9 @@ class CorporateAction:
         ex_date: Ex-date (first day without entitlement)
         record_date: Record date (entitlement determination)
         announcement_date: When announced
-        ratio_numerator: Action ratio numerator (e.g., 2 for 2:1 split)
-        ratio_denominator: Action ratio denominator (e.g., 1 for 2:1 split)
+        ratio_numerator: For splits, total post-action shares per old share;
+            for bonuses, bonus shares per existing share.
+        ratio_denominator: Denominator of the applicable split/bonus ratio.
         cash_amount: Cash component per share (dividends, buybacks)
         new_isin: New ISIN if identity changes (mergers, demergers)
         description: Human-readable description
