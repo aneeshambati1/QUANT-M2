@@ -34,6 +34,13 @@ class ExtendedCAType(str, Enum):
 
 @dataclass(frozen=True)
 class ExtendedCorporateAction:
+    """PIT corporate action with explicit ratio semantics.
+
+    For SPLIT, numerator/denominator is total post-split shares per old share
+    (a 2:1 split is 2/1). For BONUS, it is bonus shares per existing share
+    (a 1:1 bonus is 1/1, producing 2 total shares per old share).
+    """
+
     action_id: str
     instrument_id: str
     issuer_id: Optional[str]
