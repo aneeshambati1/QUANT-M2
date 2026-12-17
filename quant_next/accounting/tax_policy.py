@@ -51,15 +51,26 @@ class TaxPolicySource:
     content_sha256: Optional[str] = None
 
     def __post_init__(self) -> None:
-        if not self.field_name.strip():
-            raise ValueError("source field_name is required")
-        if not self.source_id.strip() or not self.locator.strip():
-            raise ValueError("source_id and locator are required")
-        object.__setattr__(self, "kind", TaxPolicySourceKind(self.kind))
-        if self.content_sha256 is not None and not re.fullmatch(
-            r"[0-9a-fA-F]{64}", self.content_sha256
+        for name, value in (
+            ("field_name", self.field_name),
+            ("source_id", self.source_id),
+            ("locator", self.locator),
         ):
-            raise ValueError("content_sha256 must be a 64-character hexadecimal SHA-256 digest")
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"source {name} is required")
+        if self.publication_date is not None and type(self.publication_date) is not date:
+            raise TypeError("source publication_date must be a datetime.date or None")
+        try:
+            kind = TaxPolicySourceKind(self.kind)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("source kind is invalid") from exc
+        object.__setattr__(self, "kind", kind)
+        if self.content_sha256 is not None:
+            if not isinstance(self.content_sha256, str) or not re.fullmatch(
+                r"[0-9a-fA-F]{64}", self.content_sha256
+            ):
+                raise ValueError("content_sha256 must be a 64-character hexadecimal SHA-256 digest")
+            object.__setattr__(self, "content_sha256", self.content_sha256.lower())
 
 
 @dataclass(frozen=True)
@@ -115,34 +126,82 @@ class TaxPolicy:
 
     def __post_init__(self) -> None:
         for name in ("policy_id", "family_id", "jurisdiction", "asset_class", "policy_scope"):
-            if not getattr(self, name).strip():
-                raise ValueError(f"{name} must be non-empty")
-        if self.revision_number < 1:
-            raise ValueError("revision_number must be positive")
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+            object.__setattr__(self, name, value.strip())
+        if (
+            isinstance(self.revision_number, bool)
+            or not isinstance(self.revision_number, int)
+            or self.revision_number < 1
+        ):
+            raise ValueError("revision_number must be a positive integer")
+        if type(self.effective_from) is not date:
+            raise TypeError("effective_from must be a datetime.date")
+        if self.effective_to is not None and type(self.effective_to) is not date:
+            raise TypeError("effective_to must be a datetime.date or None")
         if self.effective_to is not None and self.effective_to <= self.effective_from:
             raise ValueError("effective_to must be later than effective_from (exclusive)")
         for name in ("public_available_at", "system_ingested_at"):
             value = getattr(self, name)
-            if value.tzinfo is None or value.utcoffset() is None:
-                raise ValueError(f"{name} must be timezone-aware")
+            if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{name} must be a timezone-aware datetime")
         if self.system_ingested_at < self.public_available_at:
-            # This registry stores public legal material; the system cannot
-            # ingest it before the declared public-availability timestamp.
             raise ValueError("system_ingested_at cannot precede public_available_at")
-        object.__setattr__(self, "grade", TaxPolicyGrade(self.grade))
-        object.__setattr__(self, "sources", tuple(self.sources))
+        try:
+            grade = TaxPolicyGrade(self.grade)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("tax policy grade is invalid") from exc
+        object.__setattr__(self, "grade", grade)
+        if not isinstance(self.sources, tuple) or any(
+            not isinstance(source, TaxPolicySource) for source in self.sources
+        ):
+            raise TypeError("sources must be a tuple of TaxPolicySource records")
+        known_fields = set(self.RATE_FIELDS + self.AMOUNT_FIELDS + self.OTHER_FIELDS)
+        for source in self.sources:
+            if source.field_name not in known_fields:
+                raise ValueError(f"source references unknown tax policy field {source.field_name!r}")
+            if getattr(self, source.field_name) is None:
+                raise ValueError(f"source references unpopulated tax policy field {source.field_name!r}")
+
         for name in self.RATE_FIELDS:
             value = getattr(self, name)
-            if value is not None and not Decimal("0") <= value <= Decimal("1"):
-                raise ValueError(f"{name} must be in [0, 1]")
+            if value is not None and (
+                not isinstance(value, Decimal)
+                or not value.is_finite()
+                or not Decimal("0") <= value <= Decimal("1")
+            ):
+                raise ValueError(f"{name} must be a finite Decimal in [0, 1]")
         for name in self.AMOUNT_FIELDS:
             value = getattr(self, name)
-            if value is not None and value < 0:
-                raise ValueError(f"{name} cannot be negative")
-        if self.long_term_holding_months is not None and self.long_term_holding_months < 1:
-            raise ValueError("long_term_holding_months must be positive")
-        if self.loss_carry_forward_years is not None and self.loss_carry_forward_years < 0:
-            raise ValueError("loss_carry_forward_years cannot be negative")
+            if value is not None and (
+                not isinstance(value, Decimal) or not value.is_finite() or value < 0
+            ):
+                raise ValueError(f"{name} must be a finite non-negative Decimal")
+        if self.long_term_holding_months is not None and (
+            isinstance(self.long_term_holding_months, bool)
+            or not isinstance(self.long_term_holding_months, int)
+            or self.long_term_holding_months < 1
+        ):
+            raise ValueError("long_term_holding_months must be a positive integer")
+        if self.loss_carry_forward_years is not None and (
+            isinstance(self.loss_carry_forward_years, bool)
+            or not isinstance(self.loss_carry_forward_years, int)
+            or self.loss_carry_forward_years < 0
+        ):
+            raise ValueError("loss_carry_forward_years must be a non-negative integer")
+        for name in (
+            "stcl_offsets_stcg", "stcl_offsets_ltcg",
+            "ltcl_offsets_ltcg", "ltcl_offsets_stcg",
+        ):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, bool):
+                raise TypeError(f"{name} must be a boolean or None")
+        if self.professional_review_ref is not None and (
+            not isinstance(self.professional_review_ref, str)
+            or not self.professional_review_ref.strip()
+        ):
+            raise ValueError("professional_review_ref must be a non-empty string or None")
 
         populated = {
             name for name in self.RATE_FIELDS + self.AMOUNT_FIELDS + self.OTHER_FIELDS
