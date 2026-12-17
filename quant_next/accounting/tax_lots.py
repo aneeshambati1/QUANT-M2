@@ -616,12 +616,29 @@ class TaxLotLedger:
                 stt_paid: bool = True,
                 reference_id: Optional[str] = None) -> TaxLot:
         """Record acquisition of securities."""
+        if not isinstance(security_id, UUID):
+            raise TypeError("security_id must be a UUID")
+        if type(acquisition_date) is not date:
+            raise TypeError("acquisition_date must be a datetime.date")
+        for name, value in (
+            ("price", price),
+            ("quantity", quantity),
+            ("acquisition_costs", acquisition_costs),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise TaxLotError(f"{name} must be a finite Decimal")
         if quantity <= 0:
             raise TaxLotError(f"Quantity must be positive, got {quantity}")
         if price < 0:
             raise TaxLotError(f"Price cannot be negative, got {price}")
         if acquisition_costs < 0:
             raise TaxLotError(f"Acquisition costs cannot be negative, got {acquisition_costs}")
+        if not isinstance(stt_paid, bool):
+            raise TypeError("stt_paid must be a boolean")
+        if reference_id is not None and (
+            not isinstance(reference_id, str) or not reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
 
         payload = (security_id, acquisition_date, price, quantity,
                    acquisition_costs, stt_paid)
@@ -755,10 +772,27 @@ class TaxLotLedger:
                 disposal_costs: Decimal = Decimal('0'),
                 reference_id: Optional[str] = None) -> List[Disposal]:
         """Dispose of securities following FIFO ordering."""
+        if not isinstance(security_id, UUID):
+            raise TypeError("security_id must be a UUID")
+        if type(disposal_date) is not date:
+            raise TypeError("disposal_date must be a datetime.date")
+        for name, value in (
+            ("quantity", quantity),
+            ("proceeds_per_unit", proceeds_per_unit),
+            ("disposal_costs", disposal_costs),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise TaxLotError(f"{name} must be a finite Decimal")
         if quantity <= 0:
             raise TaxLotError(f"Disposal quantity must be positive, got {quantity}")
         if proceeds_per_unit < 0:
             raise TaxLotError(f"Proceeds cannot be negative, got {proceeds_per_unit}")
+        if disposal_costs < 0:
+            raise TaxLotError(f"disposal_costs cannot be negative, got {disposal_costs}")
+        if reference_id is not None and (
+            not isinstance(reference_id, str) or not reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
 
         payload = (security_id, disposal_date, quantity,
                    proceeds_per_unit, disposal_costs)
