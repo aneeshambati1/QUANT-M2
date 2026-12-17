@@ -14,7 +14,7 @@ from quant_next.truth.providers.nse_ingestion import NSEIngestionEngine
 from quant_next.truth.providers.raw_archive import RawArchive
 from quant_next.truth.identity_resolver import PITIdentityResolver
 from quant_next.truth.source_registry import (
-    SourcePermissionStatus, SourceRegistration, SourceRegistry, SourceUse,
+    SourcePermissionStatus, SourceRegistration, SourceRegistry, SourceRegistryError, SourceUse,
 )
 from hashlib import sha256
 from quant_next.truth.universe_instrument import PITInstrumentUniverseBuilder
@@ -133,7 +133,7 @@ def test_future_public_revision_does_not_change_historical_query(pipeline):
         datetime(2024, 1, 10, 19, 0, tzinfo=IST),
         datetime(2024, 1, 10, 20, 0, tzinfo=IST),
     )
-    after = service.raw_close_series(instrument_id, trade_day, trade_day, cutoff)
+    after = service.raw_close_series(instrument_id, trade_day, trade_day, cutoff, permission_cutoff=PERMISSION_CUTOFF, use=SourceUse.BACKTEST)
     assert before == after == [(trade_day, Decimal("100"))]
 
 
@@ -170,7 +170,7 @@ def test_raw_eod_query_requires_explicit_permission_for_the_requested_use(pipeli
         datetime(2024, 1, 2, 19, 0, tzinfo=IST),
         datetime(2024, 1, 2, 20, 0, tzinfo=IST),
     )
-    with pytest.raises(Exception, match="not permitted for use 'paper'"):
+    with pytest.raises(SourceRegistryError, match="not permitted for use 'paper'"):
         service.raw_eod_history(
             instrument_id, trade_day, trade_day,
             datetime(2024, 1, 3, 20, 0, tzinfo=IST),
