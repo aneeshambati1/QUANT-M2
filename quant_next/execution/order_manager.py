@@ -62,6 +62,8 @@ class OrderManager:
             raise OrderError("quantity must be a positive finite Decimal")
         if order_type == OrderType.LIMIT and price is None:
             raise OrderError("Limit order requires price")
+        if order_type == OrderType.MARKET and price is not None:
+            raise OrderError("Market orders cannot carry a limit price")
         if price is not None and (
             not isinstance(price, Decimal) or not price.is_finite() or price <= 0
         ):
@@ -119,6 +121,19 @@ class OrderManager:
         Raises:
             OrderError: If order cannot be submitted
         """
+        if not isinstance(order_id, UUID):
+            raise OrderError("order_id must be a UUID")
+        if broker_order_id is not None and (
+            not isinstance(broker_order_id, str) or not broker_order_id.strip()
+        ):
+            raise OrderError("broker_order_id must be a non-empty string or None")
+        if submitted_at is not None and (
+            not isinstance(submitted_at, datetime)
+            or submitted_at.tzinfo is None
+            or submitted_at.utcoffset() is None
+        ):
+            raise OrderError("submitted_at must be a timezone-aware datetime")
+
         state = self.event_store.get_order_state(order_id)
         if state is None:
             raise OrderError(f"Order {order_id} not found")
