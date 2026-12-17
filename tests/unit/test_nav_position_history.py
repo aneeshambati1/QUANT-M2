@@ -7,6 +7,7 @@ import pytest
 
 from quant_next.accounting.cash_ledger import CashLedger
 from quant_next.accounting.nav import IncompleteValuationError, NAVCalculator
+from quant_next.accounting.position_history import PositionHistoryIncompleteError
 from quant_next.accounting.tax_lots import TaxLotLedger
 
 
@@ -28,17 +29,16 @@ def test_nav_uses_supplied_as_of_quantities_not_current_mutable_lots():
         security_prices={security: Decimal("20")},
         position_quantities={security: Decimal("30")},
     )
-    current_view = calculator.calculate_nav(
-        as_of=date(2024, 3, 1),
-        security_prices={security: Decimal("20")},
-    )
-
     assert historical.securities_value == Decimal("600")
     assert historical.nav == Decimal("10600")
-    # This demonstrates why omitting the historical position map is not a valid
-    # point-in-time NAV calculation when the tax-lot ledger contains later state.
-    assert current_view.securities_value == Decimal("2000")
-    assert current_view.nav == Decimal("12000")
+
+    # The current tax-lot book contains future state relative to March. The
+    # ordinary NAV entry point must reject that unsafe fallback.
+    with pytest.raises(PositionHistoryIncompleteError, match="point-in-time position quantities"):
+        calculator.calculate_nav(
+            as_of=date(2024, 3, 1),
+            security_prices={security: Decimal("20")},
+        )
 
 
 def test_historical_position_map_respects_missing_price_policy():
