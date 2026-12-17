@@ -19,6 +19,7 @@ from quant_next.discovery.forecast import (
     QuantileEstimate,
 )
 from quant_next.bot.paper_bot import PaperMarketQuote
+from quant_next.paper.market_restrictions import MarketExecutionRestrictions
 from quant_next.portfolio.scenario_generation import (
     HistoricalReturnObservation,
     PITHistoricalReturnPanel,
@@ -128,6 +129,30 @@ def _optional_decimal(obj: Mapping[str, Any], key: str, label: str):
     return _decimal(obj[key], f"{label}.{key}")
 
 
+def _parse_market_restrictions(raw: Any, label: str) -> MarketExecutionRestrictions | None:
+    if raw is None:
+        return None
+    obj = _mapping(raw, label)
+    status = _string(_required(obj, "market_status", label), f"{label}.market_status")
+    surveillance_code = obj.get("surveillance_code")
+    if surveillance_code is not None:
+        surveillance_code = _string(surveillance_code, f"{label}.surveillance_code")
+    try:
+        return MarketExecutionRestrictions(
+            trade_date=_date(_required(obj, "trade_date", label), f"{label}.trade_date"),
+            market_status=status,
+            buy_allowed=_boolean(_required(obj, "buy_allowed", label), f"{label}.buy_allowed"),
+            sell_allowed=_boolean(_required(obj, "sell_allowed", label), f"{label}.sell_allowed"),
+            source_ref=_string(_required(obj, "source_ref", label), f"{label}.source_ref"),
+            source_sha256=_string(_required(obj, "source_sha256", label), f"{label}.source_sha256"),
+            lower_price_band=_optional_decimal(obj, "lower_price_band", label),
+            upper_price_band=_optional_decimal(obj, "upper_price_band", label),
+            auction_only=_boolean(obj.get("auction_only", False), f"{label}.auction_only"),
+            surveillance_code=surveillance_code,
+        )
+    except (TypeError, ValueError) as exc:
+        raise PaperBundleError(f"{label}: {exc}") from exc
+
 def _parse_quote(raw: Any, index: int) -> PaperMarketQuote:
     label = f"quotes[{index}]"
     obj = _mapping(raw, label)
@@ -143,6 +168,9 @@ def _parse_quote(raw: Any, index: int) -> PaperMarketQuote:
             volume=_integer(_required(obj, "volume", label), f"{label}.volume", minimum=1),
             volatility=_decimal(_required(obj, "volatility", label), f"{label}.volatility"),
             tick_size=_decimal(_required(obj, "tick_size", label), f"{label}.tick_size"),
+            market_restrictions=_parse_market_restrictions(
+                obj.get("market_restrictions"), f"{label}.market_restrictions"
+            ),
         )
     except (TypeError, ValueError) as exc:
         raise PaperBundleError(f"{label}: {exc}") from exc
