@@ -16,12 +16,13 @@ from decimal import Decimal
 from typing import Optional, Sequence
 from uuid import UUID, uuid4
 
-from quant_next.truth.pit_model import to_utc
+from quant_next.truth.pit_model import to_utc, TemporalMode
 from quant_next.truth.identity_resolver import resolve_identity, PITIdentityResolver
 from quant_next.truth.pit_store import PersistentPITStore
 from quant_next.truth.providers.nse_ingestion import NSEIngestionEngine
 from quant_next.truth.providers.bse_bhav import BSEBhavcopyProvider
 from quant_next.truth.pit_security_master import PITSecurityMaster
+from quant_next.truth.source_registry import SourceRegistry, SourceUse
 from quant_next.truth.universe_instrument import (
     PITInstrumentUniverseBuilder,
     PITUniverseSnapshot,
@@ -49,6 +50,7 @@ class PITRawEODRecord:
     delivery_qty: Optional[int]
     delivery_pct: Optional[Decimal]
     source_file_hash: str
+    source_id: str
     public_available_at: datetime
     system_ingested_at: datetime
     parser_version: Optional[str]
@@ -76,6 +78,7 @@ class CanonicalHistoricalPipeline:
         ingestion_engine: NSEIngestionEngine,
         security_master: PITSecurityMaster,
         universe_builder: PITInstrumentUniverseBuilder,
+        source_registry: SourceRegistry,
         bse_provider: Optional[BSEBhavcopyProvider] = None,
     ) -> None:
         if ingestion_engine.pit_store is not store:
@@ -84,11 +87,40 @@ class CanonicalHistoricalPipeline:
             raise ValueError("PIT security master must use the same PIT store")
         if universe_builder.security_master is not security_master:
             raise ValueError("universe builder must use the supplied PIT security master")
+        if not isinstance(source_registry, SourceRegistry):
+            raise TypeError("source_registry must be a SourceRegistry backed by the same PIT store")
+        if source_registry._store is not store:
+            raise ValueError("source registry must use the supplied PIT store")
+        self.source_registry = source_registry
         self.store = store
         self.ingestion_engine = ingestion_engine
         self.security_master = security_master
         self.universe_builder = universe_builder
         self.bse_provider = bse_provider or BSEBhavcopyProvider()
+
+    def _authorize_source(
+        self,
+        source_id: str,
+        *,
+        permission_cutoff: datetime,
+        use: SourceUse,
+    ) -> None:
+        if (
+            not isinstance(permission_cutoff, datetime)
+            or permission_cutoff.tzinfo is None
+            or permission_cutoff.utcoffset() is None
+        ):
+            raise ValueError("permission_cutoff must be a timezone-aware datetime")
+        if not isinstance(use, SourceUse):
+            raise TypeError("use must be a SourceUse")
+        self.source_registry.authorize(
+            source_id,
+            "eod_ohlcv",
+            use,
+            knowledge_cutoff=permission_cutoff,
+            effective_at=permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
 
     def ingest_nse_directory(
         self,
@@ -96,8 +128,12 @@ class CanonicalHistoricalPipeline:
         start_date: date,
         end_date: date,
         source_id: str = "nse_bhavcopy",
+        *,
+        permission_cutoff: datetime,
+        use: SourceUse = SourceUse.RESEARCH,
     ):
-        """Ingest local NSE files via immutable raw archive and PIT persistence."""
+        """Ingest local NSE files only after a source-specific permission check."""
+        self._authorize_source(source_id, permission_cutoff=permission_cutoff, use=use)
         return self.ingestion_engine.ingest_directory(
             directory, start_date, end_date, source_id=source_id
         )
@@ -149,13 +185,17 @@ class CanonicalHistoricalPipeline:
         start_date: date,
         end_date: date,
         source_id: str = "bse_bhavcopy",
+        *,
+        permission_cutoff: datetime,
+        use: SourceUse = SourceUse.RESEARCH,
     ) -> tuple[BSEFileIngestResult, ...]:
-        """Ingest operator-supplied BSE files into the same canonical PIT store.
+        """Ingest operator-supplied BSE files only after a source-permission check.
 
         Files with mixed internal dates or an internal date different from the
         requested/filename date are raw-archived and quarantined. No downloader
         is invoked. Licence tags remain those configured on the BSE provider.
         """
+        self._authorize_source(source_id, permission_cutoff=permission_cutoff, use=use)
         from pathlib import Path
 
         root = Path(directory)
@@ -343,6 +383,9 @@ class CanonicalHistoricalPipeline:
         end_date: date,
         knowledge_cutoff: datetime,
         series: Optional[Sequence[str]] = None,
+        *,
+        permission_cutoff: datetime,
+        use: SourceUse,
     ) -> list[PITRawEODRecord]:
         """Select latest public+ingested EOD revision per session and series.
 
@@ -354,6 +397,14 @@ class CanonicalHistoricalPipeline:
             raise ValueError("end_date must be on or after start_date")
         if knowledge_cutoff.tzinfo is None or knowledge_cutoff.utcoffset() is None:
             raise ValueError("knowledge_cutoff must be timezone-aware")
+        if (
+            not isinstance(permission_cutoff, datetime)
+            or permission_cutoff.tzinfo is None
+            or permission_cutoff.utcoffset() is None
+        ):
+            raise ValueError("permission_cutoff must be timezone-aware")
+        if not isinstance(use, SourceUse):
+            raise TypeError("use must be a SourceUse")
         key = self._instrument_key(instrument_id)
         cutoff = to_utc(knowledge_cutoff).replace(tzinfo=None)
         params: list[object] = [key, start_date, end_date, cutoff, cutoff]
@@ -372,7 +423,7 @@ class CanonicalHistoricalPipeline:
                 SELECT instrument_id, exchange, symbol, trade_date, series, isin, issuer_id,
                        open, high, low, close, last_price, prev_close, volume, turnover,
                        num_trades, deliverable_qty, delivery_pct, source_file_hash,
-                       public_available_at, system_ingested_at, parser_version, identity_resolved,
+                       source_id, public_available_at, system_ingested_at, parser_version, identity_resolved,
                        ROW_NUMBER() OVER (
                            PARTITION BY trade_date, COALESCE(series, '')
                            ORDER BY system_ingested_at DESC,
@@ -392,7 +443,7 @@ class CanonicalHistoricalPipeline:
             SELECT instrument_id, exchange, symbol, trade_date, series, isin, issuer_id,
                    open, high, low, close, last_price, prev_close, volume, turnover,
                    num_trades, deliverable_qty, delivery_pct, source_file_hash,
-                   public_available_at, system_ingested_at, parser_version, identity_resolved
+                   source_id, public_available_at, system_ingested_at, parser_version, identity_resolved
             FROM eligible
             WHERE revision_rank=1
             ORDER BY trade_date, series
@@ -400,6 +451,19 @@ class CanonicalHistoricalPipeline:
             # The first cutoff parameter is also used to prevent post-cutoff trade dates.
             [key, start_date, end_date, knowledge_cutoff.date(), cutoff, cutoff, *params[5:]],
         ).fetchall()
+
+        # A data query is authorized separately from the historical
+        # market-data cutoff: the operator must prove that the source is
+        # permitted for the actual research/backtest/paper/production use now.
+        for authorized_source_id in sorted({str(row[19]) for row in rows}):
+            self.source_registry.authorize(
+                authorized_source_id,
+                "eod_ohlcv",
+                use,
+                knowledge_cutoff=permission_cutoff,
+                effective_at=permission_cutoff,
+                mode=TemporalMode.SYSTEM_REPLAY,
+            )
 
         result: list[PITRawEODRecord] = []
         for row in rows:
@@ -423,10 +487,11 @@ class CanonicalHistoricalPipeline:
                 delivery_qty=int(row[16]) if row[16] is not None else None,
                 delivery_pct=Decimal(row[17]) if row[17] is not None else None,
                 source_file_hash=row[18],
-                public_available_at=row[19].replace(tzinfo=timezone.utc),
-                system_ingested_at=row[20].replace(tzinfo=timezone.utc),
-                parser_version=row[21],
-                identity_resolved=bool(row[22]),
+                source_id=str(row[19]),
+                public_available_at=row[20].replace(tzinfo=timezone.utc),
+                system_ingested_at=row[21].replace(tzinfo=timezone.utc),
+                parser_version=row[22],
+                identity_resolved=bool(row[23]),
             ))
         return result
 
@@ -437,10 +502,15 @@ class CanonicalHistoricalPipeline:
         end_date: date,
         knowledge_cutoff: datetime,
         series: Optional[Sequence[str]] = None,
+        *,
+        permission_cutoff: datetime,
+        use: SourceUse,
     ) -> list[tuple[date, Decimal]]:
         """Return raw closes only; never silently apply unverified CA factors."""
         records = self.raw_eod_history(
-            instrument_id, start_date, end_date, knowledge_cutoff, series
+            instrument_id, start_date, end_date, knowledge_cutoff, series,
+            permission_cutoff=permission_cutoff,
+            use=use,
         )
         return [
             (record.trade_date, record.close)
