@@ -102,12 +102,16 @@ class SourceRegistration:
             ("revision_recorded_at", self.revision_recorded_at),
         ):
             _require_aware(name, value)
+        if self.system_ingested_at > self.revision_recorded_at:
+            raise ValueError("system_ingested_at cannot be later than revision_recorded_at")
         if self.effective_to is not None:
             _require_aware("effective_to", self.effective_to)
             if self.effective_to <= self.effective_from:
                 raise ValueError("effective_to must be later than effective_from")
         if self.reviewed_at is not None:
             _require_aware("reviewed_at", self.reviewed_at)
+            if self.reviewed_at > self.revision_recorded_at:
+                raise ValueError("reviewed_at cannot be later than revision_recorded_at")
         if self.licence_document_sha256 is not None and not _SHA256.fullmatch(
             self.licence_document_sha256
         ):
@@ -134,6 +138,21 @@ class SourceRegistration:
                 raise ValueError("reviewed permission cannot be recorded before publication")
             if not self.allowed_uses:
                 raise ValueError("reviewed source permissions require at least one explicit use")
+            if (
+                self.permission_status is SourcePermissionStatus.PAPER_ALLOWED
+                and SourceUse.PAPER not in self.allowed_uses
+            ):
+                raise ValueError("PAPER_ALLOWED status requires explicit PAPER use")
+            if (
+                self.permission_status is SourcePermissionStatus.PRODUCTION_ALLOWED
+                and SourceUse.PRODUCTION not in self.allowed_uses
+            ):
+                raise ValueError("PRODUCTION_ALLOWED status requires explicit PRODUCTION use")
+            if (
+                self.permission_status is SourcePermissionStatus.RESEARCH_ONLY
+                and not ({SourceUse.RESEARCH, SourceUse.BACKTEST} & set(self.allowed_uses))
+            ):
+                raise ValueError("RESEARCH_ONLY status requires RESEARCH or BACKTEST use")
             status_uses = {
                 SourcePermissionStatus.RESEARCH_ONLY: {SourceUse.RESEARCH, SourceUse.BACKTEST},
                 SourcePermissionStatus.PAPER_ALLOWED: {
