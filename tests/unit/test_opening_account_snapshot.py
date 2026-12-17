@@ -54,6 +54,21 @@ def _ledgers():
     return cash, tax_lots, loss_pools, security
 
 
+
+def _resign_snapshot(payload):
+    payload = deepcopy(payload)
+    payload["snapshot_sha256"] = sha256(
+        json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    return OpeningAccountSnapshot(payload)
+
+
 def _snapshot():
     cash, tax_lots, loss_pools, security = _ledgers()
     payload = create_opening_account_snapshot(
@@ -324,3 +339,42 @@ def test_snapshot_file_round_trip_is_atomic_and_hash_pinned(tmp_path):
     assert written_hash == snapshot.snapshot_sha256
     assert loaded.snapshot_sha256 == snapshot.snapshot_sha256
     assert loaded.opening_nav == snapshot.opening_nav
+
+def test_restore_rejects_future_dated_cash_restriction_and_lot_history_even_with_valid_checksum():
+    snapshot, *_ = _snapshot()
+
+    future_cash = deepcopy(snapshot.payload)
+    future_cash["cash"]["transactions"][0]["transaction_date"] = "2026-12-18"
+    with pytest.raises(OpeningAccountSnapshotError, match="cash transaction occurs after"):
+        _resign_snapshot(future_cash).restore(
+            cash_ledger=CashLedger(initial_balance=Decimal("0")),
+            tax_lot_ledger=TaxLotLedger(),
+            loss_pool_manager=LossPoolManager(),
+        )
+
+    future_restriction = deepcopy(snapshot.payload)
+    future_restriction["cash"]["restriction_events"][0]["effective_date"] = "2026-12-18"
+    with pytest.raises(OpeningAccountSnapshotError, match="restriction event occurs after"):
+        _resign_snapshot(future_restriction).restore(
+            cash_ledger=CashLedger(initial_balance=Decimal("0")),
+            tax_lot_ledger=TaxLotLedger(),
+            loss_pool_manager=LossPoolManager(),
+        )
+
+    future_lot = deepcopy(snapshot.payload)
+    future_lot["tax_lots"]["acquisition_history"][0]["acquisition_date"] = "2026-12-18"
+    with pytest.raises(OpeningAccountSnapshotError, match="acquisition occurs after"):
+        _resign_snapshot(future_lot).restore(
+            cash_ledger=CashLedger(initial_balance=Decimal("0")),
+            tax_lot_ledger=TaxLotLedger(),
+            loss_pool_manager=LossPoolManager(),
+        )
+
+    future_disposal = deepcopy(snapshot.payload)
+    future_disposal["tax_lots"]["disposals"][0]["disposal_date"] = "2026-12-18"
+    with pytest.raises(OpeningAccountSnapshotError, match="disposal occurs after"):
+        _resign_snapshot(future_disposal).restore(
+            cash_ledger=CashLedger(initial_balance=Decimal("0")),
+            tax_lot_ledger=TaxLotLedger(),
+            loss_pool_manager=LossPoolManager(),
+        )
