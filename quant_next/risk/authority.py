@@ -81,6 +81,49 @@ class RiskAuthority:
                        as_of: Optional[date] = None
                        ) -> RiskAuthorization:
         """Authorize an order for execution."""
+        # The authority is also a public boundary: reject malformed values
+        # before comparing Decimals, reading ledgers, or emitting decisions.
+        if not isinstance(order_state, OrderState):
+            raise TypeError("order_state must be an OrderState")
+        if not isinstance(order_state.order_id, UUID) or not isinstance(
+            order_state.security_id, UUID
+        ):
+            raise TypeError("order and security IDs must be canonical UUIDs")
+        if not isinstance(order_state.side, OrderSide):
+            raise TypeError("order side must be an OrderSide")
+        if (
+            not isinstance(order_state.remaining_quantity, Decimal)
+            or not order_state.remaining_quantity.is_finite()
+            or order_state.remaining_quantity <= 0
+        ):
+            raise ValueError("order remaining quantity must be a positive finite Decimal")
+        if (
+            not isinstance(current_price, Decimal)
+            or not current_price.is_finite()
+            or current_price <= 0
+        ):
+            raise ValueError("current_price must be a positive finite Decimal")
+        if stressed_adv is not None and (
+            not isinstance(stressed_adv, Decimal)
+            or not stressed_adv.is_finite()
+            or stressed_adv <= 0
+        ):
+            raise ValueError("stressed_adv must be a positive finite Decimal or None")
+        if as_of is not None and type(as_of) is not date:
+            raise TypeError("as_of must be a datetime.date or None")
+        if security_prices is not None:
+            if not isinstance(security_prices, dict):
+                raise TypeError("security_prices must be a mapping")
+            for mark_id, mark_price in security_prices.items():
+                if not isinstance(mark_id, UUID):
+                    raise TypeError("security_prices keys must be instrument UUIDs")
+                if (
+                    not isinstance(mark_price, Decimal)
+                    or not mark_price.is_finite()
+                    or mark_price <= 0
+                ):
+                    raise ValueError("security_prices values must be positive finite Decimals")
+
         # A halt blocks new risk, not the reduction of existing risk. Sell
         # orders are separately constrained to currently owned quantity below.
         if self._is_halted and order_state.side != OrderSide.SELL:
