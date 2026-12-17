@@ -73,6 +73,8 @@ def _bundle_payload():
                     "training_cutoff": "2023-12-31",
                     "evaluation_start": "2024-01-01",
                     "evaluation_end": "2024-12-31",
+                    "horizon_sessions": 63,
+                    "model_version": "calibrated-v1",
                     "conformal_interval_coverage": "0.90",
                     "nominal_interval_coverage": "0.90",
                     "brier_score": "0.19",
