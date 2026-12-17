@@ -387,6 +387,8 @@ def test_operational_bot_requires_and_propagates_market_restriction_evidence():
         buy_allowed=True, sell_allowed=True,
         source_ref="exchange-feed:restriction-snapshot",
         source_sha256="c" * 64,
+        public_available_at=as_of - timedelta(minutes=5),
+        system_ingested_at=as_of - timedelta(minutes=4),
         lower_price_band=Decimal("90"), upper_price_band=Decimal("110"),
     )
     quote_with_restrictions = replace(quote, market_restrictions=restriction)
