@@ -8,6 +8,13 @@ The optimizer jointly considers incumbents, challengers and cash. It maximizes
 expected log terminal wealth less a CVaR penalty, after supplied turnover costs,
 tax-on-sale estimates and capital-occupation drag. Missing or stale evidence
 fails closed.
+
+Forecasts currently gate eligibility and supply horizon/cost metadata; the
+objective is driven by the supplied joint scenarios and does not itself
+transform forecast quantiles or expected shortfall into scenario marginals.
+The scenario distribution must therefore be forecast-conditioned upstream
+before this can be treated as a forecast-driven portfolio engine. The current
+moving-block-bootstrap generator is a historical-scenario baseline.
 """
 from __future__ import annotations
 
