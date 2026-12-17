@@ -1,5 +1,6 @@
 """BSE local ingestion into the canonical PIT store."""
 from datetime import date, datetime, timezone, timedelta
+from hashlib import sha256
 from decimal import Decimal
 from uuid import UUID
 
@@ -15,12 +16,15 @@ from quant_next.truth.providers.nse_ingestion import NSEIngestionEngine
 from quant_next.truth.providers.raw_archive import RawArchive
 from quant_next.truth.identity_resolver import PITIdentityResolver
 from quant_next.truth.universe_instrument import PITInstrumentUniverseBuilder
+from quant_next.truth.source_registry import SourcePermissionStatus, SourceRegistration, SourceRegistry, SourceUse
 
 
 BSE_HEADER = (
     "SC_CODE,SC_NAME,SC_GROUP,SC_ID,DATE,OPEN,HIGH,LOW,CLOSE,LAST,"
     "PREVCLOSE,NO_SH_SHD,NET_TRDVAL,NO_TRADES,DELIV_QTY,DELIV_PER,ISIN_CODE\n"
 )
+PERMISSION_CUTOFF = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+
 BSE_ROW = (
     "500325,RELIANCE,A,500325,01-Jan-2024,2500,2550,2480,2540,2538,"
     "2495,1000000,2500000000,5000,605000,60.5,INE002A01018\n"
@@ -41,8 +45,28 @@ def service(tmp_path):
     universe = PITInstrumentUniverseBuilder(
         master, ExchangeCalendar("BSE")
     )
+    registry = SourceRegistry(store)
+    registry.register(SourceRegistration(
+        source_id="bse_bhavcopy",
+        provider_name="Fixture BSE Provider",
+        source_type="licensed_market_data",
+        data_types=("eod_ohlcv",),
+        permission_status=SourcePermissionStatus.RESEARCH_ONLY,
+        allowed_uses=(SourceUse.RESEARCH, SourceUse.BACKTEST),
+        effective_from=datetime(2020, 1, 1, tzinfo=timezone.utc),
+        public_available_at=datetime(2026, 12, 16, 8, 0, tzinfo=timezone.utc),
+        system_ingested_at=datetime(2026, 12, 16, 8, 5, tzinfo=timezone.utc),
+        revision_recorded_at=datetime(2026, 12, 16, 8, 6, tzinfo=timezone.utc),
+        source_timezone="Asia/Kolkata",
+        timestamp_semantics="exchange_event_time",
+        terms_reference="fixture:terms",
+        licence_document_sha256=sha256(b"fixture licence").hexdigest(),
+        review_reference="fixture:review",
+        reviewed_by="fixture:reviewer",
+        reviewed_at=datetime(2026, 12, 16, 8, 4, tzinfo=timezone.utc),
+    ))
     pipeline = CanonicalHistoricalPipeline(
-        store, ingestion, master, universe, bse_provider=bse
+        store, ingestion, master, universe, registry, bse_provider=bse
     )
     try:
         yield store, pipeline
@@ -59,7 +83,7 @@ def test_bse_file_is_raw_archived_and_persisted_under_canonical_identity(tmp_pat
     )
 
     result = pipeline.ingest_bse_directory(
-        directory, date(2024, 1, 1), date(2024, 1, 1)
+        directory, date(2024, 1, 1), date(2024, 1, 1), permission_cutoff=PERMISSION_CUTOFF
     )
     assert len(result) == 1
     assert result[0].observations == 1
@@ -86,6 +110,8 @@ def test_bse_file_is_raw_archived_and_persisted_under_canonical_identity(tmp_pat
         date(2024, 1, 1),
         date(2024, 1, 1),
         datetime.now(timezone.utc) + timedelta(seconds=1),
+        permission_cutoff=PERMISSION_CUTOFF,
+        use=SourceUse.BACKTEST,
     )
     assert len(history) == 1
     assert history[0].exchange == "BSE"
@@ -122,7 +148,7 @@ def test_bse_internal_date_mismatch_is_archived_but_quarantined(tmp_path, servic
     (directory / "20240102.csv").write_text(BSE_HEADER + BSE_ROW, encoding="utf-8")
 
     result = pipeline.ingest_bse_directory(
-        directory, date(2024, 1, 2), date(2024, 1, 2)
+        directory, date(2024, 1, 2), date(2024, 1, 2), permission_cutoff=PERMISSION_CUTOFF
     )
     assert result[0].quarantined
     assert result[0].rows_persisted == 0
