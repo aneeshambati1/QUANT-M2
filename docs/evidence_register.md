@@ -4,7 +4,7 @@ Last reviewed: 2026-12-17
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `954cc1ff4f42decf9f98ab410ca70556a0d36a4a`
+Latest code-tested head: `f0b9a9bf4bb54ca218c76cc6ce67a12dd2099e53`
 
 ## Evidence policy
 
@@ -20,7 +20,7 @@ Latest code-tested head: `954cc1ff4f42decf9f98ab410ca70556a0d36a4a`
 
 <badge color="success">Latest full suite passed</badge>
 
-At code head `954cc1ff4f42decf9f98ab410ca70556a0d36a4a`, GitHub Actions push run [`50101179968`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50101179968) and pull-request run [`50101198574`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50101198574) completed successfully on 17 December 2026:
+At code head `f0b9a9bf4bb54ca218c76cc6ce67a12dd2099e53`, GitHub Actions push run [`50101620536`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50101620536) and pull-request run [`50101635925`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50101635925) completed successfully on 17 December 2026:
 
 - Full regression suite: **1,654 passed, 1 skipped** on both runs.
 - Critical risk/execution suite: **87 passed** on both runs.
