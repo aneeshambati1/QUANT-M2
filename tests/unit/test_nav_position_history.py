@@ -184,3 +184,8 @@ def test_nav_accrual_snapshots_validate_values_and_chronology():
         calculator.update_accruals(
             Decimal("0"), Decimal("0"), effective_date=date(2024, 1, 31)
         )
+
+def test_nav_requires_effective_date_for_accruals_without_ledger_clock():
+    calculator = NAVCalculator(CashLedger(initial_balance=Decimal("1000")), TaxLotLedger())
+    with pytest.raises(ValueError, match="effective_date is required"):
+        calculator.update_accruals(Decimal("1"), Decimal("2"))
