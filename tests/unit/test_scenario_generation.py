@@ -257,3 +257,33 @@ def test_joint_scenario_set_rejects_path_length_not_equal_to_horizon():
                 ),
             ),
         )
+
+
+def test_historical_return_observation_requires_a_mapping_not_pair_iterable():
+    with pytest.raises(TypeError, match="instrument_returns must be a mapping"):
+        HistoricalReturnObservation(
+            session_date=date(2024, 1, 1),
+            cash_return=Decimal("0"),
+            instrument_returns=((A, Decimal("0.01")),),
+        )
+
+
+def test_pit_panel_requires_immutable_typed_sequences_and_nonempty_provenance():
+    row = HistoricalReturnObservation(
+        session_date=date(2024, 1, 1),
+        cash_return=Decimal("0"),
+        instrument_returns={A: Decimal("0.01")},
+    )
+    base = dict(
+        snapshot_id=uuid4(),
+        cutoff_at=CUTOFF,
+        provenance_ref="fixture:typed-panel",
+        instrument_ids=(A,),
+        observations=(row,),
+    )
+    with pytest.raises(TypeError, match="instrument_ids must be a tuple"):
+        PITHistoricalReturnPanel(**{**base, "instrument_ids": [A]})
+    with pytest.raises(TypeError, match="observations must be a tuple"):
+        PITHistoricalReturnPanel(**{**base, "observations": [row]})
+    with pytest.raises(ValueError, match="provenance_ref is required"):
+        PITHistoricalReturnPanel(**{**base, "provenance_ref": None})
