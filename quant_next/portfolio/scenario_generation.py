@@ -58,8 +58,6 @@ class HistoricalReturnObservation:
                 or self.available_at.utcoffset() is None
             ):
                 raise ValueError("available_at must be a timezone-aware datetime or None")
-            if self.available_at.date() < self.session_date:
-                raise ValueError("available_at cannot precede the return session date")
         if (
             not isinstance(self.cash_return, Decimal)
             or not self.cash_return.is_finite()
@@ -133,10 +131,15 @@ class PITHistoricalReturnPanel:
                 raise ScenarioGenerationRejected(
                     f"future return observation {row.session_date} exceeds PIT cutoff"
                 )
-            if row.available_at is not None and row.available_at > self.cutoff_at:
-                raise ScenarioGenerationRejected(
-                    f"return observation {row.session_date} was not available by PIT cutoff"
-                )
+            if row.available_at is not None:
+                if row.available_at.astimezone(self.cutoff_at.tzinfo).date() < row.session_date:
+                    raise ScenarioGenerationRejected(
+                        f"return observation {row.session_date} availability precedes its exchange session"
+                    )
+                if row.available_at > self.cutoff_at:
+                    raise ScenarioGenerationRejected(
+                        f"return observation {row.session_date} was not available by PIT cutoff"
+                    )
             if (
                 row.session_date == self.cutoff_at.date()
                 and row.available_at is None
