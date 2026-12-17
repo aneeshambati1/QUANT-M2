@@ -20,6 +20,8 @@ from quant_next.portfolio.scenario_optimizer import (
     PortfolioCandidate,
     ScenarioAllocation,
     ScenarioOptimizationResult,
+    ScenarioStabilityRun,
+    ScenarioStabilityAssessment,
     ScenarioOptimizationRejected,
     ScenarioPortfolioOptimizer,
 )
@@ -38,6 +40,8 @@ __all__ = [
     "PortfolioCandidate",
     "ScenarioAllocation",
     "ScenarioOptimizationResult",
+    "ScenarioStabilityRun",
+    "ScenarioStabilityAssessment",
     "ScenarioOptimizationRejected",
     "ScenarioPortfolioOptimizer",
 ]
