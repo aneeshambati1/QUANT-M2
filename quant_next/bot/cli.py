@@ -55,7 +55,7 @@ def _load_config(path: Path | None) -> PaperBotConfig:
         "max_quote_age_seconds", "max_forecast_age_seconds", "max_panel_age_seconds",
         "risk_aversion", "cvar_level",
         "minimum_calibration_samples", "maximum_ood_score", "minimum_order_value",
-        "max_participation_rate",
+        "max_participation_rate", "require_market_restrictions",
     }
     unknown = sorted(set(values) - allowed)
     if unknown:
@@ -70,6 +70,10 @@ def _load_config(path: Path | None) -> PaperBotConfig:
                 "max_forecast_age_seconds": "max_forecast_age",
                 "max_panel_age_seconds": "max_panel_age",
             }[key]] = timedelta(seconds=float(value))
+        elif key == "require_market_restrictions":
+            if not isinstance(value, bool):
+                raise ValueError("require_market_restrictions must be a YAML boolean")
+            kwargs[key] = value
         elif key in {
             "risk_aversion", "cvar_level", "maximum_ood_score", "minimum_order_value",
             "max_participation_rate",
