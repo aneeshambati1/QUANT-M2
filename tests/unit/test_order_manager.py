@@ -263,3 +263,37 @@ class TestOrderManager:
         
         pending = self.manager.get_pending_buy_quantity(self.security_id)
         assert pending == Decimal('300')
+
+@pytest.mark.parametrize(
+    "fill_quantity,fill_price,fees",
+    [
+        (Decimal("NaN"), Decimal("10"), Decimal("0")),
+        (Decimal("1"), Decimal("Infinity"), Decimal("0")),
+        (Decimal("1"), Decimal("10"), Decimal("-1")),
+        (1.0, Decimal("10"), Decimal("0")),
+        (Decimal("1"), 10.0, Decimal("0")),
+        (Decimal("1"), Decimal("10"), Decimal("NaN")),
+    ],
+)
+def test_order_manager_rejects_malformed_fill_facts(fill_quantity, fill_price, fees):
+    manager = OrderManager(EventStore())
+    order_id = manager.create_order(
+        security_id=uuid4(),
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("10"),
+        price=Decimal("10"),
+    )
+    manager.submit_order(order_id)
+    event_count = len(manager.event_store.get_all_events())
+
+    with pytest.raises(ExecutionError):
+        manager.record_fill(
+            order_id=order_id,
+            fill_quantity=fill_quantity,
+            fill_price=fill_price,
+            fees=fees,
+        )
+
+    assert len(manager.event_store.get_all_events()) == event_count
+    assert manager.get_order(order_id).filled_quantity == Decimal("0")
