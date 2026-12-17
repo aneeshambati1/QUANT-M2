@@ -387,3 +387,36 @@ def test_tax_policy_registry_rejects_malformed_resolution_arguments():
             "IN", None, "capital_gains",
             date(2024, 3, 1), datetime(2024, 1, 13, tzinfo=UTC), REQUIRED,
         )
+
+
+def test_tax_policy_payload_roundtrip_revalidates_without_type_coercion():
+    valid = policy()
+    restored = TaxPolicy.from_payload(valid.to_payload())
+    assert restored == valid
+
+    bad_revision = valid.to_payload()
+    bad_revision["revision_number"] = True
+    with pytest.raises(ValueError, match="revision_number must be an integer"):
+        TaxPolicy.from_payload(bad_revision)
+
+    bad_flag = valid.to_payload()
+    bad_flag["stcl_offsets_stcg"] = "false"
+    with pytest.raises(ValueError, match="stcl_offsets_stcg must be a boolean"):
+        TaxPolicy.from_payload(bad_flag)
+
+    bad_number = valid.to_payload()
+    bad_number["stcg_rate"] = 0.15
+    with pytest.raises(ValueError, match="stcg_rate must be a decimal string"):
+        TaxPolicy.from_payload(bad_number)
+
+
+def test_tax_policy_payload_rejects_malformed_source_dates_and_source_shapes():
+    payload = policy().to_payload()
+    payload["sources"][0]["publication_date"] = 20240301
+    with pytest.raises(ValueError, match="publication_date must be an ISO date string"):
+        TaxPolicy.from_payload(payload)
+
+    payload = policy().to_payload()
+    payload["sources"] = {"field_name": "stcg_rate"}
+    with pytest.raises(TypeError, match="sources must be a list or tuple"):
+        TaxPolicy.from_payload(payload)
