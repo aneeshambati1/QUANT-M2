@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 import math
 import logging
 
-from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid
+from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid, deterministic_signal_id
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismHorizon, DataRequirement, FailureCondition,
 )
@@ -110,7 +110,7 @@ class VolatilityTimingFamily(DiscoveryFamily):
             if ratio < self.COMPRESSION_RATIO_THRESHOLD:
                 strength = SignalStrength.STRONG if ratio < self.STRONG_COMPRESSION else SignalStrength.MODERATE
                 signals.append(DiscoverySignal(
-                    signal_id=uuid4(),
+                    signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, "compression"),
                     security_id=instrument_uuid,
                     family_name=self.family_name,
                     signal_date=as_of,
@@ -119,8 +119,8 @@ class VolatilityTimingFamily(DiscoveryFamily):
                     supporting_evidence=[f"short_vol={short_vol:.4f}", f"long_vol={long_vol:.4f}"],
                     contradicting_evidence=["Compression may persist indefinitely"],
                     bear_case="No catalyst; compression continues without breakout",
-                    estimated_edge=Decimal(str(round((1.0 - ratio) * long_vol, 6))),
-                    confidence_score=max(0.0, min(1.0, 1.0 - ratio)),
+                    estimated_edge=None,
+                    confidence_score=None,
                     expected_horizon=MechanismHorizon.SHORT_TERM,
                     causal_source_type=CausalSourceType.PRICE_PATTERN,
                     causal_entity_id=sym,
@@ -129,7 +129,7 @@ class VolatilityTimingFamily(DiscoveryFamily):
                 ))
             elif ratio > self.EXPANSION_RATIO_THRESHOLD:
                 signals.append(DiscoverySignal(
-                    signal_id=uuid4(),
+                    signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, "expansion"),
                     security_id=instrument_uuid,
                     family_name=self.family_name,
                     signal_date=as_of,
@@ -138,8 +138,8 @@ class VolatilityTimingFamily(DiscoveryFamily):
                     supporting_evidence=[f"short_vol={short_vol:.4f}", f"long_vol={long_vol:.4f}"],
                     contradicting_evidence=["Expansion may continue if structural"],
                     bear_case="Vol stays elevated; position suffers continued turbulence",
-                    estimated_edge=Decimal(str(round((ratio - 1.0) * long_vol * 0.3, 6))),
-                    confidence_score=max(0.0, min(1.0, (ratio - 1.0) / 2.0)),
+                    estimated_edge=None,
+                    confidence_score=None,
                     expected_horizon=MechanismHorizon.SHORT_TERM,
                     causal_source_type=CausalSourceType.PRICE_PATTERN,
                     causal_entity_id=sym,
