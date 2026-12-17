@@ -269,7 +269,14 @@ class PITTrainingDatasetBuilder:
             if len(basis_ids) != 1:
                 counters["basis_changes"] += 1
                 continue
-            if any(row.effective_at > training_knowledge_cutoff for row in typed_window):
+            # The exchange-session timestamp is a separate clock from the
+            # fact's effective/public/ingestion clocks. Reject a future or
+            # backdated session even if the other timestamps appear eligible.
+            if any(
+                row.session_date > training_knowledge_cutoff
+                or row.effective_at > training_knowledge_cutoff
+                for row in typed_window
+            ):
                 counters["unmatured_labels"] += 1
                 continue
             if mode is TemporalMode.HISTORICAL_PUBLIC:
