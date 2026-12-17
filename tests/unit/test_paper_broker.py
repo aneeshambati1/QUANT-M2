@@ -386,3 +386,60 @@ class TestPaperBroker:
         assert buy['fill_price'] <= Decimal('101')
         assert sell['filled'] is True
         assert sell['fill_price'] >= Decimal('99')
+
+
+    def test_invalid_market_inputs_fail_without_consuming_a_fill(self):
+        broker = PaperBroker(PaperBrokerConfig(market_fill_probability=Decimal("1")))
+        base = dict(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("10"),
+            limit_price=None,
+            reference_price=Decimal("100"),
+            daily_volume=1000,
+            volatility=Decimal("0.02"),
+        )
+        missing_volume = broker.simulate_fill(**{**base, "daily_volume": 0})
+        invalid_price = broker.simulate_fill(**{**base, "reference_price": Decimal("NaN")})
+        invalid_quantity = broker.simulate_fill(**{**base, "quantity": Decimal("Infinity")})
+        assert missing_volume["filled"] is False
+        assert "daily volume" in missing_volume["reason"].lower()
+        assert invalid_price["filled"] is False
+        assert invalid_quantity["filled"] is False
+        assert broker.get_fill_statistics() == {"total_fills": 0, "total_attempts": 0} or broker.get_fill_statistics()["total_attempts"] == 0
+
+
+    def test_explicit_participation_limit_caps_daily_filled_quantity(self):
+        broker = PaperBroker(PaperBrokerConfig(
+            market_fill_probability=Decimal("1"),
+            partial_fill_probability=Decimal("0"),
+            max_participation_rate=Decimal("0.10"),
+            require_participation_limit=True,
+            random_seed=3,
+        ))
+        result = broker.simulate_fill(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("500"),
+            limit_price=None,
+            reference_price=Decimal("100"),
+            daily_volume=1000,
+            volatility=Decimal("0.02"),
+        )
+        assert result["filled"] is True
+        assert result["fill_quantity"] == Decimal("100")
+        assert result["is_partial"] is True
+
+
+    def test_required_participation_limit_cannot_be_left_unconfigured(self):
+        with pytest.raises(ValueError, match="must be explicitly configured"):
+            PaperBrokerConfig(require_participation_limit=True)
+
+
+    def test_paper_broker_rejects_invalid_probability_and_cost_configuration(self):
+        with pytest.raises(ValueError, match="market_fill_probability"):
+            PaperBrokerConfig(market_fill_probability=Decimal("1.1"))
+        with pytest.raises(ValueError, match="base_spread_bps"):
+            PaperBrokerConfig(base_spread_bps=Decimal("NaN"))
