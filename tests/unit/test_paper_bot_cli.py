@@ -238,7 +238,7 @@ def test_operator_attestation_does_not_claim_verified_official_calendar(tmp_path
     bundle_path.write_text(json.dumps(_bundle_payload()), encoding="utf-8")
     bundle = load_paper_cycle_bundle(bundle_path)
     calendar_path = tmp_path / "operator-calendar.csv"
-    calendar_path.write_text("date\\n2025-01-01\\n", encoding="utf-8")
+    calendar_path.write_text(chr(10).join(["date", "2025-01-01", ""]), encoding="utf-8")
 
     observed = {}
     original = cli.ExchangeCalendar.load_holiday_csv
