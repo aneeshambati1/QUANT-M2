@@ -310,7 +310,12 @@ class OrderManager:
         self.event_store.append(event)
         logger.info(f"Cancelled order {order_id}: {reason}")
     
-    def reject_order(self, order_id: UUID, reason: str) -> None:
+    def reject_order(
+        self,
+        order_id: UUID,
+        reason: str,
+        rejected_at: Optional[datetime] = None,
+    ) -> None:
         """Reject an order.
         
         Args:
@@ -329,10 +334,16 @@ class OrderManager:
                 f"Cannot reject order in status {state.status.value}"
             )
         
+        if rejected_at is not None and (
+            not isinstance(rejected_at, datetime)
+            or rejected_at.tzinfo is None
+            or rejected_at.utcoffset() is None
+        ):
+            raise OrderError("rejected_at must be a timezone-aware datetime or None")
         event = OrderRejectedEvent(
             event_id=uuid4(),
             event_type=EventType.ORDER_REJECTED,
-            timestamp=datetime.now(timezone.utc),
+            timestamp=rejected_at or datetime.now(timezone.utc),
             order_id=order_id,
             security_id=state.security_id,
             sequence_number=0,
