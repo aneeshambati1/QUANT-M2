@@ -43,7 +43,6 @@ def _canonical_json(value: Any) -> str:
         return json.dumps(
             value,
             sort_keys=True,
-            ensure_ascii=False,
             allow_nan=False,
         )
     except (TypeError, ValueError) as exc:
