@@ -89,8 +89,8 @@ def _linear_quantile(values: tuple[Decimal, ...], probability: Decimal) -> Decim
 @dataclass(frozen=True)
 class PITDistributionalConfig:
     ridge: PITLinearRidgeConfig = PITLinearRidgeConfig()
-    minimum_residual_samples: int = 40
-    minimum_evaluation_samples: int = 40
+    minimum_residual_samples: int = 100
+    minimum_evaluation_samples: int = 100
     nominal_interval_coverage: Decimal = Decimal("0.90")
 
     def __post_init__(self) -> None:
@@ -431,10 +431,19 @@ class PITDistributionalForecaster:
                 raise ValueError("calibration approval does not match the frozen evaluation report")
             if approval.approved_at.date() <= self.evaluation_end:
                 raise ValueError("calibration approval must post-date the evaluation window")
+            if approval.approved_at > cutoff_at:
+                raise ValueError("calibration approval cannot be later than the forecast cutoff")
+            approval_digest = hashlib.sha256(
+                approval.rationale.encode("utf-8")
+            ).hexdigest()[:16]
             metrics = CalibrationMetrics(
                 sample_count=metrics.sample_count,
                 calibrated=True,
-                method=f"{metrics.method};reviewed:{approval.reviewer_ref}",
+                method=(
+                    f"{metrics.method};reviewed:{approval.reviewer_ref};"
+                    f"approved_at:{approval.approved_at.isoformat()};"
+                    f"rationale_sha256:{approval_digest}"
+                ),
                 evaluation_start=metrics.evaluation_start,
                 evaluation_end=metrics.evaluation_end,
                 training_cutoff=metrics.training_cutoff,
