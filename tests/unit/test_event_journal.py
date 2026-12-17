@@ -1,7 +1,9 @@
 """Unit tests for EventJournal durable persistence."""
 import pytest, json, tempfile
 from pathlib import Path
-from quant_next.persistence.event_journal import (\n    EventJournal, JournalEntry, JournalIntegrityError,\n)
+from quant_next.persistence.event_journal import (
+    EventJournal, JournalEntry, JournalIntegrityError,
+)
 
 class TestJournalAppend:
     def test_append_creates_entry(self):
