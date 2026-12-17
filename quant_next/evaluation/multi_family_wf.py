@@ -86,6 +86,13 @@ class MultiFamilyWalkForwardValidator:
             volumes: Optional[Dict[str, int]] = None,
             volatilities: Optional[Dict[str, Decimal]] = None,
             ) -> MultiFamilyWFReport:
+        if not isinstance(all_dates, (list, tuple)) or not all_dates:
+            raise ValueError("all_dates must be a non-empty ordered exchange-session sequence")
+        if any(type(day) is not date for day in all_dates):
+            raise TypeError("all_dates must contain datetime.date values")
+        if any(current <= previous for previous, current in zip(all_dates, all_dates[1:])):
+            raise ValueError("all_dates must be strictly increasing and unique")
+
         if instrument_ids is None:
             if data_type != "synthetic":
                 raise ValueError("real-data validation requires canonical PIT instrument_ids")
