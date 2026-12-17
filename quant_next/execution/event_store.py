@@ -2,6 +2,9 @@
 
 from datetime import datetime
 from decimal import Decimal
+from dataclasses import replace
+import hashlib
+import json
 from enum import Enum
 from typing import List, Optional, Dict, Set, Callable, Tuple
 from uuid import UUID
@@ -54,14 +57,55 @@ class EventStore:
         self._delivery_errors: Dict[Tuple[UUID, int], str] = {}
         self._journal = SQLiteExecutionEventJournal(journal_path) if journal_path else None
         if self._journal is not None:
-            for sequence_number, event_id, content_hash, payload_json in self._journal.load():
-                event = deserialize_execution_event(payload_json)
+            for expected_sequence, row in enumerate(self._journal.load(), 1):
+                sequence_number, event_id, content_hash, payload_json = row
+                if sequence_number != expected_sequence:
+                    raise ExecutionError(
+                        f"Execution journal sequence {sequence_number} is not {expected_sequence}"
+                    )
+                try:
+                    event = deserialize_execution_event(payload_json)
+                except Exception as exc:
+                    raise ExecutionError(
+                        f"Execution journal event {sequence_number} cannot be decoded: {exc}"
+                    ) from exc
                 if event.event_id != UUID(event_id) or event.sequence_number != sequence_number:
                     raise ExecutionError("Execution journal row does not match its event payload")
+                if event.event_id in self._event_ids:
+                    raise ExecutionError("Execution journal contains duplicate event IDs")
+                if content_hash in self._content_hashes:
+                    raise ExecutionError("Execution journal contains duplicate content hashes")
+
+                # New rows hash every event-specific field. Older rows used a
+                # base-event-only digest before the sequence was assigned. Keep
+                # a narrow compatibility check for those existing persisted
+                # journals while rejecting any altered payload.
+                candidate_hashes = {event.compute_hash()}
+                for legacy_sequence in {0, event.sequence_number}:
+                    legacy_payload = {
+                        "event_id": str(event.event_id),
+                        "event_type": event.event_type.value,
+                        "timestamp": event.timestamp.isoformat(),
+                        "order_id": str(event.order_id),
+                        "security_id": str(event.security_id),
+                        "sequence_number": legacy_sequence,
+                        "metadata": event.metadata,
+                    }
+                    candidate_hashes.add(
+                        hashlib.sha256(
+                            json.dumps(legacy_payload, sort_keys=True).encode()
+                        ).hexdigest()
+                    )
+                if content_hash not in candidate_hashes:
+                    raise ExecutionError(
+                        f"Execution journal content hash mismatch at sequence {sequence_number}"
+                    )
+
+                self._validate_event(event)
                 self._events.append(event)
                 self._event_ids.add(event.event_id)
                 self._content_hashes.add(content_hash)
-                self._sequence_counter = max(self._sequence_counter, sequence_number)
+                self._sequence_counter = sequence_number
                 self._update_order_state(event)
     
     def register_handler(self, event_type: EventType, 
@@ -142,7 +186,66 @@ class EventStore:
         return True
     
     def _validate_event(self, event: ExecutionEvent) -> None:
-        """Validate event before appending."""
+        """Validate event identity and financial fields before persistence/replay."""
+        if not isinstance(event, ExecutionEvent):
+            raise ExecutionError("Event must be an ExecutionEvent")
+        if not isinstance(event.event_id, UUID):
+            raise ExecutionError("Event ID must be a UUID")
+        if not isinstance(event.order_id, UUID) or not isinstance(event.security_id, UUID):
+            raise ExecutionError("Order and security IDs must be UUIDs")
+        if not isinstance(event.event_type, EventType):
+            raise ExecutionError("Event type must be an EventType")
+        if not isinstance(event.timestamp, datetime):
+            raise ExecutionError("Event timestamp must be a datetime")
+        if (
+            isinstance(event.sequence_number, bool)
+            or not isinstance(event.sequence_number, int)
+            or event.sequence_number < 0
+        ):
+            raise ExecutionError("Event sequence number must be a non-negative integer")
+        if not isinstance(event.metadata, dict):
+            raise ExecutionError("Event metadata must be a dictionary")
+        try:
+            event.compute_hash()
+        except (TypeError, ValueError) as exc:
+            raise ExecutionError(f"Event contains invalid or non-finite data: {exc}") from exc
+
+        if event.event_type == EventType.ORDER_CREATED:
+            if not isinstance(event, OrderCreatedEvent):
+                raise ExecutionError("ORDER_CREATED must use OrderCreatedEvent")
+            if event.order_id in self._order_states:
+                raise ExecutionError(f"Order {event.order_id} already exists")
+            if not isinstance(event.side, OrderSide) or not isinstance(event.order_type, OrderType):
+                raise ExecutionError("Order side and type must be valid execution enums")
+            if (
+                not isinstance(event.quantity, Decimal)
+                or not event.quantity.is_finite()
+                or event.quantity <= 0
+            ):
+                raise ExecutionError("Order quantity must be a positive finite Decimal")
+            if event.price is not None and (
+                not isinstance(event.price, Decimal)
+                or not event.price.is_finite()
+                or event.price <= 0
+            ):
+                raise ExecutionError("Order price must be a positive finite Decimal when supplied")
+        elif event.event_type == EventType.FILL_RECEIVED:
+            if not isinstance(event, FillReceivedEvent):
+                raise ExecutionError("FILL_RECEIVED must use FillReceivedEvent")
+            if (
+                not isinstance(event.fill_id, UUID)
+                or not isinstance(event.fill_quantity, Decimal)
+                or not event.fill_quantity.is_finite()
+                or event.fill_quantity <= 0
+                or not isinstance(event.fill_price, Decimal)
+                or not event.fill_price.is_finite()
+                or event.fill_price <= 0
+                or not isinstance(event.fees, Decimal)
+                or not event.fees.is_finite()
+                or event.fees < 0
+                or not isinstance(event.is_partial, bool)
+            ):
+                raise ExecutionError("Fill requires valid UUID and positive finite quantity/price and non-negative fees")
         if event.event_type != EventType.ORDER_CREATED:
             if event.order_id not in self._order_states:
                 raise ExecutionError(
