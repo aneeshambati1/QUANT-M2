@@ -429,3 +429,38 @@ def test_order_submission_cannot_precede_creation_timestamp():
         )
     assert manager.get_order(order_id).status == OrderStatus.CREATED
     assert len(manager.event_store.get_all_events()) == 1
+
+def test_cancel_and_reject_timestamps_do_not_move_behind_future_session_events():
+    future = datetime(2027, 1, 5, 15, 30, tzinfo=timezone.utc)
+
+    cancel_manager = OrderManager(EventStore())
+    cancel_order = cancel_manager.create_order(
+        security_id=uuid4(),
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("1"),
+        price=Decimal("10"),
+        created_at=future - timedelta(minutes=2),
+    )
+    cancel_manager.submit_order(
+        cancel_order, submitted_at=future - timedelta(minutes=1)
+    )
+    cancel_manager.cancel_order(cancel_order, reason="future session test")
+    cancel_event = cancel_manager.event_store.get_all_events()[-1]
+    assert cancel_event.timestamp >= future - timedelta(minutes=1)
+
+    reject_manager = OrderManager(EventStore())
+    reject_order = reject_manager.create_order(
+        security_id=uuid4(),
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("1"),
+        price=Decimal("10"),
+        created_at=future - timedelta(minutes=2),
+    )
+    reject_manager.submit_order(
+        reject_order, submitted_at=future - timedelta(minutes=1)
+    )
+    reject_manager.reject_order(reject_order, reason="future session test")
+    reject_event = reject_manager.event_store.get_all_events()[-1]
+    assert reject_event.timestamp >= future - timedelta(minutes=1)
