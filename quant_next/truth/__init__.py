@@ -5,6 +5,9 @@ from .security_master import SecurityMaster
 from .corporate_actions import CorporateAction, CorporateActionProcessor
 from .market_data import MarketDataStore, MarketDataProvider
 from .data_quality import DataQualityMonitor, QualityCheckType
+from .pit_feature_store import (
+    PITFeatureSnapshot, PITFeatureValue, PITFeatureStore, MissingPITFeature,
+)
 
 __all__ = [
     'BiTemporalStore',
@@ -15,5 +18,9 @@ __all__ = [
     'MarketDataStore',
     'MarketDataProvider',
     'DataQualityMonitor',
-    'QualityCheckType'
+    'QualityCheckType',
+    'PITFeatureSnapshot',
+    'PITFeatureValue',
+    'PITFeatureStore',
+    'MissingPITFeature'
 ]
