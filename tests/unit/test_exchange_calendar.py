@@ -112,3 +112,19 @@ def test_explicit_session_calendar_rejects_ambiguous_or_mixed_inputs(tmp_path):
         cal.add_holidays([date(2025, 1, 6)], source_id="fixture:holidays")
     with pytest.raises(ValueError, match="exceeds"):
         cal.shift_trading_days(date(2025, 1, 4), 1)
+
+
+
+def test_explicit_session_calendar_rejects_preexisting_holiday_calendar():
+    cal = ExchangeCalendar(
+        "NSE",
+        holidays=[date(2025, 1, 6)],
+        source_id="fixture:holiday-only",
+        grade=CalendarGrade.RECONSTRUCTED,
+    )
+    with pytest.raises(ValueError, match="cannot mix"):
+        cal.add_sessions(
+            [date(2025, 1, 3), date(2025, 1, 4)],
+            source_id="fixture:explicit-sessions",
+            grade=CalendarGrade.VERIFIED_OFFICIAL,
+        )

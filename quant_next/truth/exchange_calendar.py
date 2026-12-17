@@ -125,8 +125,10 @@ class ExchangeCalendar:
             raise TypeError("sessions must contain datetime.date values, not datetimes")
         if tuple(sorted(set(values))) != values:
             raise ValueError("sessions must be unique and strictly increasing")
-        if self._holidays and any(day in self._holidays for day in values):
-            raise ValueError("an explicit session cannot also be listed as a holiday")
+        if self._holidays:
+            raise ValueError(
+                "cannot mix a holiday-only calendar with an explicit exchange-session schedule"
+            )
         if self._explicit_sessions is not None and self._explicit_sessions != values:
             raise ValueError("conflicting explicit exchange-session schedules")
         self._explicit_sessions = values

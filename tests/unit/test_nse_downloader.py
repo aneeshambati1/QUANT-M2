@@ -135,7 +135,7 @@ class TestRawArchiveRetention:
     def test_plain_csv_payload_is_retained_as_raw(self, tmp_path):
         dl = NSEArchiveDownloader(tmp_path)
         path = dl._archive_path("daily.zip", SAMPLE_CSV.encode())
-        assert path.name == "daily.raw"
+        assert path.name.endswith("_daily.raw")
         assert path.read_bytes() == SAMPLE_CSV.encode()
 
 
@@ -192,3 +192,26 @@ def test_download_sessions_rejects_datetime_values(tmp_path):
     dl = NSEArchiveDownloader(tmp_path, delay_sec=0)
     with pytest.raises(TypeError, match="not datetimes"):
         dl.download_sessions((datetime(2024, 1, 1, tzinfo=timezone.utc),))
+
+
+
+def test_archive_is_append_only_for_revised_payloads(tmp_path):
+    dl = NSEArchiveDownloader(tmp_path)
+    first = _make_zip(SAMPLE_CSV)
+    revised = _make_zip(SAMPLE_CSV.replace("2540", "2541"))
+    first_path = dl._archive_path("cm01JAN2024bhav.csv.zip", first)
+    revised_path = dl._archive_path("cm01JAN2024bhav.csv.zip", revised)
+    assert first_path != revised_path
+    assert first_path.read_bytes() == first
+    assert revised_path.read_bytes() == revised
+    assert len(list((tmp_path / "archives").iterdir())) == 2
+
+
+def test_downloader_rejects_non_bhavcopy_csv_headers(tmp_path):
+    dl = NSEArchiveDownloader(tmp_path)
+    with pytest.raises(ValueError, match="missing required bhavcopy columns"):
+        dl._extract_csv(
+            b"date,name,open,close,volume\n2024-01-01,TEST,10,11,100\n",
+            date(2024, 1, 1),
+            "x.csv",
+        )

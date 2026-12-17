@@ -215,6 +215,27 @@ class NSEArchiveDownloader:
             raise ValueError("download response does not contain a CSV header") from exc
         if len(header) < 5 or not any(cell.strip() for cell in header):
             raise ValueError("download response does not contain a valid bhavcopy CSV header")
+        normalized = {cell.strip().upper() for cell in header if cell and cell.strip()}
+        required_groups = (
+            {"SYMBOL", "TCKRSYMB", "SECURITY"},
+            {"SERIES", "SCTYSRS", "SEGMENT", "SGMT"},
+            {"OPEN", "OPEN_PRICE", "OPNPRIC"},
+            {"HIGH", "HIGH_PRICE", "HG HPRIC".replace(" ", "")},
+            {"LOW", "LOW_PRICE", "LWPRIC"},
+            {"CLOSE", "CLOSE_PRICE", "CLSPRIC"},
+            {"TOTTRDQTY", "TOTAL_TRADED_QTY", "TTLTRADGVOL"},
+            {"TOTTRDVAL", "TOTAL_TRADED_VAL", "TTLTRFVAL"},
+        )
+        missing = [
+            sorted(group)[0]
+            for group in required_groups
+            if not normalized.intersection(group)
+        ]
+        if missing:
+            raise ValueError(
+                "download response is missing required bhavcopy columns: "
+                + ", ".join(missing)
+            )
 
     @staticmethod
     def _atomic_write(path: Path, data: bytes) -> None:
@@ -239,8 +260,14 @@ class NSEArchiveDownloader:
         archive_dir.mkdir(parents=True, exist_ok=True)
         is_zip = zipfile.is_zipfile(io.BytesIO(data))
         name = archive_name if is_zip else f"{Path(archive_name).stem}.raw"
-        target = archive_dir / name
-        if not target.exists() or hashlib.sha256(target.read_bytes()).digest() != hashlib.sha256(data).digest():
+        digest = hashlib.sha256(data).hexdigest()
+        # Content-address the archive so corrected/re-published source files
+        # never replace the exact bytes retained from an earlier acquisition.
+        target = archive_dir / f"{digest}_{name}"
+        if target.exists():
+            if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+                raise RuntimeError("content-addressed archive path contains different bytes")
+        else:
             self._atomic_write(target, data)
         return target
 
