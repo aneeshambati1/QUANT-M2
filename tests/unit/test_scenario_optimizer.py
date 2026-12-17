@@ -396,3 +396,86 @@ def test_optimizer_rejects_untyped_candidate_collections_and_scenario_sets():
         optimizer.optimize((object(),), scenario_set)
     with pytest.raises(TypeError, match="scenarios must be a JointScenarioSet"):
         optimizer.optimize((), object())
+
+def test_multi_start_stability_assessment_reports_objective_and_weight_dispersion():
+    security = UUID(int=77)
+    optimizer = ScenarioPortfolioOptimizer(
+        min_cash_reserve=Decimal("0.05"),
+        max_position_weight=Decimal("0.30"),
+        max_sector_weight=Decimal("0.40"),
+        cvar_level=Decimal("0.25"),
+    )
+    candidates = (candidate(
+        security,
+        expected_return=Decimal("0.10"),
+        max_weight=Decimal("0.30"),
+    ),)
+    scenarios = make_scenario_set(
+        {security: [Decimal("0.08"), Decimal("0.10"), Decimal("0.12")]},
+        cash_returns=[Decimal("0.005")] * 3,
+    )
+
+    assessment = optimizer.assess_stability(
+        candidates,
+        scenarios,
+        maximum_objective_spread=Decimal("1"),
+        maximum_target_weight_deviation=Decimal("1"),
+    )
+
+    assert assessment.run_count >= 2
+    assert assessment.stable is True
+    assert assessment.maximum_objective_spread >= 0
+    assert assessment.maximum_target_weight_deviation >= 0
+    assert len(assessment.objective_values) == assessment.run_count
+    assert all(run.result.scenario_set_id == scenarios.scenario_set_id for run in assessment.runs)
+    assert "does not prove global optimality" in assessment.note
+
+
+def test_multi_start_stability_reports_sensitive_starting_points_as_unstable():
+    security = UUID(int=78)
+    optimizer = ScenarioPortfolioOptimizer(
+        min_cash_reserve=Decimal("0.05"),
+        max_position_weight=Decimal("0.30"),
+        max_sector_weight=Decimal("0.40"),
+        cvar_level=Decimal("0.25"),
+        step_sizes=(Decimal("0.30"),),
+        iterations_per_step=1,
+    )
+    candidates = (candidate(
+        security,
+        expected_return=Decimal("0.10"),
+        max_weight=Decimal("0.30"),
+    ),)
+    scenarios = make_scenario_set(
+        {security: [Decimal("0.08"), Decimal("0.10"), Decimal("0.12")]},
+        cash_returns=[Decimal("0.005")] * 3,
+    )
+    assessment = optimizer.assess_stability(
+        candidates,
+        scenarios,
+        maximum_objective_spread=Decimal("0"),
+        maximum_target_weight_deviation=Decimal("0"),
+    )
+
+    assert assessment.stable is False
+    assert assessment.run_count >= 2
+
+
+def test_optimizer_rejects_infeasible_or_untyped_custom_start_weights():
+    security = UUID(int=79)
+    optimizer = ScenarioPortfolioOptimizer(
+        min_cash_reserve=Decimal("0.10"),
+        max_position_weight=Decimal("0.20"),
+        max_sector_weight=Decimal("0.25"),
+    )
+    items = (candidate(security, max_weight=Decimal("0.30")),)
+    scenarios = make_scenario_set(
+        {security: [Decimal("0.10"), Decimal("0.11")]},
+    )
+    with pytest.raises(ValueError, match="initial_weights must be a tuple"):
+        optimizer.optimize(items, scenarios, initial_weights=[Decimal("0.1")])
+    with pytest.raises(ValueError, match="finite Decimals"):
+        optimizer.optimize(items, scenarios, initial_weights=(Decimal("NaN"),))
+    with pytest.raises(ScenarioOptimizationRejected, match="starting weights are infeasible"):
+        optimizer.optimize(items, scenarios, initial_weights=(Decimal("0.30"),))
+
