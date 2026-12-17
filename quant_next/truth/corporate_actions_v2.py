@@ -66,7 +66,7 @@ class ExtendedCorporateAction:
     description: str = ""
     revision_number: int = 1
     source_id: Optional[str] = None
-    availability_uncertain: bool = False
+    availability_uncertain: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "action_type", ExtendedCAType(self.action_type))

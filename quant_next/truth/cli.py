@@ -540,7 +540,7 @@ def _ingest_corporate_actions(args: argparse.Namespace) -> int:
             description=row.get("description", ""),
             revision_number=int(row.get("revision_number", 1)),
             source_id=args.source_id,
-            availability_uncertain=bool(row.get("availability_uncertain", False)),
+            availability_uncertain=bool(row.get("availability_uncertain", True)),
         ))
 
     store = PersistentPITStore(args.store_dir)

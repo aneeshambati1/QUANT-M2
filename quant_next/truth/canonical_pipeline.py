@@ -240,7 +240,18 @@ class CanonicalHistoricalPipeline:
                     "SELECT 1 FROM fact_source_files WHERE file_hash=?",
                     [file_hash],
                 ).fetchone()
-                if prior is not None:
+                publication_evidence = (availability_evidence_by_date or {}).get(requested_date)
+                evidence_already_applied = False
+                if publication_evidence is not None:
+                    evidence_already_applied = self.store.con.execute(
+                        """SELECT 1 FROM fact_eod_ohlcv_raw
+                           WHERE source_file_hash=? AND availability_evidence_hash=?
+                           LIMIT 1""",
+                        [file_hash, publication_evidence[1]],
+                    ).fetchone() is not None
+                if prior is not None and (
+                    publication_evidence is None or evidence_already_applied
+                ):
                     duplicate_count += 1
                     results.append(BSEFileIngestResult(
                         file_hash=file_hash,
@@ -254,15 +265,16 @@ class CanonicalHistoricalPipeline:
                     ))
                     continue
 
-                self.store.store_raw_file(
-                    raw,
-                    source_id=source_id,
-                    original_name=file_path.name,
-                    requested_date=requested_date,
-                    parser_version=parser_version,
-                    license_tag=self.bse_provider.metadata().licence_tag,
-                    acquired_method="local",
-                )
+                if prior is None:
+                    self.store.store_raw_file(
+                        raw,
+                        source_id=source_id,
+                        original_name=file_path.name,
+                        requested_date=requested_date,
+                        parser_version=parser_version,
+                        license_tag=self.bse_provider.metadata().licence_tag,
+                        acquired_method="local",
+                    )
                 parsed = self.bse_provider.parse_with_errors(
                     raw.decode("utf-8-sig", errors="replace"),
                     trade_date=requested_date,

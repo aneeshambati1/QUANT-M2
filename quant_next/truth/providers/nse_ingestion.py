@@ -120,8 +120,16 @@ class NSEIngestionEngine:
         unresolved = sum(1 for o in result.observations if o.isin is None)
         if unresolved:
             self._issue(file_hash, -1, "warning", "missing_isin", f"{unresolved} rows have unresolved identity (no valid ISIN)")
-        self._issue(file_hash, -1, "warning", "availability_approximation",
-                    "EOD public_available_at is a conservative approximation (default 19:00 IST trade date), not a verified publication time")
+        if availability_uncertain:
+            self._issue(
+                file_hash, -1, "warning", "availability_approximation",
+                "EOD public_available_at uses the conservative 19:00 IST approximation; not verified publication evidence",
+            )
+        else:
+            self._issue(
+                file_hash, -1, "warning", "availability_evidence_attestation",
+                f"Operator supplied a publication timestamp with evidence SHA-256 {availability_evidence_hash}; source authenticity is not independently verified",
+            )
         rows_persisted = 0
         if not date_mismatch and self.pit_store is not None:
             now = datetime.now(timezone.utc)

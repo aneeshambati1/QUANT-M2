@@ -19,7 +19,8 @@ def _ca(aid, iid, cat, ex, pub, num=2, den=1, successor=None, alloc_pct=None, re
         effective_date=ex,
         ratio_numerator=num, ratio_denominator=den,
         demerger_allocation_pct=alloc_pct,
-        successor_instrument_id=successor, revision_id=f"v{revision}", revision_number=revision)
+        successor_instrument_id=successor, revision_id=f"v{revision}", revision_number=revision,
+        availability_uncertain=False)
 
 
 class TestExtendedCA:
