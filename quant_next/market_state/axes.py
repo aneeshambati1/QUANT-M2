@@ -18,6 +18,7 @@ from uuid import UUID
 
 
 AXES_VERSION = "market-state-axes-v1"
+_MIN_REFERENCE_OBSERVATIONS = 30
 PriceSeries = Sequence[Tuple[date, Decimal]]
 
 
@@ -316,9 +317,10 @@ def compute_market_state_axes(
             candidate = _annualized_vol(daily[end - 20:end])
             if candidate is not None:
                 past_vols.append(candidate)
-        rank = _percentile_rank(current_vol, past_vols)
-        if rank is not None:
-            vol_percentiles.append(rank)
+        if len(past_vols) >= _MIN_REFERENCE_OBSERVATIONS:
+            rank = _percentile_rank(current_vol, past_vols)
+            if rank is not None:
+                vol_percentiles.append(rank)
     if len(vol_percentiles) >= minimum_cross_section:
         stress = median(vol_percentiles)
         vol_stress = AxisEstimate(
@@ -409,7 +411,11 @@ def compute_market_state_axes(
 
     disp_rank = (
         _percentile_rank(cross_dispersion, dispersion_history)
-        if cross_dispersion is not None else None
+        if (
+            cross_dispersion is not None
+            and len(dispersion_history) >= _MIN_REFERENCE_OBSERVATIONS
+        )
+        else None
     )
     if disp_rank is not None and pairwise_corr and len(selected_ids) >= minimum_cross_section:
         corr_mean = sum(pairwise_corr) / len(pairwise_corr)
@@ -457,9 +463,10 @@ def compute_market_state_axes(
             continue
         current_log = log(1.0 + float(amount))
         past_logs = [log(1.0 + float(value)) for value in history if Decimal(value) > 0]
-        rank = _percentile_rank(current_log, past_logs)
-        if rank is not None:
-            turnover_scores.append(rank)
+        if len(past_logs) >= _MIN_REFERENCE_OBSERVATIONS:
+            rank = _percentile_rank(current_log, past_logs)
+            if rank is not None:
+                turnover_scores.append(rank)
 
     delivery_scores = []
     for instrument_id, value in delivery.items():
@@ -470,14 +477,18 @@ def compute_market_state_axes(
         if not 0.0 <= current_delivery <= 100.0:
             continue
         past_delivery = [float(item) for item in history if Decimal("0") <= Decimal(item) <= Decimal("100")]
-        rank = _percentile_rank(current_delivery, past_delivery)
-        if rank is not None:
-            delivery_scores.append(rank)
+        if len(past_delivery) >= _MIN_REFERENCE_OBSERVATIONS:
+            rank = _percentile_rank(current_delivery, past_delivery)
+            if rank is not None:
+                delivery_scores.append(rank)
 
     restriction_universe = set(clean) & set(surveillance.keys())
     restriction_coverage = len(restriction_universe) / max(len(clean), 1)
     if (
-        turnover_scores and delivery_scores and surveillance_coverage_complete
+        len(turnover_scores) >= minimum_cross_section
+        and len(delivery_scores) >= minimum_cross_section
+        and len(restriction_universe) >= minimum_cross_section
+        and surveillance_coverage_complete
         and restriction_coverage >= 0.8
     ):
         turnover_score = median(turnover_scores)
