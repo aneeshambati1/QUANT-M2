@@ -88,7 +88,7 @@ class TestJournalIntegrity:
                 json.dumps(envelope, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
             ).hexdigest()
             with open(p, "a", encoding="utf-8") as handle:
-                handle.write(json.dumps({**envelope, "checksum": checksum}, sort_keys=True) + "\\n")
+                handle.write(json.dumps({**envelope, "checksum": checksum}, sort_keys=True) + "\n")
             with pytest.raises(JournalIntegrityError, match="expected 2"):
                 EventJournal(p)
             assert p.with_suffix(".journal.corrupt").exists()
