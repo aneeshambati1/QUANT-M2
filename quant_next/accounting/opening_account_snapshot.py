@@ -529,6 +529,13 @@ class OpeningAccountSnapshot:
         lot_map = {lot.lot_id: lot for lot in lots}
         if len(lot_map) != len(lots):
             raise OpeningAccountSnapshotError("duplicate tax lot IDs")
+        history_ids = [lot.lot_id for lot in history]
+        if len(set(history_ids)) != len(history_ids):
+            raise OpeningAccountSnapshotError("duplicate acquisition-history lot IDs")
+        if set(history_ids) != set(lot_map):
+            raise OpeningAccountSnapshotError(
+                "acquisition history must cover every tax lot exactly once"
+            )
         if any(item.lot_id not in lot_map for item in disposals):
             raise OpeningAccountSnapshotError("disposal references a tax lot missing from snapshot")
         if len({item.disposal_id for item in disposals}) != len(disposals):
