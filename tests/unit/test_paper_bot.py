@@ -245,3 +245,68 @@ def test_paper_bot_derives_exposure_limits_only_from_independent_risk_authority(
     assert optimizer.max_position_weight == Decimal("0.0495")
     assert optimizer.max_sector_weight == Decimal("0.2475")
     assert optimizer.min_cash_reserve >= Decimal("0.05")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("horizon_sessions", True, "horizon_sessions must be an integer"),
+        ("scenario_count", 10.5, "scenario_count must be an integer"),
+        ("scenario_seed", False, "scenario_seed must be an integer"),
+        ("minimum_calibration_samples", True, "minimum_calibration_samples must be an integer"),
+        ("risk_aversion", Decimal("NaN"), "risk_aversion must be a finite Decimal"),
+        ("cvar_level", Decimal("Infinity"), "cvar_level must be a finite Decimal"),
+        ("maximum_ood_score", Decimal("NaN"), "maximum_ood_score must be a finite Decimal"),
+        ("minimum_order_value", Decimal("Infinity"), "minimum_order_value must be a finite Decimal"),
+        ("max_quote_age", 90, "max_quote_age must be a positive timedelta"),
+    ],
+)
+def test_paper_bot_config_rejects_untyped_or_non_finite_controls(field, value, message):
+    with pytest.raises((TypeError, ValueError), match=message):
+        PaperBotConfig(**{field: value})
+
+
+def test_market_quote_rejects_untyped_symbol_exchange_and_timestamp():
+    security = uuid4()
+    base = dict(
+        security_id=security,
+        symbol="TEST",
+        exchange="NSE",
+        timestamp=datetime(2025, 1, 3, 15, 30, tzinfo=IST),
+        last_price=Decimal("100"),
+        bid=Decimal("99.95"),
+        ask=Decimal("100.05"),
+        volume=1000,
+        volatility=Decimal("0.02"),
+        tick_size=Decimal("0.05"),
+    )
+    with pytest.raises(ValueError, match="symbol is required"):
+        PaperMarketQuote(**{**base, "symbol": 123})
+    with pytest.raises(ValueError, match="exchange is required"):
+        PaperMarketQuote(**{**base, "exchange": None})
+    with pytest.raises(ValueError, match="timezone-aware datetime"):
+        PaperMarketQuote(**{**base, "timestamp": "2025-01-03T15:30:00+05:30"})
+
+
+def test_run_cycle_rejects_malformed_metadata_before_mutating_engine():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+
+    with pytest.raises(ValueError, match="sector_by_security must map UUIDs"):
+        bot.run_cycle(
+            as_of=as_of,
+            quotes=(quote,),
+            forecasts=(forecast,),
+            return_panel=panel,
+            sector_by_security={security_id: False},
+        )
+    with pytest.raises(ValueError, match="tax_cost_rate_on_sales must map UUIDs"):
+        bot.run_cycle(
+            as_of=as_of,
+            quotes=(quote,),
+            forecasts=(forecast,),
+            return_panel=panel,
+            tax_cost_rate_on_sales={security_id: Decimal("NaN")},
+        )
+    assert engine._current_date is None
+    assert engine.portfolio.order_manager.get_active_orders() == []
