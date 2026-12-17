@@ -1,5 +1,5 @@
 """NAV integration tests using a reconstructed point-in-time position map."""
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -189,3 +189,24 @@ def test_nav_requires_effective_date_for_accruals_without_ledger_clock():
     calculator = NAVCalculator(CashLedger(initial_balance=Decimal("1000")), TaxLotLedger())
     with pytest.raises(ValueError, match="effective_date is required"):
         calculator.update_accruals(Decimal("1"), Decimal("2"))
+
+@pytest.mark.parametrize("offset", [-1, 1])
+def test_unclocked_cash_ledger_requires_explicit_positions_for_noncurrent_nav(offset):
+    security = uuid4()
+    today = date.today()
+    cash = CashLedger(initial_balance=Decimal("10000"))
+    lots = TaxLotLedger()
+    lots.acquire(
+        security_id=security,
+        acquisition_date=today,
+        price=Decimal("10"),
+        quantity=Decimal("100"),
+        reference_id=f"unclocked-current-lot-{offset}",
+    )
+    calculator = NAVCalculator(cash, lots)
+
+    with pytest.raises(PositionHistoryIncompleteError, match="differs from the ledger valuation date"):
+        calculator.calculate_nav(
+            as_of=today + timedelta(days=offset),
+            security_prices={security: Decimal("20")},
+        )
