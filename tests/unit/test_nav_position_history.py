@@ -136,3 +136,51 @@ def test_historical_nav_rejects_unverified_position_history():
             security_prices={security: Decimal("20")},
             position_history=history,
         )
+
+def test_historical_nav_uses_only_fee_and_tax_accruals_effective_by_valuation_date():
+    security = uuid4()
+    calculator = NAVCalculator(
+        CashLedger(initial_balance=Decimal("1000"), as_of=date(2024, 6, 1)),
+        TaxLotLedger(),
+    )
+    calculator.update_accruals(
+        Decimal("50"),
+        Decimal("100"),
+        effective_date=date(2024, 6, 1),
+    )
+
+    march = calculator.calculate_nav(
+        as_of=date(2024, 3, 1),
+        security_prices={},
+        position_quantities={},
+    )
+    june = calculator.calculate_nav(
+        as_of=date(2024, 6, 1),
+        security_prices={},
+        position_quantities={},
+    )
+
+    assert march.accrued_fees == Decimal("0")
+    assert march.tax_accruals == Decimal("0")
+    assert march.nav == Decimal("1000")
+    assert june.accrued_fees == Decimal("50")
+    assert june.tax_accruals == Decimal("100")
+    assert june.nav == Decimal("850")
+
+
+def test_nav_accrual_snapshots_validate_values_and_chronology():
+    calculator = NAVCalculator(
+        CashLedger(initial_balance=Decimal("1000"), as_of=date(2024, 6, 1)),
+        TaxLotLedger(),
+    )
+    with pytest.raises(ValueError, match="finite non-negative Decimal"):
+        calculator.update_accruals(
+            Decimal("-1"), Decimal("0"), effective_date=date(2024, 1, 1)
+        )
+    calculator.update_accruals(
+        Decimal("1"), Decimal("2"), effective_date=date(2024, 2, 1)
+    )
+    with pytest.raises(ValueError, match="chronologically"):
+        calculator.update_accruals(
+            Decimal("0"), Decimal("0"), effective_date=date(2024, 1, 31)
+        )
