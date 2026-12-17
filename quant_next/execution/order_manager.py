@@ -157,6 +157,14 @@ class OrderManager:
             if submitted_at.tzinfo is None or submitted_at.utcoffset() is None:
                 raise OrderError("submitted_at must be timezone-aware")
             event_timestamp = submitted_at
+        if (
+            state.created_at.tzinfo is None
+            or state.created_at.utcoffset() is None
+            or event_timestamp < state.created_at
+        ):
+            raise OrderError(
+                "submitted_at cannot precede the order creation timestamp"
+            )
 
         event = OrderSubmittedEvent(
             event_id=uuid4(),
