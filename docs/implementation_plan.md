@@ -2,8 +2,8 @@
 
 **Status:** approved for phased implementation on 16 December 2026; each phase remains gated by its acceptance criteria.  
 **Repository review:** 17 December 2026.  
-**Latest code-tested application head observed:** 821b10bd2c56c925f4f5bb75a511d0350889c069.  
-**Latest full regression evidence observed:** 1,399 passed, 1 skipped; critical risk/execution CI 61 passed (push run `50003425213`, pull-request run `50003415482`).  
+**Latest code-tested application head observed:** a17809046c288e3a4fdeabea3e31fde793fc1ff8.  
+**Latest full regression evidence observed:** 1,417 passed, 1 skipped; critical risk/execution CI 61 passed (push run `50006369813`, pull-request run `50006377306`).  
 **Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
 
 This plan turns the target architecture into an ordered programme. It separates
@@ -16,17 +16,17 @@ research/paper-only throughout this plan.
 
 This is the current verified state, not a declaration that the target programme
 is complete. The latest application-code head has a green full suite and
-critical-safety suite. Later changes are assessed against the exact run SHA. CI evidence applies to the exact code-tested commit
-listed above; later evidence/plan-only edits do not change application logic.
+critical-safety suite. CI evidence applies to the exact code-tested commit
+listed above; documentation-only synchronization commits do not change application logic.
 
 | Workstream | Delivered in repository | Still required before promotion |
 |---|---|---|
 | Operator/runtime | Paper-only `quant-m2-paper` run/status/init/recovery CLI; strict versioned bundle and optional HTTPS provider-normalized endpoint; local order/fill journal and manifest; interrupted-session no-replay gate; explicit active-order cancellation on operator recovery; session reports | Real data/forecast producer, long prospective paper run, complete portfolio snapshot/backup/restore, durable storage beyond bounded Actions artifacts, production monitoring |
 | EOD truth | Local `quant-m2-data` importer for operator-supplied NSE/BSE files; raw archive, stable identity resolution, date quarantine, coverage/run diagnostics | Licensed source rights, official complete session files, delisted/constituent coverage, corporate-action-adjusted history and verified public/ingestion timing |
 | Market feeds | Provider boundary and strict freshness/order/heartbeat/reconnect guard; RSS adapter marked research-only | Licensed quote-grade NSE/BSE market-data provider, exchange timestamps, live feed integration, delivery/surveillance/corporate-action feeds |
-| Accounting/risk | Independent hard RiskAuthority; paper order/fill revalidation; optional local event journal; historical position replay can feed NAV directly through verified PositionHistory | Full cash/position/action snapshot history, durable corporate-action replay, professional tax/fee policy and broker reconciliation, production persistence |
-| State/discovery | Four continuous market-state axes and mechanism/opportunity provenance contracts; legacy execution loop quarantined | PIT feature pipeline, state-to-forecast integration, durable trial/opportunity registry and measured mechanism promotion |
-| Forecasts | Versioned distributional forecast contract, calibration/OOD gates | No model is trained or connected. Need PIT feature snapshots, mature labels, chronological OOF calibration, per-horizon quality evidence and forecast registry |
+| Accounting/risk | Independent hard RiskAuthority; paper order/fill revalidation; optional local event journal; historical position replay can feed NAV through verified PositionHistory; immutable per-session market marks are journaled and restart NAV reconstruction is tested | Complete opening-account/cash/position/action snapshots, durable corporate-action replay, professional tax/fee policy and broker reconciliation, hosted production persistence and backup/restore validation |
+| State/discovery | Four continuous market-state axes and mechanism/opportunity provenance contracts; legacy execution loop quarantined; deterministic point-in-time adjusted-bar features now materialise into the bitemporal PIT feature store | State-to-forecast integration, verified production PIT adjusted-price source and coverage, durable trial/opportunity registry and measured mechanism promotion |
+| Forecasts | Versioned distributional forecast contract, calibration/OOD gates, chronological calibration diagnostics, and a source-attributed PIT feature store/feature-engineering pipeline | No per-stock model is trained or connected. Need a licensed verified feature/label feed, maturity-aware label builder, chronological OOF training/calibration, per-horizon evidence and a versioned forecast registry. Diagnostic calibration reports never approve a model automatically. |
 | Scenarios/optimiser | PIT moving-block bootstrap foundation and shared-capital expected-log-wealth/CVaR prototype; paper runtime uses its targets; paper caps derive only from active hard RiskAuthority limits; no fixed target stock count | Validate dependence/tails on holdouts, stronger solver/convergence/stability tests, production-calibrated forecasts/scenarios, full pending-order/settlement/lot-tax integration |
 | Research/governance | Walk-forward/purging; local append-only SQLite trial ledger; PSR/DSR; CSCV PBO; Hansen SPA stationary-bootstrap diagnostic | Full nested-selection and frozen trial-promotion integration, sealed holdout, Ex-Top-k attribution, dependence-robust empirical validation and prospective paper record |
 | AI | Provider credentials protected from URL leakage; bounded retry/circuit breaker/cache/response size; sentiment range validation; advisory-only | Prompt/model/training provenance, source/quote verification, cost budgets, strict QUANT_ONLY fallback and auditable downstream influence |
