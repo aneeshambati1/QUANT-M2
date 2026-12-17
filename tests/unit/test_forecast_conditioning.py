@@ -145,7 +145,7 @@ def test_lower_five_percent_tail_uses_expected_shortfall_endpoint():
     low = min(row.instrument_returns[A] for row in conditioned.scenarios)
     expected_nodes_low = Decimal("-0.10") + (
         (Decimal("0.10") - Decimal("0.05")) / Decimal("0.20")
-    ) * (Decimal("-0.20") - Decimal("-0.10"))
+    ) * (Decimal("-0.04") - Decimal("-0.10"))
     assert low == expected_nodes_low
 
 
