@@ -162,3 +162,46 @@ def test_computed_features_persist_and_query_through_canonical_pit_store(tmp_pat
         assert all(value.feature_version == pipeline.config.feature_version for value in queried.values())
     finally:
         persistent.close()
+
+
+def test_feature_pipeline_rejects_future_session_even_when_effective_clock_is_stale():
+    instrument = uuid4()
+    rows = _bars(instrument, n=260, public_delay_days=1, ingested_delay_days=1)
+    pipeline = PITFeatureEngineeringPipeline()
+    knowledge_cutoff = rows[-1].system_ingested_at
+    effective_cutoff = rows[-1].effective_at
+
+    baseline = pipeline.compute(
+        rows,
+        knowledge_cutoff=knowledge_cutoff,
+        effective_cutoff=effective_cutoff,
+        mode=TemporalMode.SYSTEM_REPLAY,
+    )
+    last = rows[-1]
+    # Simulate a corrupt provider row whose exchange session is in the future
+    # but whose effective timestamp has incorrectly been backdated.
+    future = PITAdjustedBar(
+        instrument_id=last.instrument_id,
+        session_date=last.session_date + timedelta(days=1),
+        adjusted_close=Decimal("999999"),
+        traded_price=Decimal("999999"),
+        volume=999999,
+        currency=last.currency,
+        effective_at=last.effective_at,
+        public_available_at=last.public_available_at,
+        system_ingested_at=last.system_ingested_at,
+        source_id=last.source_id,
+        source_hash=hashlib.sha256(b"future-session-fixture").hexdigest(),
+        adjustment_basis_id=last.adjustment_basis_id,
+    )
+    with_future = pipeline.compute(
+        [*rows, future],
+        knowledge_cutoff=knowledge_cutoff,
+        effective_cutoff=effective_cutoff,
+        mode=TemporalMode.SYSTEM_REPLAY,
+    )
+
+    assert [item.value for item in with_future] == [item.value for item in baseline]
+    assert {item.input_snapshot_id for item in with_future} == {
+        item.input_snapshot_id for item in baseline
+    }
