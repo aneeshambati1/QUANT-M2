@@ -16,7 +16,7 @@ research/paper-only throughout this plan.
 
 This is the current verified state, not a declaration that the target programme
 is complete. The latest application-code head has a green full suite and
-critical-safety suite. CI evidence applies to the exact code-tested commit
+critical-safety suite. Pending sell reservations and fail-closed historical NAV quantity selection are included in this evidence. CI evidence applies to the exact code-tested commit
 listed above. The current head also repairs opening-account snapshot validation
 and rejects future exchange-session bars even when their fact effective clock is
 incorrectly backdated.
