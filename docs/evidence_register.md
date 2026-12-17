@@ -4,7 +4,7 @@ Last reviewed: 2026-12-17
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `718adfd7f0ec3180885a88af8b5761bede1d7ad3`
+Latest code-tested head: `4ebd9de7ccf13bfd1c7b5c30fc9683c84adb5ad5`
 
 ## Evidence policy
 
@@ -20,16 +20,16 @@ Latest code-tested head: `718adfd7f0ec3180885a88af8b5761bede1d7ad3`
 
 <badge color="success">Latest full suite passed</badge>
 
-At code head `718adfd7f0ec3180885a88af8b5761bede1d7ad3`, GitHub Actions push run [`50084686216`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50084686216) completed successfully on 17 December 2026:
+At code head `4ebd9de7ccf13bfd1c7b5c30fc9683c84adb5ad5`, GitHub Actions push run [`50085026374`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50085026374) completed successfully on 17 December 2026:
 
-- Full regression suite: **1,534 passed, 1 skipped**.
+- Full regression suite: **1,536 passed, 1 skipped**.
 - Critical risk/execution regression job: **62 passed**.
 - Pending sell orders reserve owned inventory; multiple sells cannot collectively oversell a position.
 - Historical NAV fails closed when current mutable tax lots would be used for a date before the cash ledger's configured valuation date.
 - NAV fee/tax accrual snapshots are effective-dated; undated accruals require a configured cash-ledger valuation date or an explicit date.
 - Event-store fills are converted to the configured exchange session timezone (Asia/Kolkata by default); naive timestamps require an explicit broker trade-date override.
 - Position-history fill/action records and coverage attestations reject malformed IDs, non-finite quantities/ratios, invalid sequence numbers and untyped verification flags.
-- First paper-account initialization now preflights credentials, HTTPS endpoints, calendar attestation/configuration and a successful calendar download before creating account state.
+- First paper-account initialization preflights credentials, HTTPS endpoints, calendar attestation/configuration and a successful calendar download before creating account state; workflow-order regressions are tested.
 
 
 This tested head includes the prior risk/order-authorization, PIT security and ingestion, accounting/tax, market-state and paper-runtime regressions, plus:
@@ -79,7 +79,7 @@ These are synthetic/unit/integration validation results. They do not establish l
 | Market feed validation boundary | `ProductionFeedAdapter` rejects stale/future/naive, invalid, duplicate and out-of-order ticks, tracks monotonic heartbeat, applies tick-rate limits and bounded reconnect attempts | Guard only; no licensed NSE/BSE quote-grade feed is configured. NSE RSS is explicitly research-only and timestamps local receipt, not exchange event time. |
 | AI provider transport | Gemini key is sent in `x-goog-api-key` header; bounded retry/circuit breaker/response size/cache; invalid or out-of-range sentiment rejected | No source verification, model/training provenance, token-cost budget or QUANT_ONLY fallback yet. |
 | Paper optimizer constraints | No fixed default stock-count cap; paper optimizer derives position, sector, gross-exposure/cash constraints from active independent RiskAuthority hard limits and fails closed if required policy is missing | Research solver remains bounded coordinate search; default risk policy is a placeholder requiring separate review/approval, not permission for real-money use. |
-| CI and hygiene | Separate safety and full-suite GitHub Actions jobs; repaired reported committed indentation artifact; zero-trade runner and ResourceWarning regression tests corrected | Latest exact-head CI green: 1,534 passed, 1 skipped; 62 critical risk/execution tests passed. Further package/config/legacy cleanup remains. |
+| CI and hygiene | Separate safety and full-suite GitHub Actions jobs; repaired reported committed indentation artifact; zero-trade runner and ResourceWarning regression tests corrected | Latest exact-head CI green: 1,536 passed, 1 skipped; 62 critical risk/execution tests passed. Further package/config/legacy cleanup remains. |
 
 
 | Session-recovery safety | Manifest records running/completed/failed/acknowledged attempt state; duplicate replay is blocked after an interrupted attempt; operator acknowledgement checks journal reconciliation and event-delivery failures; active paper orders require explicit cancellation; persistent risk halt remains independent; cancellation events use timezone-aware UTC timestamps | Tests cover unresolved attempt blocking, no-replay acknowledgement, active-order cancellation and halt preservation. Operator must manually review partial session effects; this does not create a complete portfolio snapshot. |
