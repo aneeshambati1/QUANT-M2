@@ -95,10 +95,10 @@ class PITFeatureForecastBuilder:
             raise TypeError("feature_store must be a PITFeatureStore")
         if not isinstance(forecaster, PITDistributionalForecaster):
             raise TypeError("forecaster must be a PITDistributionalForecaster")
-        if tuple(forecaster.point_model.feature_names) != _REQUIRED_FEATURES:
+        if tuple(forecaster.point_model.feature_names) != tuple(sorted(_REQUIRED_FEATURES)):
             raise ValueError(
                 "forecast builder requires the canonical five-feature schema "
-                f"{_REQUIRED_FEATURES}; model has {forecaster.point_model.feature_names}"
+                f"{tuple(sorted(_REQUIRED_FEATURES))}; model has {forecaster.point_model.feature_names}"
             )
         self.feature_store = feature_store
         self.forecaster = forecaster
