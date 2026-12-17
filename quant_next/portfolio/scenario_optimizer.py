@@ -25,6 +25,17 @@ _ZERO = Decimal("0")
 _EPSILON = Decimal("0.0000000001")
 
 
+def _require_decimal(name: str, value: Decimal, *, minimum=None, maximum=None, strict_minimum=False):
+    if not isinstance(value, Decimal) or not value.is_finite():
+        raise ValueError(f"{name} must be a finite Decimal")
+    if minimum is not None:
+        if value <= minimum if strict_minimum else value < minimum:
+            qualifier = "greater than" if strict_minimum else "at least"
+            raise ValueError(f"{name} must be {qualifier} {minimum}")
+    if maximum is not None and value > maximum:
+        raise ValueError(f"{name} must be at most {maximum}")
+
+
 def _compound_returns(values: Tuple[Decimal, ...]) -> Decimal:
     growth = Decimal("1")
     for value in values:
@@ -49,8 +60,10 @@ class JointReturnScenario:
     path_instrument_returns: Tuple[Mapping[UUID, Decimal], ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.scenario_id.strip():
+        if not isinstance(self.scenario_id, str) or not self.scenario_id.strip():
             raise ValueError("scenario_id is required")
+        if not isinstance(self.instrument_returns, Mapping):
+            raise TypeError("instrument_returns must be a mapping")
         if (
             not isinstance(self.probability, Decimal)
             or not self.probability.is_finite()
@@ -133,14 +146,18 @@ class JointScenarioSet:
     scenarios: Tuple[JointReturnScenario, ...]
 
     def __post_init__(self) -> None:
-        if self.cutoff_at.tzinfo is None or self.cutoff_at.utcoffset() is None:
+        if not isinstance(self.scenario_set_id, UUID):
+            raise TypeError("scenario_set_id must be a UUID")
+        if not isinstance(self.cutoff_at, datetime) or self.cutoff_at.tzinfo is None or self.cutoff_at.utcoffset() is None:
             raise ValueError("scenario cutoff_at must be timezone-aware")
-        if self.horizon_sessions <= 0:
-            raise ValueError("scenario horizon_sessions must be positive")
-        if not self.generator_version.strip() or not self.provenance_ref.strip():
-            raise ValueError("scenario generator version and provenance are required")
-        if not self.scenarios:
-            raise ValueError("at least one joint return scenario is required")
+        if isinstance(self.horizon_sessions, bool) or not isinstance(self.horizon_sessions, int) or self.horizon_sessions <= 0:
+            raise ValueError("scenario horizon_sessions must be a positive integer")
+        if not isinstance(self.generator_version, str) or not self.generator_version.strip():
+            raise ValueError("scenario generator_version is required")
+        if not isinstance(self.provenance_ref, str) or not self.provenance_ref.strip():
+            raise ValueError("scenario provenance_ref is required")
+        if not isinstance(self.scenarios, tuple) or not self.scenarios:
+            raise ValueError("scenarios must be a non-empty tuple")
         ids = [scenario.scenario_id for scenario in self.scenarios]
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate scenario IDs are not allowed")
@@ -176,16 +193,15 @@ class PortfolioCandidate:
     annual_occupation_drag_rate: Decimal = Decimal("0")
 
     def __post_init__(self) -> None:
-        if not self.sector.strip():
+        if not isinstance(self.forecast, DistributionalForecast):
+            raise TypeError("forecast must be a DistributionalForecast")
+        if not isinstance(self.sector, str) or not self.sector.strip():
             raise ValueError("sector is required; use an explicit UNKNOWN label if needed")
-        if not Decimal("0") <= self.current_weight <= Decimal("1"):
-            raise ValueError("current_weight must be in [0, 1]")
-        if not Decimal("0") < self.max_weight <= Decimal("1"):
-            raise ValueError("max_weight must be in (0, 1]")
-        if not Decimal("0") <= self.tax_cost_rate_on_sales <= Decimal("1"):
-            raise ValueError("tax_cost_rate_on_sales must be in [0, 1]")
-        if not Decimal("0") <= self.annual_occupation_drag_rate <= Decimal("1"):
-            raise ValueError("annual_occupation_drag_rate must be in [0, 1]")
+        _require_decimal("current_weight", self.current_weight, minimum=Decimal("0"), maximum=Decimal("1"))
+        _require_decimal("max_weight", self.max_weight, minimum=Decimal("0"), maximum=Decimal("1"), strict_minimum=True)
+        _require_decimal("tax_cost_rate_on_sales", self.tax_cost_rate_on_sales, minimum=Decimal("0"), maximum=Decimal("1"))
+        _require_decimal("annual_occupation_drag_rate", self.annual_occupation_drag_rate, minimum=Decimal("0"), maximum=Decimal("1"))
+        object.__setattr__(self, "sector", self.sector.strip())
 
     @property
     def instrument_id(self) -> UUID:
@@ -246,32 +262,32 @@ class ScenarioPortfolioOptimizer:
         ),
         iterations_per_step: int = 2,
     ) -> None:
-        if not Decimal("0") <= min_cash_reserve < Decimal("1"):
+        _require_decimal("min_cash_reserve", min_cash_reserve, minimum=Decimal("0"), maximum=Decimal("1"))
+        if min_cash_reserve == Decimal("1"):
             raise ValueError("min_cash_reserve must be in [0, 1)")
-        if max_sector_weight is not None and not Decimal("0") < max_sector_weight <= Decimal("1"):
-            raise ValueError("max_sector_weight must be None or in (0, 1]")
-        if max_position_weight is not None and not Decimal("0") < max_position_weight <= Decimal("1"):
-            raise ValueError("max_position_weight must be None or in (0, 1]")
+        if max_sector_weight is not None:
+            _require_decimal("max_sector_weight", max_sector_weight, minimum=Decimal("0"), maximum=Decimal("1"), strict_minimum=True)
+        if max_position_weight is not None:
+            _require_decimal("max_position_weight", max_position_weight, minimum=Decimal("0"), maximum=Decimal("1"), strict_minimum=True)
         if max_positions is not None and (
             isinstance(max_positions, bool)
             or not isinstance(max_positions, int)
             or max_positions < 1
         ):
             raise ValueError("max_positions must be None or a positive integer")
-        if risk_aversion < 0:
-            raise ValueError("risk_aversion cannot be negative")
-        if not Decimal("0") < cvar_level <= Decimal("1"):
-            raise ValueError("cvar_level must be in (0, 1]")
-        if minimum_calibration_samples < 1:
-            raise ValueError("minimum_calibration_samples must be positive")
-        if not Decimal("0") <= maximum_ood_score <= Decimal("1"):
-            raise ValueError("maximum_ood_score must be in [0, 1]")
-        if not step_sizes or any(step <= 0 for step in step_sizes):
-            raise ValueError("step_sizes must contain positive values")
+        _require_decimal("risk_aversion", risk_aversion, minimum=Decimal("0"))
+        _require_decimal("cvar_level", cvar_level, minimum=Decimal("0"), maximum=Decimal("1"), strict_minimum=True)
+        if isinstance(minimum_calibration_samples, bool) or not isinstance(minimum_calibration_samples, int) or minimum_calibration_samples < 1:
+            raise ValueError("minimum_calibration_samples must be a positive integer")
+        _require_decimal("maximum_ood_score", maximum_ood_score, minimum=Decimal("0"), maximum=Decimal("1"))
+        if not isinstance(step_sizes, tuple) or not step_sizes:
+            raise ValueError("step_sizes must be a non-empty tuple")
+        for step in step_sizes:
+            _require_decimal("step_size", step, minimum=Decimal("0"), strict_minimum=True)
         if tuple(sorted(step_sizes, reverse=True)) != step_sizes:
             raise ValueError("step_sizes must be sorted largest-to-smallest")
-        if isinstance(iterations_per_step, bool) or iterations_per_step < 1:
-            raise ValueError("iterations_per_step must be positive")
+        if isinstance(iterations_per_step, bool) or not isinstance(iterations_per_step, int) or iterations_per_step < 1:
+            raise ValueError("iterations_per_step must be a positive integer")
 
         self.min_cash_reserve = min_cash_reserve
         self.max_sector_weight = max_sector_weight
