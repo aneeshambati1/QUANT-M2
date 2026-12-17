@@ -279,8 +279,33 @@ class EventStore:
                 )
             
             order_state = self._order_states[event.order_id]
-            
-            if event.event_type == EventType.FILL_RECEIVED:
+
+            if event.event_type == EventType.ORDER_SUBMITTED:
+                if not isinstance(event, OrderSubmittedEvent):
+                    raise ExecutionError("ORDER_SUBMITTED must use OrderSubmittedEvent")
+                if order_state.status != OrderStatus.CREATED:
+                    raise ExecutionError(
+                        f"Cannot submit order in status {order_state.status.value}"
+                    )
+                created_timestamp = order_state.created_at
+                created_aware = (
+                    created_timestamp.tzinfo is not None
+                    and created_timestamp.utcoffset() is not None
+                )
+                submitted_aware = (
+                    event.timestamp.tzinfo is not None
+                    and event.timestamp.utcoffset() is not None
+                )
+                if created_aware != submitted_aware:
+                    raise ExecutionError(
+                        "Submission timestamp timezone awareness must match order creation"
+                    )
+                if event.timestamp < created_timestamp:
+                    raise ExecutionError(
+                        "Submission timestamp cannot precede order creation"
+                    )
+
+            elif event.event_type == EventType.FILL_RECEIVED:
                 if order_state.status not in {
                     OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED
                 }:
