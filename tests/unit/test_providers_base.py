@@ -45,7 +45,7 @@ class TestCorporateActionFactor:
         ca = CorporateActionEvent(
             exchange=ExchangeCode.NSE, symbol="INFY", isin="INE009A01021",
             action_type="SPLIT", ex_date=date(2024, 3, 1), record_date=date(2024, 3, 2),
-            announcement_date=date(2024, 1, 15), ratio_numerator=1, ratio_denominator=2,
+            announcement_date=date(2024, 1, 15), ratio_numerator=2, ratio_denominator=1,
         )
         assert ca.price_adjustment_factor == Decimal("0.5")
 
