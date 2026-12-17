@@ -57,12 +57,16 @@ class PaperMarketQuote:
     def __post_init__(self) -> None:
         if not isinstance(self.security_id, UUID):
             raise TypeError("security_id must be a UUID from the PIT security master")
-        if not self.symbol or not self.symbol.strip():
+        if not isinstance(self.symbol, str) or not self.symbol.strip():
             raise ValueError("symbol is required")
-        if not self.exchange or not self.exchange.strip():
+        if not isinstance(self.exchange, str) or not self.exchange.strip():
             raise ValueError("exchange is required")
-        if self.timestamp.tzinfo is None or self.timestamp.utcoffset() is None:
-            raise ValueError("quote timestamp must be timezone-aware")
+        if (
+            not isinstance(self.timestamp, datetime)
+            or self.timestamp.tzinfo is None
+            or self.timestamp.utcoffset() is None
+        ):
+            raise ValueError("quote timestamp must be a timezone-aware datetime")
         for name, value in (
             ("last_price", self.last_price),
             ("bid", self.bid),
@@ -111,27 +115,45 @@ class PaperBotConfig:
     minimum_order_value: Decimal = Decimal("1000")
 
     def __post_init__(self) -> None:
-        if self.horizon_sessions <= 0:
+        for name, value in (
+            ("horizon_sessions", self.horizon_sessions),
+            ("scenario_count", self.scenario_count),
+            ("block_length", self.block_length),
+            ("minimum_history_sessions", self.minimum_history_sessions),
+            ("scenario_seed", self.scenario_seed),
+            ("minimum_calibration_samples", self.minimum_calibration_samples),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
+        if self.horizon_sessions < 1:
             raise ValueError("horizon_sessions must be positive")
-        if self.scenario_count <= 0 or self.block_length <= 0:
+        if self.scenario_count < 1 or self.block_length < 1:
             raise ValueError("scenario_count and block_length must be positive")
         if self.minimum_history_sessions < self.block_length:
             raise ValueError("minimum history must be at least the block length")
         if self.scenario_seed < 0:
             raise ValueError("scenario_seed must be non-negative")
+        if self.minimum_calibration_samples < 1:
+            raise ValueError("minimum_calibration_samples must be positive")
         for name, value in (
             ("max_quote_age", self.max_quote_age),
             ("max_forecast_age", self.max_forecast_age),
             ("max_panel_age", self.max_panel_age),
         ):
-            if value <= timedelta(0):
-                raise ValueError(f"{name} must be positive")
+            if not isinstance(value, timedelta) or value <= timedelta(0):
+                raise ValueError(f"{name} must be a positive timedelta")
+        for name, value in (
+            ("risk_aversion", self.risk_aversion),
+            ("cvar_level", self.cvar_level),
+            ("maximum_ood_score", self.maximum_ood_score),
+            ("minimum_order_value", self.minimum_order_value),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"{name} must be a finite Decimal")
         if self.risk_aversion < 0:
             raise ValueError("risk_aversion cannot be negative")
         if not Decimal("0") < self.cvar_level <= _ONE:
             raise ValueError("cvar_level must be in (0, 1]")
-        if self.minimum_calibration_samples < 1:
-            raise ValueError("minimum_calibration_samples must be positive")
         if not Decimal("0") <= self.maximum_ood_score <= _ONE:
             raise ValueError("maximum_ood_score must be in [0, 1]")
         if self.minimum_order_value < 0:
@@ -269,15 +291,42 @@ class PaperTradingBot:
         different from buying. New candidates default to zero incremental
         tax-on-sale cost until they become holdings.
         """
-        if as_of.tzinfo is None or as_of.utcoffset() is None:
-            raise PaperBotCycleRejected("as_of must be timezone-aware")
+        if (
+            not isinstance(as_of, datetime)
+            or as_of.tzinfo is None
+            or as_of.utcoffset() is None
+        ):
+            raise PaperBotCycleRejected("as_of must be a timezone-aware datetime")
+        if not isinstance(return_panel, PITHistoricalReturnPanel):
+            raise TypeError("return_panel must be a PITHistoricalReturnPanel")
+        if not isinstance(quotes, (tuple, list)) or not quotes:
+            raise PaperBotCycleRejected("quotes must be a non-empty sequence")
+        if not isinstance(forecasts, (tuple, list)) or not forecasts:
+            raise PaperBotCycleRejected("forecasts must be a non-empty sequence")
+        if sector_by_security is not None:
+            if not isinstance(sector_by_security, Mapping):
+                raise TypeError("sector_by_security must be a mapping")
+            if any(
+                not isinstance(key, UUID) or not isinstance(value, str) or not value.strip()
+                for key, value in sector_by_security.items()
+            ):
+                raise ValueError("sector_by_security must map UUIDs to non-empty strings")
+        if tax_cost_rate_on_sales is not None:
+            if not isinstance(tax_cost_rate_on_sales, Mapping):
+                raise TypeError("tax_cost_rate_on_sales must be a mapping")
+            if any(
+                not isinstance(key, UUID)
+                or not isinstance(value, Decimal)
+                or not value.is_finite()
+                or not Decimal("0") <= value <= _ONE
+                for key, value in tax_cost_rate_on_sales.items()
+            ):
+                raise ValueError("tax_cost_rate_on_sales must map UUIDs to finite rates in [0, 1]")
         trade_date = as_of.date()
         if self._last_cycle_date is not None and trade_date <= self._last_cycle_date:
             raise PaperBotCycleRejected(
                 f"duplicate or out-of-order paper cycle: {trade_date}"
             )
-        if not isinstance(return_panel, PITHistoricalReturnPanel):
-            raise TypeError("return_panel must be a PITHistoricalReturnPanel")
         panel_age = as_of - return_panel.cutoff_at
         if panel_age < timedelta(0) or panel_age > self.config.max_panel_age:
             raise PaperBotCycleRejected("PIT return panel is from the future or is stale")
