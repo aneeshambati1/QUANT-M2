@@ -385,6 +385,14 @@ class CashLedger:
     def _record_transaction(self, transaction: CashTransaction) -> CashTransaction:
         """Record a transaction, update position, and return the immutable
         transaction actually appended to history (with running balance)."""
+        if not isinstance(transaction.amount, Decimal) or not transaction.amount.is_finite():
+            raise ValueError("cash transaction amount must be a finite Decimal")
+        if transaction.amount == 0:
+            raise ValueError("cash transaction amount cannot be zero")
+        if type(transaction.transaction_date) is not date or type(transaction.settlement_date) is not date:
+            raise TypeError("cash transaction and settlement dates must be datetime.date values")
+        if transaction.settlement_date < transaction.transaction_date:
+            raise ValueError("settlement_date cannot precede transaction_date")
         # Calculate running balance
         if self._transactions:
             prev_balance = self._transactions[-1].running_balance
