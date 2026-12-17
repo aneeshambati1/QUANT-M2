@@ -2,8 +2,8 @@
 
 **Status:** approved for phased implementation on 16 December 2026; each phase remains gated by its acceptance criteria.  
 **Repository review:** 17 December 2026.  
-**Latest code-tested application head observed:** 10e712153c17ee031f808732a7ad6f36d07e5efc.  
-**Latest full regression evidence observed:** 1,260 passed, 1 skipped; critical risk/execution CI 61 passed (run `49912556009`).  
+**Latest code-tested application head observed:** 1ba4490f9e5382126d8c61cd0743fb515048915b.  
+**Latest full regression evidence observed:** 1,379 passed, 1 skipped; critical risk/execution CI 61 passed (push run `49996142414`, pull-request run `49996147052`).  
 **Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
 
 This plan turns the target architecture into an ordered programme. It separates

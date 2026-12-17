@@ -19,7 +19,7 @@ This roadmap is a delivery plan, not a claim that the listed capabilities alread
 
 ## Delivery status at 2026-12-16
 
-Latest code-tested head: `53e9d9afb5bbf78b79808b092eabe57a841d8f15`. GitHub Actions push run [`49826918145`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49826918145): **1,203 passed, 1 skipped**; critical risk/execution job passed. This head includes fail-closed discovery/input validation, incumbent identity/mark normalization, legacy exit quarantine, feasible cash-budget arithmetic, deterministic single-instrument candidate allocation, and correct mechanism/opportunity provenance. `main` remains protected at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`.
+Latest code-tested head: `1ba4490f9e5382126d8c61cd0743fb515048915b`. GitHub Actions push run [`49996142414`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49996142414) and pull-request run [`49996147052`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49996147052): **1,379 passed, 1 skipped**; critical risk/execution job **61 passed**. This head includes the unknown-capacity `None` contract correction and explicit synthetic risk fixture. `main` remains protected at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`.
 
 | Stage | Current delivery state |
 |---|---|
@@ -173,13 +173,13 @@ The handoff says this work was written in a Colab cell, but the files were absen
 | D11 pending-buy stub | **Patched and CI-verified:** aggregates active pending buys excluding the order under review. |
 | D12 risk NAV marks | **Patched and CI-verified:** uses supplied per-security mark map; incomplete valuation fails closed. |
 | D13 halted risk-reducing exits | **Patched and CI-verified:** halt blocks buys; only owned-position sells may proceed. |
-| D14 greedy optimizer | **Still present as diagnostic benchmark only.** It is blocked from default new BUY execution; Stage 5 optimizer is not built. |
+| D14 greedy optimizer | **Still present as diagnostic benchmark only.** A scenario-based shared-capital optimizer now exists as a research-only bounded coordinate-search prototype; it is not a validated canonical allocator and still requires calibrated PIT forecasts plus verified correlated scenarios. |
 | D15 fixed 55/30/15 buckets | **Quarantined by default:** legacy bucket loop does not submit orders unless explicitly enabled for a research fixture. |
 | D16 incomplete state axes | **Partial:** continuous axes and aggregate missingness are implemented; real feeders and orchestrator integration remain. |
 | D17 parser correctness | **NSE parser fixes retained; BSE adapter aligned structurally and fixture-tested.** Real exchange files remain unverified. |
 | D18 ingestion persistence | **Patched and CI-verified structurally:** persistent EOD and ingestion run metadata; BSE local ingest is now wired. |
 | D19 legacy bi-temporal facade | **Canonical PIT replacement exists; legacy facade/callers remain pending migration.** |
-| D20 Gemini key in URL | Open; Stage 7. |
+| D20 Gemini key in URL | **Fixed on this branch and CI-verified:** Gemini credentials travel in the `x-goog-api-key` header, not the URL; provider tests cover header transport and resilience. |
 | D21 uncalibrated edge to optimizer | **Default new-risk path blocked:** raw `estimated_edge` remains diagnostic until calibrated forecasts feed Stage 5. |
 | D22 multiple tax paths | **Partial, with explicit boundaries:** legacy per-trade P&L output is a diagnostic estimate, has no assumed surcharge by default, supports fill-reference idempotency and lot-specific grandfathering FMV, and exposes a strict full-FY API backed by PolicyDrivenTaxCalculator. Accepted execution sells can be projected into realized P&L from already-booked disposal records. Legacy compatibility callers remain; policy-driven tax is not yet integrated across all backtest/P&L consumers. |
 | D23 simulator RNG/defaults/fees | **Partially patched:** deterministic default RNG and explicit liquidity inputs; fee calculation remains simplified and statutory schedule is unverified/not contract-note reconciled. |

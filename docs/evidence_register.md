@@ -4,7 +4,7 @@ Last reviewed: 2026-12-17
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `10e712153c17ee031f808732a7ad6f36d07e5efc`
+Latest code-tested head: `1ba4490f9e5382126d8c61cd0743fb515048915b`
 
 ## Evidence policy
 
@@ -20,11 +20,13 @@ Latest code-tested head: `10e712153c17ee031f808732a7ad6f36d07e5efc`
 
 <badge color="success">Full suite passed</badge>
 
-At code head `3c65d0b8502df7dc829687ef1c98c3ef7cb8732b`, GitHub Actions push run [`49910762074`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49910762074) completed successfully:
+At code head `1ba4490f9e5382126d8c61cd0743fb515048915b`, both GitHub Actions push run [`49996142414`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49996142414) and pull-request run [`49996147052`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49996147052) completed successfully:
 
-- Full regression suite: **1,256 passed, 1 skipped**.
+- Full regression suite: **1,379 passed, 1 skipped**.
 - Critical risk/execution regression job: **61 passed**.
-- The tested head includes the operational paper-bot CLI, local NSE/BSE EOD ingestion and coverage CLI, Gemini credential/header hardening and bounded provider resilience, strict feed-data validation, legacy trading-loop quarantine, removal of arbitrary paper position-count limits, and a direct verified-position-history-to-NAV API.
+- Unknown opportunity capacity is represented as `None` and serializes as JSON `null`; zero is no longer used as a sentinel.
+- The synthetic end-to-end order/fill test uses a test-only 10% per-name hard limit to exercise the paper execution path. Production `DefaultLimits` remain unchanged at 5%.
+- No live broker route is enabled. CI establishes structural behavior only.
 
 The run includes the prior clipped-order, pending-buy, NAV-mark, halt-exit, deterministic-paper-simulation, PIT, BSE-ingestion, universe, market-state, forecast-contract, fee-schedule, fill-metadata, accounting-reconciliation, and tax-policy registry/store regressions, plus the new security/feed/CLI/PIT NAV integration tests.
 
