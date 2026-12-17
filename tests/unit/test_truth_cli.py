@@ -768,7 +768,7 @@ def test_download_nse_range_cli_requires_attestation_and_emits_archive_hashes(tm
         )
     monkeypatch.setattr(NSEArchiveDownloader, "download_sessions", fake_download_sessions)
     holidays = tmp_path / "holidays.csv"
-    holidays.write_text("holiday_date\\n2023-12-25\\n", encoding="utf-8")
+    holidays.write_text("holiday_date\n2023-12-25\n", encoding="utf-8")
     output = tmp_path / "download.json"
 
     common = [
@@ -809,7 +809,7 @@ def test_download_nse_range_cli_reports_failed_dates_with_nonzero_exit(tmp_path,
         )
     monkeypatch.setattr(NSEArchiveDownloader, "download_sessions", fake_download_sessions)
     holidays = tmp_path / "holidays.csv"
-    holidays.write_text("holiday_date\\n", encoding="utf-8")
+    holidays.write_text("holiday_date\n", encoding="utf-8")
     rc = main([
         "download-nse-range",
         "--start-date", "2024-01-01",
