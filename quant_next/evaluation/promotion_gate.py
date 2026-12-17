@@ -273,8 +273,16 @@ def assess_promotion_evidence(
     top_k = {row.k for row in evidence.top_k_attribution}
     if top_k != {1, 5, 10}:
         reasons.append("Ex-Top-1/5/10 attribution is incomplete")
+    elif any(
+        row.observation_count != evidence.observation_count
+        for row in evidence.top_k_attribution
+    ):
+        reasons.append(
+            "Ex-Top-1/5/10 attribution observation counts do not match "
+            "the evaluation sample"
+        )
     else:
-        passed.append("Ex-Top-1/5/10 attribution supplied")
+        passed.append("Ex-Top-1/5/10 attribution supplied for the full evaluation sample")
 
     if evidence.holdout_reused:
         reasons.append("sealed holdout has been reused")
