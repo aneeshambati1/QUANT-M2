@@ -40,7 +40,7 @@ Create a JSON file with this top-level shape:
 
 Each quote entry must include `security_id`, `symbol`, `exchange`,
 timezone-aware `timestamp`, `last_price`, `bid`, `ask`, integer
-`volume`, decimal `volatility`, and optional `tick_size`.
+`volume`, decimal `volatility`, and the instrument-specific `tick_size` from the PIT security master or trusted quote source. The tick size is mandatory; the runtime does not guess a universal tick value.
 
 Each forecast entry must include the instrument UUID, timezone-aware cutoff,
 model/feature versions, snapshot UUID, data grade, out-of-distribution score,
@@ -87,10 +87,17 @@ python -m quant_next.bot run \
 
 The first invocation creates the paper execution journal and runtime
 manifest. Subsequent sessions must use the same starting cash and the same
-state directory. The runner replays accepted fills from the journal and
-reconstructs pending order metadata after restart. A missing manifest,
-changed starting cash, duplicate session or broken accounting reconciliation
-stops the run rather than guessing.
+state directory. The runner replays accepted order/fill events from the
+journal and reconstructs pending-order metadata and accepted fill projections
+after restart. A missing manifest, changed starting cash, duplicate session
+or broken accounting reconciliation stops the run rather than guessing.
+
+This journal recovery covers account activity represented by journaled
+execution events. It is not a complete backup of externally seeded opening
+positions, opening tax lots, opening cash movements or corporate-action
+deduplication state. Such an account must be restored from an independently
+reconciled opening-account snapshot before running the bot. Do not assume a
+summary/status JSON file can restore these records.
 
 ## 4. Inspect the paper account
 
@@ -117,3 +124,18 @@ input provenance and calendar hash.
   gateway and must not be treated as evidence of live execution quality.
 - This runner has no live broker credentials or live order path. Do not use it
   to trade real money.
+
+## 5. Status reports are not account backups
+
+The engine's `save_state(filepath)` method writes an atomic, checksummed
+operator status report. The report deliberately marks
+`restorable_account_state: false`. It contains counters and summary metrics;
+it does not contain enough information to reconstruct positions, lots, cash
+restrictions, corporate-action references, risk configuration, or input
+provenance. It must never be used as a recovery source.
+
+For a journal-backed paper account, restart from the same execution journal
+and unchanged starting cash. Before operating an account with externally
+seeded holdings or balances, restore and reconcile those opening records from
+a separately governed account-state source. If that complete source is not
+available, do not continue the account as though the missing state were zero.
