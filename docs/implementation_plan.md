@@ -2,8 +2,8 @@
 
 **Status:** approved for phased implementation on 16 December 2026; each phase remains gated by its acceptance criteria.  
 **Repository review:** 17 December 2026.  
-**Latest code-tested application head observed:** 8720f48303afe3687e9b5c7bb03b673ab5192add.  
-**Latest full regression evidence observed:** 1,652 passed, 1 skipped; critical risk/execution CI 86 passed (push run `50100395919`, pull-request run `50100411735`).
+**Latest code-tested application head observed:** 954cc1ff4f42decf9f98ab410ca70556a0d36a4a.  
+**Latest full regression evidence observed:** 1,654 passed, 1 skipped; critical risk/execution CI 87 passed (push run `50101179968`, pull-request run `50101198574`).
 **Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
 
 This plan turns the target architecture into an ordered programme. It separates
@@ -19,7 +19,7 @@ is complete. The latest application-code head has a green full suite and
 critical-safety suite. Historical NAV now fails closed whenever its valuation
 date differs from the ledger clock without explicit point-in-time position
 quantities; paper, risk and daily-MTM paths pass current-session quantities.
-Paper NAV never substitutes cash-only NAV after a valuation exception. Forecast
+Paper NAV never substitutes cash-only NAV after a valuation exception. Daily MTM rejects duplicate/backdated session valuations, and paper valuation marks cannot move backwards. Forecast
 calibration is bound to a single model version and horizon, and market-state
 percentile axes require at least 30 prior reference observations. Pending-sell reservation, fail-closed historical NAV quantities, effective-dated accruals, exchange-local fill-date conversion, strict order creation and broker-fill validation, EventStore-enforced submitted-state and chronological lifecycle transitions, strict paper-order/risk-boundary validation, orphan fill-override rejection, opening-snapshot date/history validation, unsettled-payable NAV reconciliation, read-only point-in-time cash projections, same-session return availability cutoffs (including exchange-timezone conversion and bundle parsing), validated market-state axis contracts, optimizer input validation, and first-paper-account preflight are included in this evidence. CI evidence applies to the exact code-tested commit
 listed above. The current head also repairs opening-account snapshot validation
