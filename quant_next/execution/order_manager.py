@@ -332,7 +332,7 @@ class OrderManager:
         event = OrderRejectedEvent(
             event_id=uuid4(),
             event_type=EventType.ORDER_REJECTED,
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc),
             order_id=order_id,
             security_id=state.security_id,
             sequence_number=0,
