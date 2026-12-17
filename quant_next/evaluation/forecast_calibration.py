@@ -25,12 +25,23 @@ class ForecastCalibrationObservation:
     probability_positive: Decimal
     quantile_values: tuple[Decimal, Decimal, Decimal, Decimal, Decimal]
     realized_return: Decimal
+    horizon_sessions: int
+    model_version: str
 
     def __post_init__(self) -> None:
         if type(self.forecast_date) is not date or type(self.realization_date) is not date:
             raise TypeError("forecast_date and realization_date must be date values")
         if self.realization_date <= self.forecast_date:
             raise ValueError("realization_date must follow forecast_date")
+        from quant_next.discovery.forecast import SUPPORTED_HORIZONS
+        if (
+            isinstance(self.horizon_sessions, bool)
+            or not isinstance(self.horizon_sessions, int)
+            or self.horizon_sessions not in SUPPORTED_HORIZONS
+        ):
+            raise ValueError("horizon_sessions must be a supported integer horizon")
+        if not isinstance(self.model_version, str) or not self.model_version.strip():
+            raise ValueError("model_version must be non-empty")
         for name, value in (
             ("expected_return", self.expected_return),
             ("probability_positive", self.probability_positive),
@@ -94,6 +105,11 @@ def evaluate_forecast_calibration(
         raise ValueError("at least one forecast/outcome observation is required")
     if any(not isinstance(row, ForecastCalibrationObservation) for row in rows):
         raise TypeError("observations must contain ForecastCalibrationObservation values")
+    horizon_versions = {(row.horizon_sessions, row.model_version) for row in rows}
+    if len(horizon_versions) != 1:
+        raise ValueError(
+            "one calibration run must contain a single horizon and model version"
+        )
     if tuple(sorted(rows, key=lambda row: (row.forecast_date, row.realization_date))) != rows:
         raise ValueError("observations must be ordered by forecast_date and realization_date")
     evaluation_start = min(row.forecast_date for row in rows)
@@ -148,6 +164,8 @@ def evaluate_forecast_calibration(
         conformal_interval_coverage=interval_coverage,
         nominal_interval_coverage=nominal_interval_coverage,
         mean_absolute_calibration_error=calibration_error,
+        horizon_sessions=rows[0].horizon_sessions,
+        model_version=rows[0].model_version,
     )
     return ForecastCalibrationReport(
         metrics=metrics,
