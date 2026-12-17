@@ -65,7 +65,7 @@ def test_liquidity_axis_requires_each_historical_reference_and_complete_surveill
         for key in ids
     }
     delivery_history = {
-        key: tuple(Decimal(10 + j * 5) for j in range(40))
+        key: tuple(Decimal(10 + (j % 18) * 5) for j in range(40))
         for key in ids
     }
     surveillance = {key: (i % 5 == 0) for i, key in enumerate(ids)}
