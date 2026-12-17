@@ -30,7 +30,7 @@ class TopKAttribution:
     net_return_after_costs_and_taxes: Decimal
 
     def __post_init__(self) -> None:
-        if isinstance(self.k, bool) or self.k not in (1, 5, 10):
+        if isinstance(self.k, bool) or not isinstance(self.k, int) or self.k not in (1, 5, 10):
             raise ValueError("top-k attribution must be for k=1, 5 or 10")
         if (
             isinstance(self.observation_count, bool)
@@ -78,6 +78,8 @@ class PromotionPolicy:
         _probability("minimum_dsr_probability", self.minimum_dsr_probability)
         _probability("maximum_pbo", self.maximum_pbo)
         _probability("maximum_spa_p_value", self.maximum_spa_p_value)
+        if not isinstance(self.require_verified_pit_source, bool):
+            raise TypeError("require_verified_pit_source must be a boolean")
 
 
 @dataclass(frozen=True)
