@@ -26,6 +26,10 @@ from .forecast_calibration import (
     evaluate_forecast_calibration,
 )
 from .spa_test import SPATestResult, hansen_spa_test
+from .promotion_gate import (
+    PromotionPolicy, PromotionEvidence, PromotionAssessment, TopKAttribution,
+    assess_promotion_evidence,
+)
 from .selection_bias import (
     DeflatedSharpeResult, PBOResult,
     probabilistic_sharpe_ratio, deflated_sharpe_ratio,
@@ -77,6 +81,8 @@ __all__ = [
     'combinatorially_symmetric_cross_validation',
     'SPATestResult',
     'hansen_spa_test',
+    'PromotionPolicy', 'PromotionEvidence', 'PromotionAssessment',
+    'TopKAttribution', 'assess_promotion_evidence',
     'ForecastCalibrationObservation',
     'ForecastCalibrationReport',
     'evaluate_forecast_calibration',
