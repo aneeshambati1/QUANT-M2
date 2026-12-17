@@ -64,6 +64,23 @@ Each quote entry must include `security_id`, `symbol`, `exchange`,
 timezone-aware `timestamp`, `last_price`, `bid`, `ask`, integer
 `volume`, decimal `volatility`, and the instrument-specific `tick_size` from the PIT security master or trusted quote source. The tick size is mandatory; the runtime does not guess a universal tick value.
 
+The operational sample profile also sets `require_market_restrictions: true`.
+Every quote must therefore include a `market_restrictions` object containing
+`trade_date`, `market_status`, `buy_allowed`, `sell_allowed`, `source_ref`,
+and `source_sha256`. Optional fields are `lower_price_band`,
+`upper_price_band`, `auction_only`, and `surveillance_code`.
+
+The restriction snapshot must be normalised from the applicable exchange
+market-status, price-band and surveillance sources for that instrument and
+session. Do not infer permissions from a code label or fill an unknown flag
+with `true`. CLOSED, SUSPENDED and UNKNOWN status, side-specific restrictions,
+auction-only instruments without auction inputs, and reference or modeled
+fill prices outside the supplied bands are rejected. The original source
+reference and SHA-256 are carried into fill event metadata. Vendor-specific
+source mapping and official coverage still require implementation and
+verification; a syntactically valid snapshot is not proof of licence or
+source completeness.
+
 Each forecast entry must include the instrument UUID, timezone-aware cutoff,
 model/feature versions, snapshot UUID, data grade, out-of-distribution score,
 round-trip cost and one or more horizon forecasts. Every horizon needs the
