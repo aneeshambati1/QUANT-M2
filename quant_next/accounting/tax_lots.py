@@ -373,18 +373,55 @@ class TaxLotLedger:
         Must be called BEFORE replaying bonus actions after restart.
         Prevents duplicate bonus lot creation on replay.
         """
+        if not isinstance(snapshot, dict):
+            raise TypeError("bonus-action snapshot must be a dictionary")
         restored = 0
         with self._lock:
             for ref, rec in snapshot.items():
-                payload = (
-                    UUID(rec["security_id"]),
-                    date.fromisoformat(rec["allotment_date"]),
-                    int(rec["ratio_numerator"]),
-                    int(rec["ratio_denominator"]),
-                    Decimal(rec["face_value"]),
-                )
-                lot_ids = [UUID(i) for i in rec.get("lot_ids", [])]
-                self._bonus_refs[ref] = (payload, lot_ids)
+                if not isinstance(ref, str) or not ref.strip():
+                    raise TaxLotError("restored bonus reference must be non-empty")
+                if not isinstance(rec, dict):
+                    raise TaxLotError(f"bonus record {ref!r} must be a dictionary")
+                security_raw = rec.get("security_id")
+                allotment_raw = rec.get("allotment_date")
+                if not isinstance(security_raw, str) or not isinstance(allotment_raw, str):
+                    raise TaxLotError("restored bonus security and allotment date must be strings")
+                try:
+                    security_id = UUID(security_raw)
+                    allotment_date = date.fromisoformat(allotment_raw)
+                except ValueError as exc:
+                    raise TaxLotError("restored bonus security or date is invalid") from exc
+                numerator, denominator = rec.get("ratio_numerator"), rec.get("ratio_denominator")
+                if any(
+                    isinstance(value, bool) or not isinstance(value, int)
+                    or value <= 0
+                    for value in (numerator, denominator)
+                ):
+                    raise TaxLotError("restored bonus ratios must be positive integers")
+                face_raw = rec.get("face_value")
+                if not isinstance(face_raw, str):
+                    raise TaxLotError("restored bonus face_value must be a Decimal string")
+                try:
+                    face_value = Decimal(face_raw)
+                except Exception as exc:
+                    raise TaxLotError("restored bonus face_value is invalid") from exc
+                if not face_value.is_finite() or face_value < 0:
+                    raise TaxLotError("restored bonus face_value must be finite and non-negative")
+                raw_lot_ids = rec.get("lot_ids", [])
+                if not isinstance(raw_lot_ids, list) or any(not isinstance(item, str) for item in raw_lot_ids):
+                    raise TaxLotError("restored bonus lot_ids must be a list of UUID strings")
+                try:
+                    lot_ids = [UUID(item) for item in raw_lot_ids]
+                except ValueError as exc:
+                    raise TaxLotError("restored bonus lot_ids contain an invalid UUID") from exc
+                if len(set(lot_ids)) != len(lot_ids) or any(item not in self._lots for item in lot_ids):
+                    raise TaxLotError("restored bonus lot_ids must be unique existing tax lots")
+                payload = (security_id, allotment_date, numerator, denominator, face_value)
+                restored_record = (payload, lot_ids)
+                existing = self._bonus_refs.get(ref)
+                if existing is not None and existing != restored_record:
+                    raise TaxLotError(f"conflicting restored bonus reference {ref!r}")
+                self._bonus_refs[ref] = restored_record
                 restored += 1
         return restored
 
