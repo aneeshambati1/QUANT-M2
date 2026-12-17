@@ -79,6 +79,11 @@ class DailyMTMCalculator:
         Returns:
             DailyMTMRecord
         """
+        if type(trade_date) is not date:
+            raise TypeError("trade_date must be a datetime.date")
+        if self._mtm_history and trade_date <= self._mtm_history[-1].trade_date:
+            raise ValueError("daily MTM dates must be strictly increasing and unique")
+
         # This calculator advances the simulated book sequentially. Capture
         # the current session's lot quantities explicitly so NAV does not infer
         # historical positions from a mutable ledger with no valuation clock.
