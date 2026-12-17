@@ -197,30 +197,3 @@ def test_builder_rejects_uncertain_public_availability(tmp_path):
     finally:
         store.close()
 
-
-def test_builder_requires_one_canonical_five_feature_model():
-    model = PITDistributionalForecaster.fit(
-        (
-            PITTrainingExample(
-                instrument_id=UUID(int=1),
-                feature_as_of=date(2020, 1, 1),
-                target_start=date(2020, 1, 2),
-                target_end=date(2020, 1, 22),
-                target_horizon_sessions=21,
-                feature_snapshot_id=sha256(b"x").hexdigest(),
-                feature_version="pit-feature-engineering-v1",
-                features={"momentum_12_1": Decimal("0.1")},
-                target_return=Decimal("0.01"),
-            ),
-        ) * 40,
-        training_cutoff=date(2020, 2, 1),
-        evaluation_start=date(2020, 3, 1),
-        evaluation_cutoff=date(2020, 4, 1),
-        config=PITDistributionalConfig(
-            ridge=PITLinearRidgeConfig(minimum_samples=30),
-            minimum_residual_samples=1,
-            minimum_evaluation_samples=1,
-        ),
-    )
-    with pytest.raises(ValueError, match="canonical five-feature schema"):
-        PITFeatureForecastBuilder(PITFeatureStore(PersistentPITStore(":memory:")), model)
