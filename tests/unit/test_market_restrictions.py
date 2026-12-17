@@ -90,6 +90,8 @@ def test_official_buy_and_sell_permissions_are_applied_by_side():
     assert sell["filled"] is True
     assert sell["market_restriction_ref"] == "exchange-circular-fixture"
     assert sell["market_restriction_sha256"] == "b" * 64
+    assert sell["market_restriction_public_available_at"] == "2026-12-17T09:00:00+00:00"
+    assert sell["market_restriction_system_ingested_at"] == "2026-12-17T09:01:00+00:00"
 
 
 def test_auction_only_instrument_requires_auction_execution_data():
