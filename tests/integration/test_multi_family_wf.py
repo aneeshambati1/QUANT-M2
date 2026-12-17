@@ -168,3 +168,35 @@ def test_walk_forward_rejects_invalid_exchange_session_calendar(bad_dates, error
     )
     with pytest.raises(error, match=message):
         validator.run(adjusted_prices={}, universe=set(), all_dates=bad_dates)
+
+def test_walk_forward_constructor_rejects_empty_or_duplicate_families():
+    with pytest.raises(ValueError, match="non-empty sequence"):
+        MultiFamilyWalkForwardValidator(families=[])
+    with pytest.raises(ValueError, match="names must be unique"):
+        MultiFamilyWalkForwardValidator(
+            families=[MomentumFamily(), MomentumFamily()]
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("train_days", 0),
+        ("train_days", True),
+        ("test_days", -1),
+        ("step_days", 0),
+        ("step_days", 1.5),
+    ],
+)
+def test_walk_forward_constructor_rejects_invalid_window_sizes(field, value):
+    kwargs = {field: value}
+    with pytest.raises(ValueError, match=f"{field} must be a positive integer"):
+        MultiFamilyWalkForwardValidator(
+            families=[MomentumFamily()],
+            **kwargs,
+        )
+
+
+def test_walk_forward_constructor_rejects_non_family_values():
+    with pytest.raises(TypeError, match="DiscoveryFamily"):
+        MultiFamilyWalkForwardValidator(families=[object()])
