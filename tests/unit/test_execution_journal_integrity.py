@@ -13,6 +13,7 @@ from quant_next.execution.events import (
     EventType,
     FillReceivedEvent,
     OrderCreatedEvent,
+    OrderSubmittedEvent,
     OrderSide,
     OrderType,
 )
@@ -54,6 +55,14 @@ def test_complete_event_digest_detects_tampered_fill_price(tmp_path):
     store = EventStore(journal_path=str(path))
     order = _create_event()
     store.append(order)
+    store.append(OrderSubmittedEvent(
+        event_id=uuid4(),
+        event_type=EventType.ORDER_SUBMITTED,
+        timestamp=datetime(2026, 12, 17, 10, 0, 30),
+        order_id=order.order_id,
+        security_id=order.security_id,
+        sequence_number=0,
+    ))
     store.append(_fill_event(order))
     store.close()
 
@@ -61,12 +70,12 @@ def test_complete_event_digest_detects_tampered_fill_price(tmp_path):
     connection = sqlite3.connect(path)
     connection.execute("DROP TRIGGER execution_events_no_update")
     row = connection.execute(
-        "SELECT payload_json FROM execution_events WHERE sequence_number = 2"
+        "SELECT payload_json FROM execution_events WHERE sequence_number = 3"
     ).fetchone()
     payload = json.loads(row[0])
     payload["fill_price"]["value"] = "101"
     connection.execute(
-        "UPDATE execution_events SET payload_json = ? WHERE sequence_number = 2",
+        "UPDATE execution_events SET payload_json = ? WHERE sequence_number = 3",
         (json.dumps(payload, sort_keys=True, separators=(",", ":")),),
     )
     connection.commit()
