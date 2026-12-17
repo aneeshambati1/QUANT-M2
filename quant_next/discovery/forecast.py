@@ -64,6 +64,13 @@ class CalibrationMetrics:
     mean_absolute_calibration_error: Optional[Decimal] = None
 
     def __post_init__(self) -> None:
+        for name, value in (
+            ("training_cutoff", self.training_cutoff),
+            ("evaluation_start", self.evaluation_start),
+            ("evaluation_end", self.evaluation_end),
+        ):
+            if type(value) is not date:
+                raise TypeError(f"{name} must be a datetime.date")
         if isinstance(self.sample_count, bool) or not isinstance(self.sample_count, int) or self.sample_count < 0:
             raise ValueError("sample_count must be a non-negative integer")
         if not isinstance(self.calibrated, bool):
@@ -121,8 +128,10 @@ class DurationDistribution:
         if self.expected_sessions <= 0:
             raise ValueError("expected duration must be positive")
         p = self.probability_thesis_invalidated_before_horizon
-        if p is not None and not Decimal("0") <= p <= Decimal("1"):
-            raise ValueError("invalidation probability must be in [0, 1]")
+        if p is not None:
+            _require_finite_decimal("invalidation probability", p)
+            if not Decimal("0") <= p <= Decimal("1"):
+                raise ValueError("invalidation probability must be in [0, 1]")
 
 
 @dataclass(frozen=True)
@@ -141,8 +150,20 @@ class HorizonForecast:
     right_tail_threshold: Optional[Decimal] = None
 
     def __post_init__(self) -> None:
-        if self.horizon_sessions not in SUPPORTED_HORIZONS:
+        if (
+            isinstance(self.horizon_sessions, bool)
+            or not isinstance(self.horizon_sessions, int)
+            or self.horizon_sessions not in SUPPORTED_HORIZONS
+        ):
             raise ValueError(f"unsupported forecast horizon: {self.horizon_sessions}")
+        if not isinstance(self.quantiles, tuple) or any(
+            not isinstance(point, QuantileEstimate) for point in self.quantiles
+        ):
+            raise TypeError("quantiles must be a tuple of QuantileEstimate values")
+        if not isinstance(self.duration, DurationDistribution):
+            raise TypeError("duration must be a DurationDistribution")
+        if self.calibration is not None and not isinstance(self.calibration, CalibrationMetrics):
+            raise TypeError("calibration must be CalibrationMetrics or None")
         for name, value in (
             ("expected_return", self.expected_return),
             ("median_return", self.median_return),
@@ -196,9 +217,17 @@ class DistributionalForecast:
     forecast_id: UUID = field(default_factory=uuid4)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.instrument_id, UUID) or not isinstance(self.snapshot_id, UUID):
-            raise TypeError("forecast instrument_id and snapshot_id must be UUIDs")
-        if self.cutoff_at.tzinfo is None or self.cutoff_at.utcoffset() is None:
+        if (
+            not isinstance(self.instrument_id, UUID)
+            or not isinstance(self.snapshot_id, UUID)
+            or not isinstance(self.forecast_id, UUID)
+        ):
+            raise TypeError("forecast, instrument and snapshot IDs must be UUIDs")
+        if (
+            not isinstance(self.cutoff_at, datetime)
+            or self.cutoff_at.tzinfo is None
+            or self.cutoff_at.utcoffset() is None
+        ):
             raise ValueError("forecast cutoff_at must be timezone-aware")
         if not isinstance(self.model_version, str) or not self.model_version.strip():
             raise ValueError("model_version must be non-empty")
@@ -212,8 +241,10 @@ class DistributionalForecast:
             raise ValueError("out_of_distribution_score must be in [0, 1]")
         if self.estimated_round_trip_cost < 0:
             raise ValueError("estimated_round_trip_cost cannot be negative")
-        if not self.horizons:
-            raise ValueError("at least one horizon forecast is required")
+        if not isinstance(self.horizons, tuple) or not self.horizons:
+            raise ValueError("horizons must be a non-empty tuple")
+        if any(not isinstance(item, HorizonForecast) for item in self.horizons):
+            raise TypeError("horizons must contain HorizonForecast values")
         ordered = tuple(sorted(self.horizons, key=lambda item: item.horizon_sessions))
         if ordered != self.horizons:
             raise ValueError("horizons must be sorted ascending")
@@ -227,10 +258,17 @@ class DistributionalForecast:
                 raise ValueError(
                     "calibration evaluation window must end before the forecast cutoff date"
                 )
-        if any(not trigger.strip() for trigger in self.invalidation_triggers):
-            raise ValueError("invalidation triggers cannot be blank")
+        if not isinstance(self.invalidation_triggers, tuple):
+            raise TypeError("invalidation_triggers must be a tuple")
+        if any(
+            not isinstance(trigger, str) or not trigger.strip()
+            for trigger in self.invalidation_triggers
+        ):
+            raise ValueError("invalidation triggers must be non-empty strings")
 
     def horizon(self, sessions: int) -> HorizonForecast:
+        if isinstance(sessions, bool) or not isinstance(sessions, int):
+            raise TypeError("sessions must be an integer")
         for item in self.horizons:
             if item.horizon_sessions == sessions:
                 return item
@@ -258,8 +296,8 @@ class DistributionalForecast:
         ):
             if not isinstance(value, Decimal) or not value.is_finite() or not Decimal("0") <= value <= Decimal("1"):
                 raise ValueError(f"{name} must be a finite Decimal in [0, 1]")
-        if self.data_grade is ForecastDataGrade.UNVERIFIED:
-            return False, "data grade is unverified"
+        if self.data_grade is not ForecastDataGrade.VERIFIED_PIT:
+            return False, "allocation requires verified point-in-time data"
         if self.out_of_distribution_score > maximum_ood_score:
             return False, "forecast is outside the configured training-distribution tolerance"
         item = self.horizon(sessions)
