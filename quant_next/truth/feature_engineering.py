@@ -203,7 +203,13 @@ class PITFeatureEngineeringPipeline:
 
         grouped: dict[UUID, list[PITAdjustedBar]] = {}
         for row in rows:
-            if row.effective_at <= effective_cutoff and self._eligible(row, knowledge_cutoff, mode):
+            # A stale/incorrect effective_at must never make a future exchange
+            # session eligible. Enforce both the session clock and fact clock.
+            if (
+                row.session_date <= effective_cutoff
+                and row.effective_at <= effective_cutoff
+                and self._eligible(row, knowledge_cutoff, mode)
+            ):
                 grouped.setdefault(row.instrument_id, []).append(row)
 
         output: list[PITFeatureSnapshot] = []
