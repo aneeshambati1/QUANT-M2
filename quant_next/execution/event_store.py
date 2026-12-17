@@ -339,11 +339,15 @@ class EventStore:
                         f"Cannot cancel order in status {order_state.status.value}"
                     )
                 previous = order_state.updated_at
-                if (
-                    (event.timestamp.tzinfo is None)
-                    != (previous.tzinfo is None)
-                    or event.timestamp < previous
-                ):
+                event_aware = (
+                    event.timestamp.tzinfo is not None
+                    and event.timestamp.utcoffset() is not None
+                )
+                previous_aware = (
+                    previous.tzinfo is not None
+                    and previous.utcoffset() is not None
+                )
+                if event_aware != previous_aware or event.timestamp < previous:
                     raise ExecutionError(
                         "Cancellation timestamp cannot precede the latest order event"
                     )
@@ -358,11 +362,15 @@ class EventStore:
                         f"Cannot reject order in status {order_state.status.value}"
                     )
                 previous = order_state.updated_at
-                if (
-                    (event.timestamp.tzinfo is None)
-                    != (previous.tzinfo is None)
-                    or event.timestamp < previous
-                ):
+                event_aware = (
+                    event.timestamp.tzinfo is not None
+                    and event.timestamp.utcoffset() is not None
+                )
+                previous_aware = (
+                    previous.tzinfo is not None
+                    and previous.utcoffset() is not None
+                )
+                if event_aware != previous_aware or event.timestamp < previous:
                     raise ExecutionError(
                         "Rejection timestamp "
                         f"{event.timestamp.isoformat()} cannot precede latest order event "
