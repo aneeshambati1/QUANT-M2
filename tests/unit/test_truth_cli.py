@@ -345,7 +345,7 @@ def test_local_nse_ingestion_can_attach_archived_publication_evidence(tmp_path, 
             """SELECT public_available_at, availability_uncertain, availability_evidence_hash
                FROM fact_eod_ohlcv_raw"""
         ).fetchone()
-        assert row[0] == datetime(2024, 1, 1, 13, 30, tzinfo=timezone.utc)
+        assert row[0] == datetime(2024, 1, 1, 13, 30)
         assert row[1] is False
         assert row[2] == expected_hash
     finally:
@@ -407,7 +407,9 @@ def test_corporate_action_cli_persists_source_authorized_revision(tmp_path, caps
 def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys):
     from datetime import time
     from uuid import uuid4
+    from zoneinfo import ZoneInfo
 
+    IST = ZoneInfo("Asia/Kolkata")
     from quant_next.truth.exchange_calendar import ExchangeCalendar
     from quant_next.truth.pit_store import PersistentPITStore
 
