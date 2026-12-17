@@ -13,6 +13,9 @@ from quant_next.execution.simulator import ExecutionSimulator, SimulatorConfig
 from quant_next.accounting.fee_schedule import (
     FeeSchedule, FeeScheduleError, FeeScheduleGrade, FeeSide,
 )
+from quant_next.paper.market_restrictions import (
+    MarketExecutionRestrictions, restriction_rejection_reason,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +69,7 @@ class PaperBrokerConfig:
     # fabricated as a default.
     max_participation_rate: Optional[Decimal] = None
     require_participation_limit: bool = False
+    require_market_restrictions: bool = False
 
     def __post_init__(self) -> None:
         probabilities = (
@@ -109,6 +113,8 @@ class PaperBrokerConfig:
                 raise ValueError("max_participation_rate must be in (0, 1]")
         if not isinstance(self.require_participation_limit, bool):
             raise TypeError("require_participation_limit must be a boolean")
+        if not isinstance(self.require_market_restrictions, bool):
+            raise TypeError("require_market_restrictions must be a boolean")
         if self.require_participation_limit and self.max_participation_rate is None:
             raise ValueError("required participation limit must be explicitly configured")
         if not isinstance(self.require_reconciled_fee_schedule, bool):
@@ -160,7 +166,8 @@ class PaperBroker:
                      volatility: Decimal,
                      trade_date: Optional[date] = None,
                      exchange: Optional[str] = None,
-                     tick_size: Optional[Decimal] = None) -> Dict:
+                     tick_size: Optional[Decimal] = None,
+                     market_restrictions: Optional[MarketExecutionRestrictions] = None) -> Dict:
         """Simulate order fill.
         
         Args:
@@ -212,6 +219,16 @@ class PaperBroker:
             or limit_price <= 0
         ):
             return self._no_fill("Limit order missing a valid positive finite limit price")
+
+        restriction_reason = restriction_rejection_reason(
+            market_restrictions,
+            trade_date=trade_date,
+            side=side,
+            reference_price=reference_price,
+            required=self.config.require_market_restrictions,
+        )
+        if restriction_reason is not None:
+            return self._no_fill(restriction_reason)
 
         if self.config.require_participation_limit and self.config.max_participation_rate is None:
             return self._no_fill("Explicit maximum participation rate is required")
@@ -273,6 +290,16 @@ class PaperBroker:
                 return self._no_fill("Buy limit not marketable after execution costs")
             if side == OrderSide.SELL and fill_price < limit_price:
                 return self._no_fill("Sell limit not marketable after execution costs")
+        restriction_reason = restriction_rejection_reason(
+            market_restrictions,
+            trade_date=trade_date,
+            side=side,
+            reference_price=reference_price,
+            modeled_fill_price=fill_price,
+            required=self.config.require_market_restrictions,
+        )
+        if restriction_reason is not None:
+            return self._no_fill(restriction_reason)
 
         # Calculate fees from a caller-supplied, effective-dated schedule when
         # present. In required mode, missing/unreconciled schedules fail closed.
