@@ -67,7 +67,8 @@ timezone-aware `timestamp`, `last_price`, `bid`, `ask`, integer
 The operational sample profile also sets `require_market_restrictions: true`.
 Every quote must therefore include a `market_restrictions` object containing
 `trade_date`, `market_status`, `buy_allowed`, `sell_allowed`, `source_ref`,
-and `source_sha256`. Optional fields are `lower_price_band`,
+`source_sha256`, `public_available_at`, and `system_ingested_at`. Both timestamps
+must be timezone-aware. Optional fields are `lower_price_band`,
 `upper_price_band`, `auction_only`, and `surveillance_code`.
 
 The restriction snapshot must be normalised from the applicable exchange
@@ -76,7 +77,9 @@ session. Do not infer permissions from a code label or fill an unknown flag
 with `true`. CLOSED, SUSPENDED and UNKNOWN status, side-specific restrictions,
 auction-only instruments without auction inputs, and reference or modeled
 fill prices outside the supplied bands are rejected. The original source
-reference and SHA-256 are carried into fill event metadata. Vendor-specific
+reference and SHA-256 are carried into fill event metadata. Both source publication
+and system-ingestion timestamps must be at or before the decision cutoff, preventing
+future or late-ingested restrictions from being used retrospectively. Vendor-specific
 source mapping and official coverage still require implementation and
 verification; a syntactically valid snapshot is not proof of licence or
 source completeness.
