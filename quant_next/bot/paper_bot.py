@@ -342,6 +342,14 @@ class PaperTradingBot:
             raise PaperBotCycleRejected(
                 "fresh quote coverage must match the forecast/scenario universe exactly"
             )
+        if sector_by_security is None or set(sector_by_security) != panel_ids:
+            raise PaperBotCycleRejected(
+                "sector classifications must cover the complete quote/forecast universe exactly"
+            )
+        if tax_cost_rate_on_sales is not None and not set(tax_cost_rate_on_sales).issubset(panel_ids):
+            raise PaperBotCycleRejected(
+                "tax-on-sale estimates contain securities outside the active PIT universe"
+            )
         if any(item.cutoff_at > return_panel.cutoff_at for item in forecasts):
             raise PaperBotCycleRejected(
                 "a forecast is newer than the PIT return panel used for scenarios"
@@ -371,14 +379,19 @@ class PaperTradingBot:
             raise PaperBotCycleRejected(f"scenario generation rejected: {exc}") from exc
 
         current_positions = self.engine.portfolio.get_positions()
-        missing_holding_quotes = set(current_positions) - set(quote_by_id)
-        missing_holding_forecasts = set(current_positions) - set(forecast_by_id)
+        active_orders = self.engine.portfolio.order_manager.get_active_orders()
+        pending_buy_ids = {
+            order.security_id for order in active_orders if order.side.value == "buy"
+        }
+        expected_incumbent_ids = set(current_positions) | pending_buy_ids
+        missing_holding_quotes = expected_incumbent_ids - set(quote_by_id)
+        missing_holding_forecasts = expected_incumbent_ids - set(forecast_by_id)
         if missing_holding_quotes or missing_holding_forecasts:
             raise PaperBotCycleRejected(
-                "every incumbent holding requires a fresh quote and calibrated forecast"
+                "every incumbent and pending-buy security requires a fresh quote and calibrated forecast"
             )
         sale_tax = dict(tax_cost_rate_on_sales or {})
-        for security_id, position in current_positions.items():
+        for security_id in expected_incumbent_ids:
             rate = sale_tax.get(security_id)
             if (
                 not isinstance(rate, Decimal)
@@ -386,9 +399,14 @@ class PaperTradingBot:
                 or not Decimal("0") <= rate <= _ONE
             ):
                 raise PaperBotCycleRejected(
-                    f"a valid tax-on-sale estimate is required for incumbent {security_id}"
+                    f"a valid tax-on-sale estimate is required for incumbent/pending buy {security_id}"
                 )
+        for security_id, position in current_positions.items():
             quantity = position.get("quantity", _ZERO)
+            if not isinstance(quantity, Decimal) or not quantity.is_finite() or quantity < 0:
+                raise PaperBotCycleRejected(
+                    f"invalid current equity quantity for incumbent {security_id}"
+                )
             if quantity != quantity.to_integral_value():
                 raise PaperBotCycleRejected(
                     f"fractional equity quantity found for incumbent {security_id}"
@@ -399,6 +417,11 @@ class PaperTradingBot:
         volumes = {sid: quote.volume for sid, quote in quote_by_id.items()}
         volatilities = {sid: quote.volatility for sid, quote in quote_by_id.items()}
         exchanges = {sid: quote.exchange for sid, quote in quote_by_id.items()}
+        # Validate independent hard-risk policy before settling the session.
+        # A missing or infeasible policy must not consume the one permitted
+        # processing pass for this exchange date.
+        optimizer = self._build_optimizer_from_risk_limits()
+
         self.engine.update_market_data(
             trade_date, prices, volumes, volatilities, exchanges
         )
@@ -410,7 +433,7 @@ class PaperTradingBot:
             raise PaperBotCycleRejected("portfolio NAV is unavailable or non-positive")
         current_positions = self.engine.portfolio.get_positions()
         candidates = []
-        sector_map = sector_by_security or {}
+        sector_map = sector_by_security
         for security_id in sorted(forecast_by_id, key=lambda item: item.hex):
             quote = quote_by_id[security_id]
             position = current_positions.get(security_id, {})
@@ -431,7 +454,6 @@ class PaperTradingBot:
             )
 
         try:
-            optimizer = self._build_optimizer_from_risk_limits()
             optimization = optimizer.optimize(tuple(candidates), scenarios)
         except (ScenarioOptimizationRejected, ValueError) as exc:
             raise PaperBotCycleRejected(f"portfolio decision rejected: {exc}") from exc
