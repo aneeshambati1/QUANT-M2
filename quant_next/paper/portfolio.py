@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import logging
 
 from quant_next.accounting.tax_lots import TaxLotLedger
+from quant_next.accounting.opening_account_snapshot import OpeningAccountSnapshot, OpeningAccountSnapshotError
 from quant_next.accounting.tax_aware_pnl import TaxAwarePnLComputer
 from quant_next.accounting.loss_pools import LossPoolManager
 from quant_next.accounting.cash_ledger import CashLedger
@@ -76,11 +77,29 @@ class PaperPortfolio:
         initial_cash: Decimal = Decimal('1000000'),
         execution_journal_path: Optional[str] = None,
         security_symbol_resolver: Optional[Callable[[UUID], str]] = None,
+        opening_account_snapshot: Optional[OpeningAccountSnapshot] = None,
     ):
-        # Initialize accounting layers
+        if opening_account_snapshot is not None and not isinstance(
+            opening_account_snapshot, OpeningAccountSnapshot
+        ):
+            raise TypeError("opening_account_snapshot must be an OpeningAccountSnapshot or None")
+        if opening_account_snapshot is not None and initial_cash != Decimal("0"):
+            raise ValueError(
+                "initial_cash must be zero when restoring an opening snapshot; "
+                "the snapshot contains the complete opening cash history"
+            )
+        # Restore all opening accounting state BEFORE creating EventStore and
+        # FillProcessor. Fill replay then projects only activity after the
+        # immutable opening snapshot, avoiding duplicate opening lots/cash.
         self.tax_lots = TaxLotLedger()
         self.loss_pools = LossPoolManager()
         self.cash_ledger = CashLedger(initial_balance=initial_cash)
+        if opening_account_snapshot is not None:
+            opening_account_snapshot.restore(
+                cash_ledger=self.cash_ledger,
+                tax_lot_ledger=self.tax_lots,
+                loss_pool_manager=self.loss_pools,
+            )
         self.nav_calculator = NAVCalculator(self.cash_ledger, self.tax_lots)
         
         self.tax_aware_pnl = (
@@ -88,6 +107,15 @@ class PaperPortfolio:
             if security_symbol_resolver is not None else None
         )
         self.event_store = EventStore(journal_path=execution_journal_path)
+        if opening_account_snapshot is not None:
+            for event in self.event_store.get_all_events():
+                event_day = event.timestamp.date()
+                if event_day <= opening_account_snapshot.as_of:
+                    self.event_store.close()
+                    raise OpeningAccountSnapshotError(
+                        "execution journal contains events on/before opening snapshot date; "
+                        "restore from a snapshot that predates every journaled event"
+                    )
         self.order_manager = OrderManager(self.event_store)
         self.fill_processor = FillProcessor(
             self.event_store, self.tax_lots, self.cash_ledger,
@@ -104,12 +132,22 @@ class PaperPortfolio:
         self.risk_authority.order_manager = self.order_manager
         
         # State tracking
-        self._initial_nav = initial_cash
-        self._peak_nav = initial_cash
+        self._initial_nav = (
+            opening_account_snapshot.opening_nav
+            if opening_account_snapshot is not None else initial_cash
+        )
+        self._peak_nav = self._initial_nav
         self._snapshots: List[PortfolioSnapshot] = []
-        self._trade_date: Optional[date] = None
-        self._valuation_date: Optional[date] = None
-        self._valuation_prices: Dict[UUID, Decimal] = {}
+        self._trade_date: Optional[date] = (
+            opening_account_snapshot.as_of if opening_account_snapshot is not None else None
+        )
+        self._valuation_date: Optional[date] = (
+            opening_account_snapshot.as_of if opening_account_snapshot is not None else None
+        )
+        self._valuation_prices: Dict[UUID, Decimal] = (
+            dict(opening_account_snapshot.marks)
+            if opening_account_snapshot is not None else {}
+        )
         self._authorized_order_quantities: Dict[UUID, Decimal] = {}
         self._order_limit_prices: Dict[UUID, Optional[Decimal]] = {}
         
