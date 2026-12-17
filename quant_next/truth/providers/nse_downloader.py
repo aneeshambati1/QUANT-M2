@@ -106,6 +106,30 @@ class NSEArchiveDownloader:
         logger.info("Download complete: %s", report.summary())
         return report
 
+
+    def download_sessions(self, sessions) -> DownloadReport:
+        """Download only explicitly supplied exchange sessions, in strict order."""
+        days = tuple(sessions)
+        if any(not isinstance(day, date) for day in days):
+            raise TypeError("sessions must contain datetime.date values")
+        if tuple(sorted(set(days))) != days:
+            raise ValueError("sessions must be unique and strictly increasing")
+        report = DownloadReport(requested=0, downloaded=0, failed=0, skipped_existing=0)
+        for day in days:
+            report.requested += 1
+            result = self.download_day(day)
+            report.results.append(result)
+            if result.status == "downloaded":
+                report.downloaded += 1
+            elif result.status == "skipped_exists":
+                report.skipped_existing += 1
+            elif result.status == "failed":
+                report.failed += 1
+                report.failed_dates.append(day)
+            time.sleep(self._delay)
+        logger.info("Session download complete: %s", report.summary())
+        return report
+
     def download_day(self, trade_date: date) -> DownloadResult:
         """Download one day, trying legacy then UDiFF format."""
         existing = self._find_existing(trade_date)
