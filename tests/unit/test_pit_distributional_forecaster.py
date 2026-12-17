@@ -352,7 +352,7 @@ def test_forecast_features_must_postdate_frozen_evaluation_window():
 def test_forecast_features_cannot_be_from_inside_calibration_or_oos_period():
     model = _fit()
     with pytest.raises(ValueError, match="retrospective prediction"):
-        _predict_with_feature_date(model, date(2025, 12, 31))
+        _predict_with_feature_date(model, model.evaluation_end - timedelta(days=1))
 
 
 def _predict_with_feature_date(model, feature_day):
