@@ -316,6 +316,11 @@ class CorporateActionTimeline:
 
     def cumulative_adjustment_factor(self, instrument_id: str, trade_date: date,
                                       decision_cutoff: datetime) -> Decimal:
+        """Cumulative split/bonus historical-price multiplier.
+
+        Dividend and rights adjustments require the relevant prior close and
+        must use price_adjustment_factor_for_reference() per action.
+        """
         cas = self.get_applicable(instrument_id, trade_date, decision_cutoff)
         factor = Decimal("1")
         for ca in cas:
