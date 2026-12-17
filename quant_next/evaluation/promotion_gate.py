@@ -257,7 +257,7 @@ def assess_promotion_evidence(
     else:
         passed.append("Deflated Sharpe probability passed")
     if evidence.pbo > settings.maximum_pbo:
-        reasons.append("Probability of Backtest Overfitting exceeds policy threshold")
+        reasons.append("PBO (Probability of Backtest Overfitting) exceeds policy threshold")
     else:
         passed.append("PBO passed")
     if evidence.spa_p_value > settings.maximum_spa_p_value:
