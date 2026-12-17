@@ -1,7 +1,7 @@
 """Unit tests for EventJournal durable persistence."""
 import pytest, json, tempfile
 from pathlib import Path
-from quant_next.persistence.event_journal import EventJournal, JournalEntry
+from quant_next.persistence.event_journal import (\n    EventJournal, JournalEntry, JournalIntegrityError,\n)
 
 class TestJournalAppend:
     def test_append_creates_entry(self):
@@ -47,9 +47,9 @@ class TestJournalRecovery:
             j.append("GOOD", {"ok": True})
             with open(p, "a") as f:
                 f.write('{"sequence":99,"checksum":"bad"}\n')
-            j2 = EventJournal(p)
-            assert j2.sequence == 1
-            assert (p.with_suffix(".corrupt")).exists()
+            with pytest.raises(JournalIntegrityError, match="recovery stopped"):
+                EventJournal(p)
+            assert (p.with_suffix(".journal.corrupt")).exists()
 
     def test_empty_journal(self):
         with tempfile.TemporaryDirectory() as td:
@@ -65,5 +65,37 @@ class TestJournalIntegrity:
             j.append("TEST", {"data": "value"})
             text = p.read_text()
             p.write_text(text.replace('"value"', '"tampered"'))
-            j2 = EventJournal(p)
-            assert j2.sequence == 0
+            with pytest.raises(JournalIntegrityError, match="checksum mismatch"):
+                EventJournal(p)
+
+
+    def test_sequence_gap_is_quarantined_and_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "gap.journal"
+            j = EventJournal(p)
+            j.append("FIRST", {"value": 1})
+            # A correctly checksummed but missing sequence is still corruption.
+            import hashlib
+            envelope = {
+                "sequence": 3,
+                "timestamp": "2026-12-17T00:00:00",
+                "event_type": "THIRD",
+                "payload": {"value": 3},
+            }
+            checksum = hashlib.sha256(
+                json.dumps(envelope, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+            ).hexdigest()
+            with open(p, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps({**envelope, "checksum": checksum}, sort_keys=True) + "\\n")
+            with pytest.raises(JournalIntegrityError, match="expected 2"):
+                EventJournal(p)
+            assert p.with_suffix(".journal.corrupt").exists()
+
+    def test_non_finite_payload_is_rejected_without_consuming_sequence(self):
+        with tempfile.TemporaryDirectory() as td:
+            j = EventJournal(Path(td) / "finite.journal")
+            with pytest.raises(ValueError, match="finite JSON"):
+                j.append("BAD", {"value": float("nan")})
+            assert j.sequence == 0
+            good = j.append("GOOD", {"value": 1})
+            assert good.sequence == 1
