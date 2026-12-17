@@ -198,14 +198,22 @@ class ExtendedCorporateAction:
         price, so the price factor is denominator / numerator. Cash dividends
         and rights issues require a reference close and use the method below.
         """
-        if self.action_type in (ExtendedCAType.SPLIT, ExtendedCAType.BONUS):
+        if self.action_type == ExtendedCAType.SPLIT:
             return Decimal(self.ratio_denominator) / Decimal(self.ratio_numerator)
+        if self.action_type == ExtendedCAType.BONUS:
+            return Decimal(self.ratio_denominator) / Decimal(
+                self.ratio_numerator + self.ratio_denominator
+            )
         return Decimal("1")
 
     def quantity_multiplier(self) -> Decimal:
         """Share-count multiplier for split/bonus actions."""
-        if self.action_type in (ExtendedCAType.SPLIT, ExtendedCAType.BONUS):
+        if self.action_type == ExtendedCAType.SPLIT:
             return Decimal(self.ratio_numerator) / Decimal(self.ratio_denominator)
+        if self.action_type == ExtendedCAType.BONUS:
+            return Decimal(
+                self.ratio_numerator + self.ratio_denominator
+            ) / Decimal(self.ratio_denominator)
         return Decimal("1")
 
     def price_adjustment_factor_for_reference(
