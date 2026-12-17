@@ -9,12 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
-from quant_next.discovery.forecast import (
-    CalibrationMetrics,
-    REQUIRED_QUANTILE_LEVELS,
-)
+if TYPE_CHECKING:
+    from quant_next.discovery.forecast import CalibrationMetrics
 
 
 @dataclass(frozen=True)
@@ -85,6 +83,12 @@ def evaluate_forecast_calibration(
         or not Decimal("0") < nominal_interval_coverage < Decimal("1")
     ):
         raise ValueError("nominal_interval_coverage must be a finite Decimal in (0, 1)")
+    # Import lazily: discovery.__init__ imports research, which itself
+    # imports the evaluation package. A top-level import would create a cycle.
+    from quant_next.discovery.forecast import (
+        CalibrationMetrics, REQUIRED_QUANTILE_LEVELS,
+    )
+
     rows = tuple(observations)
     if not rows:
         raise ValueError("at least one forecast/outcome observation is required")
