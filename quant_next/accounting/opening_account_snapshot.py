@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -363,17 +364,54 @@ class OpeningAccountSnapshot:
         return cls(payload)
 
     def write(self, path: str | Path) -> str:
+        """Atomically write sensitive account history with owner-only permissions."""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         encoded = dict(self.payload)
         encoded["snapshot_sha256"] = self.snapshot_sha256
-        temp = target.with_suffix(target.suffix + ".tmp")
-        with temp.open("w", encoding="utf-8") as handle:
-            json.dump(encoded, handle, sort_keys=True, indent=2, ensure_ascii=False)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, target)
+        temp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                newline="",
+                dir=str(target.parent),
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                temp_path = Path(handle.name)
+                os.chmod(temp_path, 0o600)
+                json.dump(
+                    encoded,
+                    handle,
+                    sort_keys=True,
+                    indent=2,
+                    ensure_ascii=False,
+                    allow_nan=False,
+                )
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, target)
+            try:
+                os.chmod(target, 0o600)
+                directory_fd = os.open(target.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError:
+                # Some filesystems do not support directory fsync/chmod. The
+                # file itself was created mode 0600 before the atomic replace.
+                pass
+        except Exception:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
         return self.snapshot_sha256
 
     def restore(
