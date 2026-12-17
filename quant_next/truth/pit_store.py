@@ -16,7 +16,7 @@ from quant_next.truth.pit_model import (
     PITRevision, TemporalMode, select_revision, reconstruct_history, to_utc,
 )
 
-SCHEMA_VERSION = "1.2"
+SCHEMA_VERSION = "1.3"
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS pit_revisions (
@@ -73,7 +73,16 @@ CREATE TABLE IF NOT EXISTS fact_eod_ohlcv_raw (
     identity_resolved BOOLEAN NOT NULL DEFAULT FALSE, source_file_hash VARCHAR NOT NULL,
     source_id VARCHAR NOT NULL DEFAULT 'unknown',
     parser_version VARCHAR, public_available_at TIMESTAMP, system_ingested_at TIMESTAMP NOT NULL,
+    availability_uncertain BOOLEAN NOT NULL DEFAULT TRUE,
     row_fingerprint VARCHAR NOT NULL, UNIQUE(row_fingerprint)
+);
+CREATE TABLE IF NOT EXISTS fact_corporate_action_revisions (
+    revision_id VARCHAR PRIMARY KEY, action_id VARCHAR NOT NULL,
+    revision_number INTEGER NOT NULL, instrument_id VARCHAR NOT NULL,
+    source_id VARCHAR NOT NULL, source_hash VARCHAR NOT NULL,
+    public_available_at TIMESTAMP, system_ingested_at TIMESTAMP NOT NULL,
+    availability_uncertain BOOLEAN NOT NULL DEFAULT TRUE, payload_json VARCHAR NOT NULL,
+    UNIQUE(action_id, revision_number)
 );
 CREATE TABLE IF NOT EXISTS fact_data_quality_issues (
     issue_id VARCHAR PRIMARY KEY, detected_at TIMESTAMP NOT NULL, source_file_hash VARCHAR,
@@ -183,6 +192,10 @@ class PersistentPITStore:
             "ALTER TABLE fact_eod_ohlcv_raw "
             "ADD COLUMN IF NOT EXISTS source_id VARCHAR DEFAULT 'unknown'"
         )
+        self.con.execute(
+            "ALTER TABLE fact_eod_ohlcv_raw "
+            "ADD COLUMN IF NOT EXISTS availability_uncertain BOOLEAN DEFAULT TRUE"
+        )
         ddl_hash = hashlib.sha256(_DDL.encode()).hexdigest()
         self.con.execute("INSERT OR IGNORE INTO fact_schema_versions VALUES (?,?,?,?)",
                          [SCHEMA_VERSION, _ts(datetime.now(timezone.utc)), ddl_hash,
@@ -279,16 +292,122 @@ class PersistentPITStore:
                 "prev_close","open","high","low","close","last_price","volume","turnover",
                 "num_trades","deliverable_qty","delivery_pct","trading_status",
                 "identity_resolved","source_file_hash","source_id","parser_version",
-                "public_available_at","system_ingested_at"]
+                "public_available_at","system_ingested_at","availability_uncertain"]
         vals = [row.get(c) for c in cols]
         vals[21] = row.get("source_id") or "unknown"
         vals[23] = _ts(row.get("public_available_at"))
         vals[24] = _ts(row.get("system_ingested_at"))
+        vals[25] = bool(row.get("availability_uncertain", True))
         self.con.execute(
             f"INSERT INTO fact_eod_ohlcv_raw ({','.join(cols)}, row_fingerprint) "
             f"VALUES ({','.join(['?']*len(cols))}, ?)", vals + [fp])
+
         return True
 
+    @staticmethod
+    def _corporate_action_payload(action) -> dict[str, Any]:
+        from quant_next.truth.corporate_actions_v2 import ExtendedCorporateAction
+        if not isinstance(action, ExtendedCorporateAction):
+            raise TypeError("action must be an ExtendedCorporateAction")
+        return {
+            "action_id": action.action_id, "instrument_id": action.instrument_id,
+            "issuer_id": action.issuer_id, "action_type": action.action_type.value,
+            "announced_at": action.announced_at.isoformat() if action.announced_at else None,
+            "public_available_at": action.public_available_at.isoformat() if action.public_available_at else None,
+            "system_ingested_at": action.system_ingested_at.isoformat(),
+            "ex_date": action.ex_date.isoformat() if action.ex_date else None,
+            "record_date": action.record_date.isoformat() if action.record_date else None,
+            "effective_date": action.effective_date.isoformat() if action.effective_date else None,
+            "ratio_numerator": action.ratio_numerator, "ratio_denominator": action.ratio_denominator,
+            "cash_amount_per_share": str(action.cash_amount_per_share),
+            "rights_subscription_price": str(action.rights_subscription_price) if action.rights_subscription_price is not None else None,
+            "rights_ratio": action.rights_ratio,
+            "demerger_allocation_pct": str(action.demerger_allocation_pct) if action.demerger_allocation_pct is not None else None,
+            "successor_isin": action.successor_isin,
+            "successor_instrument_id": action.successor_instrument_id,
+            "predecessor_instrument_id": action.predecessor_instrument_id,
+            "source_url": action.source_url, "source_hash": action.source_hash,
+            "source_id": action.source_id, "description": action.description,
+            "revision_number": action.revision_number, "revision_id": action.revision_id,
+            "availability_uncertain": action.availability_uncertain,
+        }
+
+    def append_corporate_action_revision(self, action) -> str:
+        """Persist one immutable, revisioned corporate action with source lineage."""
+        payload = self._corporate_action_payload(action)
+        if not payload["source_id"] or not payload["source_hash"]:
+            raise ValueError("corporate actions require source_id and source_hash")
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        revision_id = payload["revision_id"] or hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        existing = self.con.execute(
+            "SELECT payload_json FROM fact_corporate_action_revisions WHERE revision_id=?",
+            [revision_id],
+        ).fetchone()
+        if existing is not None:
+            if existing[0] != canonical:
+                raise ValueError("corporate-action revision ID is immutable")
+            return revision_id
+        prior = self.con.execute(
+            """SELECT revision_id, payload_json FROM fact_corporate_action_revisions
+               WHERE action_id=? AND revision_number=?""",
+            [payload["action_id"], payload["revision_number"]],
+        ).fetchone()
+        if prior is not None:
+            if prior[1] != canonical:
+                raise ValueError("conflicting payload for corporate-action revision")
+            return str(prior[0])
+        self.con.execute(
+            """INSERT INTO fact_corporate_action_revisions
+               (revision_id, action_id, revision_number, instrument_id, source_id,
+                source_hash, public_available_at, system_ingested_at,
+                availability_uncertain, payload_json)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            [revision_id, payload["action_id"], payload["revision_number"],
+             payload["instrument_id"], payload["source_id"], payload["source_hash"],
+             _ts(action.public_available_at), _ts(action.system_ingested_at),
+             action.availability_uncertain, canonical],
+        )
+        return revision_id
+
+    def list_corporate_action_revisions(self, instrument_id: Optional[str] = None):
+        """Load typed corporate-action revisions in stable revision order."""
+        from datetime import date
+        from decimal import Decimal
+        from quant_next.truth.corporate_actions_v2 import ExtendedCorporateAction, ExtendedCAType
+        if instrument_id is None:
+            rows = self.con.execute(
+                """SELECT revision_id, payload_json FROM fact_corporate_action_revisions
+                   ORDER BY instrument_id, action_id, revision_number"""
+            ).fetchall()
+        else:
+            rows = self.con.execute(
+                """SELECT revision_id, payload_json FROM fact_corporate_action_revisions
+                   WHERE instrument_id=? ORDER BY action_id, revision_number""",
+                [str(instrument_id)],
+            ).fetchall()
+        result = []
+        for revision_id, payload_json in rows:
+            payload = json.loads(payload_json)
+            for name in ("announced_at", "public_available_at", "system_ingested_at"):
+                if payload.get(name) is not None:
+                    payload[name] = datetime.fromisoformat(payload[name])
+            for name in ("ex_date", "record_date", "effective_date"):
+                if payload.get(name) is not None:
+                    payload[name] = date.fromisoformat(payload[name])
+            for name in ("cash_amount_per_share", "rights_subscription_price", "demerger_allocation_pct"):
+                if payload.get(name) is not None:
+                    payload[name] = Decimal(payload[name])
+            payload["action_type"] = ExtendedCAType(payload["action_type"])
+            payload["revision_id"] = revision_id
+            result.append(ExtendedCorporateAction(**payload))
+        return tuple(result)
+
+    def load_corporate_action_timeline(self, instrument_id: Optional[str] = None):
+        from quant_next.truth.corporate_actions_v2 import CorporateActionTimeline
+        timeline = CorporateActionTimeline()
+        for action in self.list_corporate_action_revisions(instrument_id):
+            timeline.add(action)
+        return timeline
 
     def append_tax_policy_revision(self, policy: Dict[str, Any]) -> str:
         """Append one immutable tax-policy revision.
@@ -489,6 +608,7 @@ class PersistentPITStore:
         self.con.execute(f"COPY pit_revisions TO '{self.parquet_dir/'pit_revisions.parquet'}' (FORMAT PARQUET)")
         self.con.execute(f"COPY tax_policy_revisions TO '{self.parquet_dir/'tax_policy_revisions.parquet'}' (FORMAT PARQUET)")
         self.con.execute(f"COPY fact_eod_ohlcv_raw TO '{self.parquet_dir/'eod_ohlcv_raw.parquet'}' (FORMAT PARQUET)")
+        self.con.execute(f"COPY fact_corporate_action_revisions TO '{self.parquet_dir/'corporate_action_revisions.parquet'}' (FORMAT PARQUET)")
 
     def close(self):
         self.con.close()
