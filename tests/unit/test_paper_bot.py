@@ -1,4 +1,5 @@
 """Operational paper-bot decision and order lifecycle tests."""
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
@@ -14,6 +15,7 @@ from quant_next.discovery.forecast import (
     QuantileEstimate,
 )
 from quant_next.paper.trading_engine import PaperTradingEngine
+from quant_next.paper.market_restrictions import MarketExecutionRestrictions
 from quant_next.bot.paper_bot import (
     PaperBotConfig,
     PaperBotCycleRejected,
@@ -366,3 +368,34 @@ def test_paper_bot_requires_tax_estimate_for_pending_buy_before_settlement():
     # newly acquired position has no tax-on-sale estimate.
     assert engine._current_date == current_session_before
     assert engine.portfolio.order_manager.get_order(pending_id).is_active
+
+def test_operational_bot_requires_and_propagates_market_restriction_evidence():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    strict_config = replace(config, require_market_restrictions=True)
+    bot = PaperTradingBot(engine, strict_config)
+
+    with pytest.raises(PaperBotCycleRejected, match="source-attributed market restrictions"):
+        bot.run_cycle(
+            as_of=as_of, quotes=(quote,), forecasts=(forecast,),
+            return_panel=panel, sector_by_security={security_id: "TECH"},
+        )
+    assert engine._current_date is None
+    assert engine.portfolio.order_manager.get_active_orders() == []
+
+    restriction = MarketExecutionRestrictions(
+        trade_date=as_of.date(), market_status="OPEN",
+        buy_allowed=True, sell_allowed=True,
+        source_ref="exchange-feed:restriction-snapshot",
+        source_sha256="c" * 64,
+        lower_price_band=Decimal("90"), upper_price_band=Decimal("110"),
+    )
+    quote_with_restrictions = replace(quote, market_restrictions=restriction)
+    result = bot.run_cycle(
+        as_of=as_of, quotes=(quote_with_restrictions,), forecasts=(forecast,),
+        return_panel=panel, sector_by_security={security_id: "TECH"},
+    )
+    assert result.trade_date == as_of.date()
+    assert result.submitted_order_count == 1
+    assert engine.broker.config.require_market_restrictions is True
+    assert engine._security_market_restrictions[security_id].source_sha256 == "c" * 64
+
