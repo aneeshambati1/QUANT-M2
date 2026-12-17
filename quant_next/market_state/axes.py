@@ -161,6 +161,49 @@ def compute_market_state_axes(
     ):
         raise ValueError("input_snapshot_id must be a non-empty string or None")
 
+    auxiliary_mappings = (
+        ("turnover_by_instrument", turnover_by_instrument),
+        ("delivery_pct_by_instrument", delivery_pct_by_instrument),
+        ("surveillance_restricted", surveillance_restricted),
+        ("turnover_history_by_instrument", turnover_history_by_instrument),
+        ("delivery_history_by_instrument", delivery_history_by_instrument),
+    )
+    for name, mapping in auxiliary_mappings:
+        if mapping is not None and not isinstance(mapping, Mapping):
+            raise TypeError(f"{name} must be a mapping keyed by instrument UUID")
+        if mapping is not None and any(not isinstance(key, UUID) for key in mapping):
+            raise TypeError(f"{name} keys must be canonical instrument UUIDs")
+
+    if not isinstance(surveillance_coverage_complete, bool):
+        raise TypeError("surveillance_coverage_complete must be a boolean")
+
+    for instrument_id, value in (turnover_by_instrument or {}).items():
+        if not isinstance(value, Decimal) or not value.is_finite() or value <= 0:
+            raise ValueError("turnover values must be positive finite Decimals")
+    for instrument_id, value in (delivery_pct_by_instrument or {}).items():
+        if (
+            not isinstance(value, Decimal) or not value.is_finite()
+            or not Decimal("0") <= value <= Decimal("100")
+        ):
+            raise ValueError("delivery percentages must be finite Decimals in [0, 100]")
+    for instrument_id, restricted in (surveillance_restricted or {}).items():
+        if not isinstance(restricted, bool):
+            raise TypeError("surveillance restriction values must be booleans")
+    for name, histories, lower_bound in (
+        ("turnover", turnover_history_by_instrument, Decimal("0")),
+        ("delivery", delivery_history_by_instrument, Decimal("0")),
+    ):
+        for instrument_id, history in (histories or {}).items():
+            if not isinstance(history, (tuple, list)):
+                raise TypeError(f"{name} histories must be tuple/list sequences")
+            for value in history:
+                if not isinstance(value, Decimal) or not value.is_finite():
+                    raise ValueError(f"{name} history values must be finite Decimals")
+                if name == "turnover" and value <= 0:
+                    raise ValueError("turnover history values must be positive")
+                if name == "delivery" and not Decimal("0") <= value <= Decimal("100"):
+                    raise ValueError("delivery history values must be in [0, 100]")
+
     clean: dict[UUID, list[tuple[date, float]]] = {}
     for instrument_id, series in price_history.items():
         if not isinstance(instrument_id, UUID):
