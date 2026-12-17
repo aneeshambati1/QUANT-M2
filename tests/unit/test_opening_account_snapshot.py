@@ -220,6 +220,9 @@ def test_snapshot_restore_requires_fresh_ledgers_and_rejects_future_transactions
         create_opening_account_snapshot(
             account_id="A", as_of=AS_OF, source_id="fixture",
             source_sha256=_source_hash(), source_grade="BROKER_RECONCILED",
+            reconciliation_reference="reconciliation:fixture",
+            reconciled_by="reviewer:finance",
+            reconciled_at=datetime(2026, 12, 17, 16, 0, tzinfo=timezone.utc),
             cash_ledger=future_cash, tax_lot_ledger=TaxLotLedger(),
             loss_pool_manager=LossPoolManager(), marks={},
         )
