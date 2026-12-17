@@ -113,3 +113,27 @@ class TestDirectoryCreation:
         dest = tmp_path / "new_subdir" / "bhavcopies"
         dl = NSEArchiveDownloader(dest)
         assert dest.exists()
+
+
+class TestRawArchiveRetention:
+    def test_downloaded_zip_payload_is_retained_and_hashed(self, tmp_path, monkeypatch):
+        dl = NSEArchiveDownloader(tmp_path, delay_sec=0)
+        payload = _make_zip(SAMPLE_CSV)
+        monkeypatch.setattr(dl, "_fetch", lambda url: payload)
+        result = dl.download_day(date(2024, 1, 1))
+        assert result.status == "downloaded"
+        assert result.archive_path is not None
+        archive = Path(result.archive_path)
+        assert archive.exists()
+        assert archive.read_bytes() == payload
+        assert result.archive_sha256 == __import__("hashlib").sha256(payload).hexdigest()
+        assert result.csv_sha256 == __import__("hashlib").sha256(
+            (tmp_path / "PR010124.csv").read_bytes()
+        ).hexdigest()
+
+    def test_plain_csv_payload_is_retained_as_raw(self, tmp_path):
+        dl = NSEArchiveDownloader(tmp_path)
+        path = dl._archive_path("daily.zip", SAMPLE_CSV.encode())
+        assert path.name == "daily.raw"
+        assert path.read_bytes() == SAMPLE_CSV.encode()
+

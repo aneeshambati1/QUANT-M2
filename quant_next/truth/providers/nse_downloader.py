@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 import time
 import logging
+import hashlib
 import zipfile
 import io
 
@@ -44,6 +45,9 @@ class DownloadResult:
     file_path: Optional[str]
     bytes_downloaded: int
     error: str = ""
+    archive_path: Optional[str] = None
+    archive_sha256: Optional[str] = None
+    csv_sha256: Optional[str] = None
 
 
 @dataclass
@@ -116,8 +120,13 @@ class NSEArchiveDownloader:
                     data = self._fetch(url)
                     csv_path = self._extract_csv(data, trade_date, fname)
                     if csv_path:
-                        return DownloadResult(trade_date, "downloaded",
-                                              str(csv_path), len(data))
+                        archive_path = self._archive_path(fname, data)
+                        return DownloadResult(
+                            trade_date, "downloaded", str(csv_path), len(data),
+                            archive_path=str(archive_path),
+                            archive_sha256=hashlib.sha256(archive_path.read_bytes()).hexdigest(),
+                            csv_sha256=hashlib.sha256(csv_path.read_bytes()).hexdigest(),
+                        )
                     last_error = "no CSV in zip"
                     break
                 except Exception as e:
@@ -154,6 +163,17 @@ class NSEArchiveDownloader:
         })
         with urllib.request.urlopen(req, timeout=self._timeout) as resp:
             return resp.read()
+
+    def _archive_path(self, archive_name: str, data: bytes) -> Path:
+        """Retain the exact downloaded payload separately from the parsed CSV."""
+        archive_dir = self._dest / "archives"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        is_zip = zipfile.is_zipfile(io.BytesIO(data))
+        name = archive_name if is_zip else f"{Path(archive_name).stem}.raw"
+        target = archive_dir / name
+        if not target.exists() or hashlib.sha256(target.read_bytes()).digest() != hashlib.sha256(data).digest():
+            target.write_bytes(data)
+        return target
 
     def _extract_csv(self, zip_data: bytes, trade_date: date,
                      zip_fname: str) -> Optional[Path]:
