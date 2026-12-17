@@ -163,3 +163,49 @@ def test_schedule_rejects_ambiguous_or_invalid_rate_definitions():
             grade=FeeScheduleGrade.UNVERIFIED,
             rates=dup_rates,
         )
+
+
+def test_fee_rate_rejects_non_finite_or_untyped_values():
+    with pytest.raises(ValueError, match="finite non-negative Decimal"):
+        FeeRate(
+            "brokerage", FeeSide.BOTH, date(2020, 1, 1), Decimal("NaN"),
+            FeeBasis.NOTIONAL_PERCENT, "source",
+        )
+    with pytest.raises(ValueError, match="fee minimum"):
+        FeeRate(
+            "brokerage", FeeSide.BOTH, date(2020, 1, 1), Decimal("0.001"),
+            FeeBasis.NOTIONAL_PERCENT, "source", minimum=Decimal("Infinity"),
+        )
+    with pytest.raises(TypeError, match="taxable_for_gst"):
+        FeeRate(
+            "brokerage", FeeSide.BOTH, date(2020, 1, 1), Decimal("0.001"),
+            FeeBasis.NOTIONAL_PERCENT, "source", taxable_for_gst="false",
+        )
+
+
+def test_fee_schedule_rejects_non_finite_currency_quantum_and_wrong_rates_type():
+    rates = schedule().rates
+    with pytest.raises(ValueError, match="currency_quantum"):
+        FeeSchedule(
+            schedule_id="bad-quantum", exchange="NSE", product_type="cash",
+            grade=FeeScheduleGrade.SOURCE_VERIFIED, rates=rates,
+            currency_quantum=Decimal("NaN"),
+        )
+    with pytest.raises(TypeError, match="tuple of FeeRate"):
+        FeeSchedule(
+            schedule_id="bad-rates", exchange="NSE", product_type="cash",
+            grade=FeeScheduleGrade.SOURCE_VERIFIED, rates=list(rates),
+        )
+
+
+@pytest.mark.parametrize(
+    ("quantity", "price", "message"),
+    [
+        (Decimal("NaN"), Decimal("100"), "quantity must be a positive finite Decimal"),
+        (Decimal("1"), Decimal("Infinity"), "price must be a positive finite Decimal"),
+        (Decimal("Infinity"), Decimal("100"), "quantity must be a positive finite Decimal"),
+    ],
+)
+def test_fee_calculation_rejects_non_finite_notional_inputs(quantity, price, message):
+    with pytest.raises(ValueError, match=message):
+        schedule().calculate(FeeSide.BUY, date(2024, 6, 1), quantity, price)
