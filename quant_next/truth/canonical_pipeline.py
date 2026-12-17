@@ -500,8 +500,36 @@ class CanonicalHistoricalPipeline:
             persisted.append(self.store.append_corporate_action_revision(action))
         return tuple(persisted)
 
-    def load_corporate_action_timeline(self, instrument_id: UUID | str | None = None):
+    def load_corporate_action_timeline(
+        self,
+        instrument_id: UUID | str | None = None,
+        *,
+        permission_cutoff: Optional[datetime] = None,
+        use: Optional[SourceUse] = None,
+    ):
+        """Load persisted CA revisions and re-check each source's permitted use."""
         key = self._instrument_key(instrument_id) if instrument_id is not None else None
+        actions = self.store.list_corporate_action_revisions(key)
+        if actions and (permission_cutoff is None or use is None):
+            raise ValueError("corporate-action timeline requires permission_cutoff and use")
+        if actions:
+            if (
+                not isinstance(permission_cutoff, datetime)
+                or permission_cutoff.tzinfo is None
+                or permission_cutoff.utcoffset() is None
+            ):
+                raise ValueError("permission_cutoff must be timezone-aware")
+            if not isinstance(use, SourceUse):
+                raise TypeError("use must be a SourceUse")
+            for source_id in sorted({action.source_id for action in actions if action.source_id}):
+                self.source_registry.authorize(
+                    source_id,
+                    "corporate_actions",
+                    use,
+                    knowledge_cutoff=permission_cutoff,
+                    effective_at=permission_cutoff,
+                    mode=TemporalMode.SYSTEM_REPLAY,
+                )
         return self.store.load_corporate_action_timeline(key)
 
     def raw_eod_history(

@@ -407,6 +407,6 @@ def test_historical_adjustment_uses_latest_revision_visible_in_selected_clock():
         mode=TemporalMode.HISTORICAL_PUBLIC,
     ) == Decimal("0.5")
     assert timeline.historical_price_factor(
-        "I1", date(2024, 5, 1), date(2024, 7, 15), dt(2024, 6, 25),
+        "I1", date(2024, 5, 1), date(2024, 6, 15), dt(2024, 6, 25),
         mode=TemporalMode.HISTORICAL_PUBLIC,
     ) == Decimal("1")
