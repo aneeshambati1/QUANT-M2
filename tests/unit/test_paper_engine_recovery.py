@@ -165,3 +165,43 @@ def test_save_state_rejects_empty_path():
     engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
     with pytest.raises(ValueError, match="filepath must be a non-empty string"):
         engine.save_state("")
+
+
+def test_market_snapshot_is_immutable_checksummed_and_survives_restart(tmp_path):
+    from uuid import uuid4
+
+    journal = str(tmp_path / "market-marks.sqlite")
+    instrument = uuid4()
+    engine = PaperTradingEngine(initial_cash=Decimal("1000000"), execution_journal_path=journal)
+    digest = engine.portfolio.event_store.save_market_snapshot(
+        date(2025, 1, 3), "bundle-abc", "provider-snapshot-123",
+        {instrument: Decimal("123.45")},
+    )
+    loaded = engine.portfolio.event_store.get_market_snapshot(date(2025, 1, 3))
+    assert loaded["content_hash"] == digest
+    assert loaded["prices"] == {instrument: Decimal("123.45")}
+    with pytest.raises(ValueError, match="immutable market snapshot"):
+        engine.portfolio.event_store.save_market_snapshot(
+            date(2025, 1, 3), "bundle-different", "provider-snapshot-123",
+            {instrument: Decimal("123.46")},
+        )
+    engine.close()
+
+    resumed = PaperTradingEngine(initial_cash=Decimal("1000000"), execution_journal_path=journal)
+    restored = resumed.portfolio.event_store.get_market_snapshot(date(2025, 1, 3))
+    assert restored["snapshot_id"] == "bundle-abc"
+    assert restored["prices"][instrument] == Decimal("123.45")
+    resumed.close()
+
+
+def test_market_snapshot_rejects_missing_or_invalid_marks(tmp_path):
+    from uuid import uuid4
+    journal = str(tmp_path / "market-invalid.sqlite")
+    engine = PaperTradingEngine(initial_cash=Decimal("1000000"), execution_journal_path=journal)
+    with pytest.raises(ValueError, match="non-empty price map"):
+        engine.portfolio.event_store.save_market_snapshot(date(2025, 1, 3), "bundle", "source", {})
+    with pytest.raises(ValueError, match="positive finite"):
+        engine.portfolio.event_store.save_market_snapshot(
+            date(2025, 1, 3), "bundle", "source", {uuid4(): Decimal("NaN")}
+        )
+    engine.close()

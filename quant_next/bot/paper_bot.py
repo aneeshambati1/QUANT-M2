@@ -289,6 +289,8 @@ class PaperTradingBot:
         return_panel: PITHistoricalReturnPanel,
         sector_by_security: Optional[Mapping[UUID, str]] = None,
         tax_cost_rate_on_sales: Optional[Mapping[UUID, Decimal]] = None,
+        market_snapshot_id: Optional[str] = None,
+        market_provenance_ref: Optional[str] = None,
     ) -> PaperBotCycleResult:
         """Mark the portfolio, settle prior orders, optimize, and submit orders.
 
@@ -430,7 +432,9 @@ class PaperTradingBot:
 
         tick_sizes = {sid: quote.tick_size for sid, quote in quote_by_id.items()}
         self.engine.update_market_data(
-            trade_date, prices, volumes, volatilities, exchanges, tick_sizes
+            trade_date, prices, volumes, volatilities, exchanges, tick_sizes,
+            market_snapshot_id=market_snapshot_id,
+            market_provenance_ref=market_provenance_ref,
         )
         settlement = self.engine.process_day()
         self._last_cycle_date = trade_date

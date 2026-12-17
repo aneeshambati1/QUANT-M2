@@ -122,6 +122,30 @@ class SQLiteExecutionEventJournal:
                 "ADD COLUMN hash_version INTEGER NOT NULL DEFAULT 1"
             )
         self._db.execute("""
+            CREATE TABLE IF NOT EXISTS paper_market_snapshots (
+                session_date TEXT PRIMARY KEY,
+                snapshot_id TEXT NOT NULL,
+                provenance_ref TEXT NOT NULL,
+                marks_json TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                recorded_at TEXT NOT NULL
+            )
+        """)
+        self._db.execute("""
+            CREATE TRIGGER IF NOT EXISTS paper_market_snapshots_no_update
+            BEFORE UPDATE ON paper_market_snapshots
+            BEGIN
+                SELECT RAISE(ABORT, 'paper market snapshots are immutable');
+            END
+        """)
+        self._db.execute("""
+            CREATE TRIGGER IF NOT EXISTS paper_market_snapshots_no_delete
+            BEFORE DELETE ON paper_market_snapshots
+            BEGIN
+                SELECT RAISE(ABORT, 'paper market snapshots are immutable');
+            END
+        """)
+        self._db.execute("""
             CREATE TRIGGER IF NOT EXISTS execution_events_no_update
             BEFORE UPDATE ON execution_events
             BEGIN
@@ -233,6 +257,121 @@ class SQLiteExecutionEventJournal:
                 raise ValueError("execution journal row does not match its serialized event")
             result.append((sequence_number, event_id, content_hash, payload_json, hash_version))
         return result
+
+
+    def save_market_snapshot(self, session_date: date, snapshot_id: str,
+                             provenance_ref: str, prices: Dict[UUID, Decimal]) -> str:
+        """Persist one immutable, checksummed close-mark set for a session."""
+        if type(session_date) is not date:
+            raise TypeError("market snapshot session_date must be datetime.date")
+        if not isinstance(snapshot_id, str) or not snapshot_id.strip():
+            raise ValueError("market snapshot snapshot_id must be non-empty")
+        if not isinstance(provenance_ref, str) or not provenance_ref.strip():
+            raise ValueError("market snapshot provenance_ref must be non-empty")
+        if not isinstance(prices, dict) or not prices:
+            raise ValueError("market snapshot requires a non-empty price map")
+        encoded_marks = []
+        for security_id, price in sorted(
+            prices.items(),
+            key=lambda item: item[0].hex if isinstance(item[0], UUID) else str(item[0]),
+        ):
+            if not isinstance(security_id, UUID):
+                raise TypeError("market snapshot keys must be instrument UUIDs")
+            if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+                raise ValueError("market snapshot prices must be positive finite Decimals")
+            encoded_marks.append({"instrument_id": str(security_id), "price": str(price)})
+        payload = {
+            "session_date": session_date.isoformat(),
+            "snapshot_id": snapshot_id,
+            "provenance_ref": provenance_ref,
+            "marks": encoded_marks,
+        }
+        canonical = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
+        content_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        recorded_at = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            if self._db is None:
+                raise RuntimeError("execution journal is closed")
+            existing = self._db.execute(
+                "SELECT snapshot_id, provenance_ref, marks_json, content_hash "
+                "FROM paper_market_snapshots WHERE session_date=?",
+                (session_date.isoformat(),),
+            ).fetchone()
+            if existing is not None:
+                existing_payload = {
+                    "session_date": session_date.isoformat(),
+                    "snapshot_id": existing[0],
+                    "provenance_ref": existing[1],
+                    "marks": json.loads(existing[2]),
+                }
+                existing_canonical = json.dumps(
+                    existing_payload, sort_keys=True, separators=(",", ":"),
+                    ensure_ascii=False, allow_nan=False,
+                )
+                verified_hash = hashlib.sha256(existing_canonical.encode("utf-8")).hexdigest()
+                if verified_hash != existing[3]:
+                    raise ValueError("stored paper market snapshot failed checksum validation")
+                if existing[3] != content_hash:
+                    raise ValueError(f"immutable market snapshot already exists for {session_date}")
+                return content_hash
+            self._db.execute(
+                "INSERT INTO paper_market_snapshots "
+                "(session_date,snapshot_id,provenance_ref,marks_json,content_hash,recorded_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (
+                    session_date.isoformat(), snapshot_id, provenance_ref,
+                    json.dumps(encoded_marks, sort_keys=True, separators=(",", ":")),
+                    content_hash, recorded_at,
+                ),
+            )
+        return content_hash
+
+    def get_market_snapshot(self, session_date: date) -> Dict[str, Any] | None:
+        """Load and verify one immutable market-mark snapshot."""
+        if type(session_date) is not date:
+            raise TypeError("market snapshot session_date must be datetime.date")
+        with self._lock:
+            if self._db is None:
+                raise RuntimeError("execution journal is closed")
+            row = self._db.execute(
+                "SELECT snapshot_id, provenance_ref, marks_json, content_hash, recorded_at "
+                "FROM paper_market_snapshots WHERE session_date=?",
+                (session_date.isoformat(),),
+            ).fetchone()
+        if row is None:
+            return None
+        marks = json.loads(row[2])
+        payload = {
+            "session_date": session_date.isoformat(),
+            "snapshot_id": row[0],
+            "provenance_ref": row[1],
+            "marks": marks,
+        }
+        canonical = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        if digest != row[3]:
+            raise ValueError("stored paper market snapshot failed checksum validation")
+        prices: Dict[UUID, Decimal] = {}
+        for mark in marks:
+            security_id = UUID(mark["instrument_id"])
+            price = Decimal(mark["price"])
+            if not price.is_finite() or price <= 0:
+                raise ValueError("stored market snapshot contains an invalid price")
+            if security_id in prices:
+                raise ValueError("stored market snapshot contains duplicate instrument marks")
+            prices[security_id] = price
+        return {
+            "session_date": session_date,
+            "snapshot_id": row[0],
+            "provenance_ref": row[1],
+            "prices": prices,
+            "content_hash": digest,
+            "recorded_at": row[4],
+        }
 
     def checkpoint(self) -> None:
         """Checkpoint WAL so a copied paper state is self-contained."""

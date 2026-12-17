@@ -404,3 +404,55 @@ def test_failed_session_recovery_refuses_active_orders_until_explicit_cancel(tmp
     assert recovered.portfolio.order_manager.get_order(order_id).status.value == "cancelled"
     assert recovered.portfolio.order_manager.get_active_orders() == []
     recovered.close()
+
+
+def test_status_reconstructs_cash_nav_from_matching_completed_market_snapshot(tmp_path, capsys):
+    from argparse import Namespace
+    from quant_next.bot.cli import _manifest_paths, _write_json_atomic, show_status
+    from quant_next.paper.trading_engine import PaperTradingEngine
+
+    initial_cash = Decimal("1000000")
+    journal_path, manifest_path = _manifest_paths(tmp_path)
+    instrument = uuid4()
+    engine = PaperTradingEngine(initial_cash=initial_cash, execution_journal_path=str(journal_path))
+    engine.update_market_data(
+        date(2025, 1, 3), {instrument: Decimal("125.50")},
+        market_snapshot_id="bundle-xyz", market_provenance_ref="provider:sample",
+    )
+    engine.close()
+    _write_json_atomic(manifest_path, {
+        "schema_version": 1, "initial_cash": str(initial_cash),
+        "last_completed_session": "2025-01-03",
+        "session_attempt": {"session_date": "2025-01-03", "state": "completed"},
+    })
+    rc = show_status(Namespace(state_dir=tmp_path, initial_cash=initial_cash))
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert payload["valuation"]["status"] == "RECONSTRUCTED"
+    assert payload["valuation"]["nav_inr"] == "1000000"
+    assert payload["valuation"]["market_snapshot_id"] == "bundle-xyz"
+
+
+def test_status_does_not_reconstruct_nav_for_unresolved_session(tmp_path, capsys):
+    from argparse import Namespace
+    from quant_next.bot.cli import _manifest_paths, _write_json_atomic, show_status
+    from quant_next.paper.trading_engine import PaperTradingEngine
+
+    initial_cash = Decimal("1000000")
+    journal_path, manifest_path = _manifest_paths(tmp_path)
+    engine = PaperTradingEngine(initial_cash=initial_cash, execution_journal_path=str(journal_path))
+    instrument = uuid4()
+    engine.update_market_data(
+        date(2025, 1, 3), {instrument: Decimal("125.50")},
+        market_snapshot_id="bundle-xyz", market_provenance_ref="provider:sample",
+    )
+    engine.close()
+    _write_json_atomic(manifest_path, {
+        "schema_version": 1, "initial_cash": str(initial_cash),
+        "last_completed_session": "2025-01-03",
+        "session_attempt": {"session_date": "2025-01-03", "state": "failed"},
+    })
+    rc = show_status(Namespace(state_dir=tmp_path, initial_cash=initial_cash))
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 2
+    assert payload["valuation"]["status"] == "NOT_RECONSTRUCTED"

@@ -201,7 +201,9 @@ class PaperTradingEngine:
                           volumes: Optional[Dict[UUID, int]] = None,
                           volatilities: Optional[Dict[UUID, Decimal]] = None,
                           exchanges: Optional[Dict[UUID, str]] = None,
-                          tick_sizes: Optional[Dict[UUID, Decimal]] = None) -> None:
+                          tick_sizes: Optional[Dict[UUID, Decimal]] = None,
+                          market_snapshot_id: Optional[str] = None,
+                          market_provenance_ref: Optional[str] = None) -> None:
         """Update market data for a trading day.
         
         Must be called before process_day().
@@ -231,6 +233,12 @@ class PaperTradingEngine:
                 raise ValueError("tick sizes must map instrument UUIDs to positive finite Decimals")
         self._security_tick_sizes = tick_sizes
         self.portfolio.update_market_prices(self._security_prices, trade_date)
+        if (market_snapshot_id is None) != (market_provenance_ref is None):
+            raise ValueError("market snapshot ID and provenance reference must be supplied together")
+        if market_snapshot_id is not None:
+            self.portfolio.event_store.save_market_snapshot(
+                trade_date, market_snapshot_id, market_provenance_ref, self._security_prices
+            )
         
         logger.debug(f"Market data updated for {trade_date}: {len(prices)} securities")
     

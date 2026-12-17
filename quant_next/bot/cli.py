@@ -330,6 +330,8 @@ def run_paper_session(args: argparse.Namespace) -> int:
             as_of=bundle.as_of, quotes=bundle.quotes, forecasts=bundle.forecasts,
             return_panel=bundle.return_panel, sector_by_security=bundle.sector_by_security,
             tax_cost_rate_on_sales=bundle.tax_cost_rate_on_sales,
+            market_snapshot_id=bundle.bundle_sha256,
+            market_provenance_ref=bundle.return_panel.provenance_ref,
         )
         integrity_errors = engine.validate_state()
         if integrity_errors:
@@ -346,6 +348,7 @@ def run_paper_session(args: argparse.Namespace) -> int:
             "return_observation_count": len(bundle.return_panel.observations),
             "return_panel_snapshot_id": str(bundle.return_panel.snapshot_id),
             "return_panel_provenance": bundle.return_panel.provenance_ref,
+            "bundle_sha256": bundle.bundle_sha256,
             "calendar_grade": CalendarGrade.OPERATOR_ATTESTED.value,
             "calendar_sha256": calendar_hash,
         }
@@ -410,6 +413,39 @@ def show_status(args: argparse.Namespace) -> int:
     )
     positions = engine.portfolio.get_positions()
     cash = engine.portfolio.cash_ledger.get_position()
+    valuation = {
+        "status": "NOT_RECONSTRUCTED",
+        "reason": (
+            "No checksummed market-mark snapshot matches the last completed session, "
+            "or the snapshot does not cover every open holding."
+        ),
+    }
+    last_session_text = manifest.get("last_completed_session")
+    session_attempt = manifest.get("session_attempt")
+    attempt_is_resolved = (
+        session_attempt is None
+        or (
+            isinstance(session_attempt, dict)
+            and session_attempt.get("state") in {"completed", "acknowledged"}
+        )
+    )
+    if last_session_text and attempt_is_resolved:
+        last_session = date.fromisoformat(last_session_text)
+        market_snapshot = engine.portfolio.event_store.get_market_snapshot(last_session)
+        if market_snapshot is not None and set(positions).issubset(set(market_snapshot["prices"])):
+            engine.portfolio.update_market_prices(market_snapshot["prices"], last_session)
+            reconstructed_nav = engine.portfolio.current_nav
+            if reconstructed_nav.is_finite() and reconstructed_nav > 0:
+                valuation = {
+                    "status": "RECONSTRUCTED",
+                    "as_of": last_session.isoformat(),
+                    "nav_inr": str(reconstructed_nav),
+                    "market_snapshot_id": market_snapshot["snapshot_id"],
+                    "market_snapshot_sha256": market_snapshot["content_hash"],
+                    "provenance_ref": market_snapshot["provenance_ref"],
+                    "marked_holdings": len(positions),
+                    "available_marks": len(market_snapshot["prices"]),
+                }
     reconciliation_errors = engine.portfolio.reconcile_accounting()
     integrity_errors = engine.validate_state()
     critical_delivery_failures = engine.portfolio.event_store.get_failed_deliveries()
@@ -464,14 +500,7 @@ def show_status(args: argparse.Namespace) -> int:
             "restricted": str(cash.restricted_cash),
             "available": str(engine.portfolio.available_cash),
         },
-        "valuation": {
-            "status": "NOT_RECONSTRUCTED",
-            "reason": (
-                "The local execution journal does not persist a complete point-in-time "
-                "price-mark snapshot. Use the last session report or a fresh validated "
-                "session bundle; do not treat cash-only valuation as portfolio NAV."
-            ),
-        },
+        "valuation": valuation,
         "risk": {
             "halted": risk_halted,
             "halt_reason": engine.portfolio.risk_authority.halt_reason,

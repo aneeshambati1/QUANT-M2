@@ -7,6 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Mapping, Tuple
+import hashlib
 from uuid import UUID
 
 from quant_next.discovery.forecast import (
@@ -37,6 +38,7 @@ class PaperCycleBundle:
     return_panel: PITHistoricalReturnPanel
     sector_by_security: Mapping[UUID, str]
     tax_cost_rate_on_sales: Mapping[UUID, Decimal]
+    bundle_sha256: str = ""
 
 
 def _mapping(value: Any, label: str) -> Mapping[str, Any]:
@@ -350,6 +352,10 @@ def parse_paper_cycle_bundle(raw: Any) -> PaperCycleBundle:
             raise PaperBundleError(
                 f"quotes[{index}] exchange {quote.exchange} does not match bundle exchange {exchange}"
             )
+    canonical_bundle = json.dumps(
+        obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+    bundle_sha256 = hashlib.sha256(canonical_bundle.encode("utf-8")).hexdigest()
     return PaperCycleBundle(
         exchange=exchange,
         as_of=as_of,
@@ -358,4 +364,5 @@ def parse_paper_cycle_bundle(raw: Any) -> PaperCycleBundle:
         return_panel=panel,
         sector_by_security=sectors,
         tax_cost_rate_on_sales=taxes,
+        bundle_sha256=bundle_sha256,
     )

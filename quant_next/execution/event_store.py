@@ -565,6 +565,20 @@ class EventStore:
                 for et in EventType
             }
         }
+    def save_market_snapshot(self, session_date, snapshot_id: str, provenance_ref: str, prices: Dict) -> str:
+        """Persist verified market marks in the optional durable journal."""
+        if self._closed:
+            raise ExecutionError("Execution event store is closed")
+        if self._journal is None:
+            raise ExecutionError("Market snapshot persistence requires a durable execution journal")
+        return self._journal.save_market_snapshot(session_date, snapshot_id, provenance_ref, prices)
+
+    def get_market_snapshot(self, session_date):
+        """Read one checksummed market-mark snapshot from the durable journal."""
+        if self._journal is None:
+            raise ExecutionError("Market snapshot recovery requires a durable execution journal")
+        return self._journal.get_market_snapshot(session_date)
+
     def close(self) -> None:
         """Flush and close the durable journal."""
         with self._lock:
