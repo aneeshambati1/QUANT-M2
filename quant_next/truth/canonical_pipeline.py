@@ -13,7 +13,7 @@ from datetime import date, datetime, timezone
 import hashlib
 import re
 from decimal import Decimal
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Mapping
 from uuid import UUID, uuid4
 
 from quant_next.truth.pit_model import to_utc, TemporalMode
@@ -55,6 +55,8 @@ class PITRawEODRecord:
     system_ingested_at: datetime
     parser_version: Optional[str]
     identity_resolved: bool
+    availability_uncertain: bool = True
+    availability_evidence_hash: Optional[str] = None
 
 
 
@@ -131,11 +133,13 @@ class CanonicalHistoricalPipeline:
         *,
         permission_cutoff: datetime,
         use: SourceUse = SourceUse.RESEARCH,
+        availability_evidence_by_date: Optional[Mapping[date, tuple[datetime, str]]] = None,
     ):
         """Ingest local NSE files only after a source-specific permission check."""
         self._authorize_source(source_id, permission_cutoff=permission_cutoff, use=use)
         return self.ingestion_engine.ingest_directory(
-            directory, start_date, end_date, source_id=source_id
+            directory, start_date, end_date, source_id=source_id,
+            availability_evidence_by_date=availability_evidence_by_date,
         )
 
     def build_universe(
@@ -188,6 +192,7 @@ class CanonicalHistoricalPipeline:
         *,
         permission_cutoff: datetime,
         use: SourceUse = SourceUse.RESEARCH,
+        availability_evidence_by_date: Optional[Mapping[date, tuple[datetime, str]]] = None,
     ) -> tuple[BSEFileIngestResult, ...]:
         """Ingest operator-supplied BSE files only after a source-permission check.
 
@@ -334,8 +339,17 @@ class CanonicalHistoricalPipeline:
                             "source_file_hash": file_hash,
                             "source_id": source_id,
                             "parser_version": parser_version,
-                            "public_available_at": provenance.available_at if provenance else None,
+                            "public_available_at": (
+                                (availability_evidence_by_date or {}).get(requested_date, (None, None))[0]
+                                if requested_date in (availability_evidence_by_date or {})
+                                else (provenance.available_at if provenance else None)
+                            ),
                             "system_ingested_at": now,
+                            "availability_uncertain": requested_date not in (availability_evidence_by_date or {}),
+                            "availability_evidence_hash": (
+                                (availability_evidence_by_date or {}).get(requested_date, (None, None))[1]
+                                if requested_date in (availability_evidence_by_date or {}) else None
+                            ),
                         })
                         if inserted:
                             persisted_this_file += 1
@@ -507,7 +521,8 @@ class CanonicalHistoricalPipeline:
             availability_clause = (
                 "public_available_at IS NOT NULL "
                 "AND public_available_at <= ? "
-                "AND availability_uncertain = FALSE"
+                "AND availability_uncertain = FALSE "
+                "AND availability_evidence_hash IS NOT NULL"
             )
         else:
             availability_clause = "system_ingested_at <= ?"
@@ -530,7 +545,7 @@ class CanonicalHistoricalPipeline:
                        open, high, low, close, last_price, prev_close, volume, turnover,
                        num_trades, deliverable_qty, delivery_pct, source_file_hash,
                        source_id, public_available_at, system_ingested_at, parser_version,
-                       identity_resolved, availability_uncertain,
+                       identity_resolved, availability_uncertain, availability_evidence_hash,
                        ROW_NUMBER() OVER (
                            PARTITION BY trade_date, COALESCE(series, '')
                            ORDER BY
@@ -551,7 +566,7 @@ class CanonicalHistoricalPipeline:
                    open, high, low, close, last_price, prev_close, volume, turnover,
                    num_trades, deliverable_qty, delivery_pct, source_file_hash,
                    source_id, public_available_at, system_ingested_at, parser_version,
-                   identity_resolved, availability_uncertain
+                   identity_resolved, availability_uncertain, availability_evidence_hash
             FROM eligible
             WHERE revision_rank=1
             ORDER BY trade_date, series
@@ -597,6 +612,7 @@ class CanonicalHistoricalPipeline:
                 parser_version=row[22],
                 identity_resolved=bool(row[23]),
                 availability_uncertain=bool(row[24]),
+                availability_evidence_hash=row[25],
             ))
         return result
 
