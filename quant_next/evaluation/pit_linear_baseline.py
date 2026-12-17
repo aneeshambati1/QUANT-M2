@@ -139,7 +139,7 @@ class PITLinearRidgeBaseline:
     training_start: date
     training_label_end: date
     model_id: str
-    allocation_eligible: bool = False
+    allocation_eligible: bool = field(default=False, init=False)
 
     @classmethod
     def fit(
