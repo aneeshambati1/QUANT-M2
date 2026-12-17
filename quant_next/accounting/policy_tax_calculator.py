@@ -130,13 +130,22 @@ class PolicyDrivenTaxCalculator(TaxCalculator):
         asset_class: str = "listed_equity",
         policy_scope: str = "capital_gains",
     ) -> None:
-        if knowledge_cutoff.tzinfo is None or knowledge_cutoff.utcoffset() is None:
+        if not isinstance(knowledge_cutoff, datetime) or knowledge_cutoff.tzinfo is None or knowledge_cutoff.utcoffset() is None:
             raise ValueError("knowledge_cutoff must be timezone-aware")
         if tax_policy_registry is None:
             raise ValueError("tax_policy_registry is required")
-        requested_surcharge = Decimal(surcharge_rate)
+        if not isinstance(surcharge_rate, Decimal) or not surcharge_rate.is_finite():
+            raise ValueError("surcharge_rate must be a finite Decimal")
+        requested_surcharge = surcharge_rate
         if requested_surcharge < 0:
             raise ExecutionError("surcharge_rate cannot be negative")
+        for name, value in (
+            ("jurisdiction", jurisdiction),
+            ("asset_class", asset_class),
+            ("policy_scope", policy_scope),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
         super().__init__(
             tax_lot_ledger,
             loss_pool_manager,
