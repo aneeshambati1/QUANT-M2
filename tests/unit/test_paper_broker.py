@@ -19,6 +19,30 @@ class TestPaperBroker:
         """Set up test fixtures."""
         self.broker = PaperBroker()
         self.security_id = uuid4()
+
+    def test_instrument_tick_rounds_buy_up_sell_down(self):
+        config = PaperBrokerConfig(
+            base_spread_bps=Decimal("0"), base_slippage_bps=Decimal("0"),
+            slippage_uncertainty_bps=Decimal("0"), impact_coefficient=Decimal("0"),
+            random_seed=1,
+        )
+        broker = PaperBroker(config)
+        buy = broker._calculate_fill_price(
+            OrderSide.BUY, OrderType.MARKET, None, Decimal("100.03"),
+            Decimal("1"), 1000, Decimal("0"), tick_size=Decimal("0.05"),
+        )
+        sell = broker._calculate_fill_price(
+            OrderSide.SELL, OrderType.MARKET, None, Decimal("100.03"),
+            Decimal("1"), 1000, Decimal("0"), tick_size=Decimal("0.05"),
+        )
+        fine_tick = broker._calculate_fill_price(
+            OrderSide.BUY, OrderType.MARKET, None, Decimal("100.03"),
+            Decimal("1"), 1000, Decimal("0"), tick_size=Decimal("0.01"),
+        )
+        assert buy == Decimal("100.05")
+        assert sell == Decimal("100.00")
+        assert fine_tick == Decimal("100.03")
+
     
     def test_market_order_fills(self):
         """Test that market orders fill at high probability."""

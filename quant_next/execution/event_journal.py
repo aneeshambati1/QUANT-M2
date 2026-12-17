@@ -234,6 +234,19 @@ class SQLiteExecutionEventJournal:
             result.append((sequence_number, event_id, content_hash, payload_json, hash_version))
         return result
 
+    def checkpoint(self) -> None:
+        """Checkpoint WAL so a copied paper state is self-contained."""
+        with self._lock:
+            if self._db is None:
+                return
+            row = self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if row and int(row[0]) != 0:
+                raise RuntimeError("SQLite execution journal WAL checkpoint is busy")
+
     def close(self) -> None:
         with self._lock:
+            if self._db is None:
+                return
+            self.checkpoint()
             self._db.close()
+            self._db = None

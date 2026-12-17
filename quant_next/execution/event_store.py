@@ -44,6 +44,7 @@ class EventStore:
     
     def __init__(self, journal_path: Optional[str] = None):
         self._lock = threading.RLock()
+        self._closed = False
         self._events: List[ExecutionEvent] = []
         self._event_ids: Set[UUID] = set()
         self._content_hashes: Set[str] = set()
@@ -161,6 +162,8 @@ class EventStore:
             return self._append_locked(event)
     
     def _append_locked(self, event: ExecutionEvent) -> bool:
+        if self._closed:
+            raise ExecutionError("Execution event store is closed")
         # Check for duplicate by event_id
         if event.event_id in self._event_ids:
             logger.warning(f"Duplicate event rejected: {event.event_id}")
@@ -562,3 +565,11 @@ class EventStore:
                 for et in EventType
             }
         }
+    def close(self) -> None:
+        """Flush and close the durable journal."""
+        with self._lock:
+            if self._closed:
+                return
+            if self._journal is not None:
+                self._journal.close()
+            self._closed = True

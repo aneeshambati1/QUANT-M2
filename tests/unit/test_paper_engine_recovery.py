@@ -108,6 +108,33 @@ def test_submitted_order_runtime_is_restored_and_fills_after_restart(tmp_path):
 
 
 def test_save_state_writes_atomic_checksummed_status_not_restorable_account_snapshot(tmp_path):
+def test_engine_close_checkpoints_and_reopens_execution_journal(tmp_path):
+    from quant_next.core.exceptions import ExecutionError
+    journal = str(tmp_path / "paper-close.sqlite")
+    sid = uuid4()
+    engine = PaperTradingEngine(
+        initial_cash=Decimal("1000000"), execution_journal_path=journal
+    )
+    engine.update_market_data(
+        date(2025, 1, 3), {sid: Decimal("100")},
+        {sid: 100000}, {sid: Decimal("0.02")}, {sid: "NSE"},
+    )
+    order_id = engine.submit_order(
+        security_id=sid, side="buy", quantity=Decimal("1"), price=Decimal("100.05")
+    )
+    assert order_id is not None
+    engine.close()
+    assert engine.portfolio.event_store._closed
+    with pytest.raises(ExecutionError, match="closed"):
+        engine.portfolio.event_store.append(engine.portfolio.event_store.get_all_events()[0])
+    resumed = PaperTradingEngine(
+        initial_cash=Decimal("1000000"), execution_journal_path=journal
+    )
+    assert resumed.portfolio.order_manager.get_order(order_id) is not None
+    assert resumed._current_date == date(2025, 1, 3)
+    resumed.close()
+
+
     import hashlib
     import json
 

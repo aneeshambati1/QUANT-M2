@@ -113,6 +113,7 @@ class PaperBotConfig:
     minimum_calibration_samples: int = 100
     maximum_ood_score: Decimal = Decimal("0.20")
     minimum_order_value: Decimal = Decimal("1000")
+    max_participation_rate: Decimal = Decimal("0.01")
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -147,6 +148,7 @@ class PaperBotConfig:
             ("cvar_level", self.cvar_level),
             ("maximum_ood_score", self.maximum_ood_score),
             ("minimum_order_value", self.minimum_order_value),
+            ("max_participation_rate", self.max_participation_rate),
         ):
             if not isinstance(value, Decimal) or not value.is_finite():
                 raise ValueError(f"{name} must be a finite Decimal")
@@ -158,6 +160,8 @@ class PaperBotConfig:
             raise ValueError("maximum_ood_score must be in [0, 1]")
         if self.minimum_order_value < 0:
             raise ValueError("minimum_order_value cannot be negative")
+        if not Decimal("0") < self.max_participation_rate <= _ONE:
+            raise ValueError("max_participation_rate must be in (0, 1]")
 
 
 @dataclass(frozen=True)
@@ -203,6 +207,8 @@ class PaperTradingBot:
     ) -> None:
         self.engine = engine
         self.config = config or PaperBotConfig()
+        self.engine.broker.config.max_participation_rate = self.config.max_participation_rate
+        self.engine.broker.config.require_participation_limit = True
         if getattr(engine, "_strategy_callback", None) is not None:
             raise ValueError(
                 "PaperTradingBot requires exclusive ownership of the paper engine; "
@@ -422,8 +428,9 @@ class PaperTradingBot:
         # processing pass for this exchange date.
         optimizer = self._build_optimizer_from_risk_limits()
 
+        tick_sizes = {sid: quote.tick_size for sid, quote in quote_by_id.items()}
         self.engine.update_market_data(
-            trade_date, prices, volumes, volatilities, exchanges
+            trade_date, prices, volumes, volatilities, exchanges, tick_sizes
         )
         settlement = self.engine.process_day()
         self._last_cycle_date = trade_date

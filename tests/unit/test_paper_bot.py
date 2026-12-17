@@ -244,6 +244,8 @@ def test_paper_bot_derives_exposure_limits_only_from_independent_risk_authority(
     bot = PaperTradingBot(engine, config)
     optimizer = bot._build_optimizer_from_risk_limits()
 
+    assert engine.broker.config.require_participation_limit is True
+    assert engine.broker.config.max_participation_rate == Decimal("0.01")
     assert optimizer.max_positions is None
     assert optimizer.max_position_weight == Decimal("0.0495")
     assert optimizer.max_sector_weight == Decimal("0.2475")
@@ -260,6 +262,7 @@ def test_paper_bot_derives_exposure_limits_only_from_independent_risk_authority(
         ("risk_aversion", Decimal("NaN"), "risk_aversion must be a finite Decimal"),
         ("cvar_level", Decimal("Infinity"), "cvar_level must be a finite Decimal"),
         ("maximum_ood_score", Decimal("NaN"), "maximum_ood_score must be a finite Decimal"),
+        ("max_participation_rate", Decimal("NaN"), "max_participation_rate must be a finite Decimal"),
         ("minimum_order_value", Decimal("Infinity"), "minimum_order_value must be a finite Decimal"),
         ("max_quote_age", 90, "max_quote_age must be a positive timedelta"),
     ],

@@ -58,6 +58,21 @@ python -m quant_next.bot status --state-dir state/paper --initial-cash 1000000
 ~~~
 
 The input contract, data preparation requirements and operator workflow are
+documented in [the paper-bot runbook](docs/operations/paper-bot-runbook.md).## GitHub Actions API-backed paper runs
+
+The repository includes a manual-only workflow at `.github/workflows/paper-trading.yml`.
+Configure these GitHub repository settings:
+
+- **Secret:** `QUANT_MARKET_DATA_API_KEY` — market-data key, sent only in an HTTP header.
+- **Variable:** `QUANT_MARKET_DATA_BUNDLE_URL` — HTTPS GET endpoint returning the QUANT-M2 `schema_version: 1` JSON bundle.
+- **Variable:** `QUANT_EXCHANGE_HOLIDAY_CSV_URL` — HTTPS URL for the complete official exchange holiday CSV.
+- Optional variables: `QUANT_MARKET_DATA_AUTH_HEADER` (default `Authorization`) and `QUANT_MARKET_DATA_AUTH_SCHEME` (default `Bearer`).
+
+The endpoint must already normalize licensed quotes, calibrated forecasts, PIT return history, sectors and incumbent tax-on-sale estimates into the QUANT-M2 v1 contract. Vendor-specific response formats need a provider normalizer; the API key alone cannot infer the provider schema.
+
+Run **Actions → QUANT-M2 Paper Trading → Run workflow**. Initialize the account only on the first run and attest to the holiday file on every run. The workflow restores and persists the SQLite journal and manifest as a private GitHub Actions artifact. Artifacts expire after 90 days; the workflow fails closed if prior state is missing rather than silently resetting the account.
+
+The input contract, data preparation requirements and operator workflow are
 documented in [the paper-bot runbook](docs/operations/paper-bot-runbook.md).
 For importing locally supplied NSE/BSE EOD CSVs into the canonical PIT store,
 see [the local EOD ingestion runbook](docs/operations/eod-data-ingestion.md).

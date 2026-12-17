@@ -6,15 +6,18 @@ import json
 import logging
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import yaml
 
-from quant_next.bot.input_bundle import PaperBundleError, load_paper_cycle_bundle
+from quant_next.bot.input_bundle import (
+    PaperBundleError, load_paper_cycle_bundle, parse_paper_cycle_bundle,
+)
+from quant_next.bot.remote_bundle import fetch_market_data_bundle
 from quant_next.bot.paper_bot import (
     PaperBotConfig, PaperBotCycleRejected, PaperTradingBot,
 )
@@ -52,6 +55,7 @@ def _load_config(path: Path | None) -> PaperBotConfig:
         "max_quote_age_seconds", "max_forecast_age_seconds", "max_panel_age_seconds",
         "risk_aversion", "cvar_level",
         "minimum_calibration_samples", "maximum_ood_score", "minimum_order_value",
+        "max_participation_rate",
     }
     unknown = sorted(set(values) - allowed)
     if unknown:
@@ -68,6 +72,7 @@ def _load_config(path: Path | None) -> PaperBotConfig:
             }[key]] = timedelta(seconds=float(value))
         elif key in {
             "risk_aversion", "cvar_level", "maximum_ood_score", "minimum_order_value",
+            "max_participation_rate",
         }:
             kwargs[key] = Decimal(str(value))
         else:
@@ -120,6 +125,11 @@ def _read_manifest(path: Path, initial_cash: Decimal) -> dict[str, Any]:
             raise ValueError(f"runtime manifest is unreadable: {exc}") from exc
         if manifest.get("schema_version") != 1:
             raise ValueError("unsupported runtime manifest version")
+        if not journal_path.exists() or journal_path.stat().st_size == 0:
+            raise ValueError(
+                "runtime manifest exists but the execution journal is missing or empty; "
+                "refusing to start a new account from incomplete state"
+            )
         if Decimal(str(manifest.get("initial_cash"))) != initial_cash:
             raise ValueError(
                 "initial_cash differs from the existing paper account; "
@@ -147,6 +157,41 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(temp_path, path)
+
+
+def init_paper_account(args: argparse.Namespace) -> int:
+    """Create a new, empty paper account and durable execution journal."""
+    state_dir = args.state_dir
+    state_dir.mkdir(parents=True, exist_ok=True)
+    journal_path, manifest_path = _manifest_paths(state_dir)
+    if manifest_path.exists():
+        raise ValueError("paper account is already initialized; use its existing state directory")
+    if journal_path.exists() and journal_path.stat().st_size > 0:
+        raise ValueError(
+            "a non-empty execution journal already exists without a manifest; manual recovery is required"
+        )
+    engine = PaperTradingEngine(initial_cash=args.initial_cash, execution_journal_path=str(journal_path))
+    engine.close()
+    manifest = {
+        "schema_version": 1,
+        "account_id": str(uuid4()),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "initial_cash": str(args.initial_cash),
+        "last_completed_session": None,
+        "last_report": None,
+        "risk_halted": False,
+        "risk_halt_reason": "",
+        "execution_journal": str(journal_path),
+    }
+    _write_json_atomic(manifest_path, manifest)
+    print(json.dumps({
+        "execution_mode": "PAPER",
+        "account_initialized": True,
+        "account_id": manifest["account_id"],
+        "initial_cash_inr": str(args.initial_cash),
+        "state_dir": str(state_dir),
+    }, indent=2))
+    return 0
 
 
 def _cycle_report(result) -> dict[str, Any]:
@@ -201,7 +246,20 @@ def _cycle_report(result) -> dict[str, Any]:
 
 
 def run_paper_session(args: argparse.Namespace) -> int:
-    bundle = load_paper_cycle_bundle(args.bundle)
+    if args.bundle is not None:
+        bundle = load_paper_cycle_bundle(args.bundle)
+    else:
+        api_key = os.environ.get(args.api_key_env, "")
+        if not api_key:
+            raise ValueError(
+                f"required market-data API secret is not set in environment variable {args.api_key_env}"
+            )
+        document = fetch_market_data_bundle(
+            args.bundle_url, api_key,
+            auth_header=os.getenv("QUANT_MARKET_DATA_AUTH_HEADER", "Authorization"),
+            auth_scheme=os.getenv("QUANT_MARKET_DATA_AUTH_SCHEME", "Bearer"),
+        )
+        bundle = parse_paper_cycle_bundle(document)
     config = _load_config(args.config)
     calendar_hash = _validate_calendar(
         bundle, args.calendar_csv, args.calendar_date_column,
@@ -235,22 +293,30 @@ def run_paper_session(args: argparse.Namespace) -> int:
     if engine.portfolio.event_store.has_critical_failures():
         raise ValueError("execution journal has unresolved critical accounting deliveries")
 
-    bot = PaperTradingBot(engine, config)
-    result = bot.run_cycle(
-        as_of=bundle.as_of,
-        quotes=bundle.quotes,
-        forecasts=bundle.forecasts,
-        return_panel=bundle.return_panel,
-        sector_by_security=bundle.sector_by_security,
-        tax_cost_rate_on_sales=bundle.tax_cost_rate_on_sales,
-    )
-
-    integrity_errors = engine.validate_state()
-    if integrity_errors:
-        raise ValueError(
-            "paper account failed post-session integrity checks: "
-            + "; ".join(integrity_errors[:10])
+    if manifest.get("risk_halted"):
+        engine.portfolio.risk_authority.emergency_halt(
+            str(manifest.get("risk_halt_reason") or "Persisted risk halt")
         )
+    bot = PaperTradingBot(engine, config)
+    try:
+        result = bot.run_cycle(
+            as_of=bundle.as_of, quotes=bundle.quotes, forecasts=bundle.forecasts,
+            return_panel=bundle.return_panel, sector_by_security=bundle.sector_by_security,
+            tax_cost_rate_on_sales=bundle.tax_cost_rate_on_sales,
+        )
+        integrity_errors = engine.validate_state()
+        if integrity_errors:
+            raise ValueError(
+                "paper account failed post-session integrity checks: " + "; ".join(integrity_errors[:10])
+            )
+    except Exception:
+        manifest.update({
+            "risk_halted": engine.portfolio.risk_authority.is_halted,
+            "risk_halt_reason": engine.portfolio.risk_authority.halt_reason,
+        })
+        _write_json_atomic(manifest_path, manifest)
+        engine.close()
+        raise
 
     report = _cycle_report(result)
     report["market_data"] = {
@@ -261,7 +327,7 @@ def run_paper_session(args: argparse.Namespace) -> int:
         "return_observation_count": len(bundle.return_panel.observations),
         "return_panel_snapshot_id": str(bundle.return_panel.snapshot_id),
         "return_panel_provenance": bundle.return_panel.provenance_ref,
-        "calendar_grade": CalendarGrade.VERIFIED_OFFICIAL.value,
+        "calendar_grade": CalendarGrade.OPERATOR_ATTESTED.value,
         "calendar_sha256": calendar_hash,
     }
     report["account_health"] = {
@@ -279,7 +345,12 @@ def run_paper_session(args: argparse.Namespace) -> int:
         "last_calendar_sha256": calendar_hash,
         "execution_journal": str(journal_path),
     })
+    manifest.update({
+        "risk_halted": engine.portfolio.risk_authority.is_halted,
+        "risk_halt_reason": engine.portfolio.risk_authority.halt_reason,
+    })
     _write_json_atomic(manifest_path, manifest)
+    engine.close()
     print(json.dumps({"report": str(report_path), "result": report}, indent=2))
     return 0
 
@@ -299,6 +370,10 @@ def show_status(args: argparse.Namespace) -> int:
     reconciliation_errors = engine.portfolio.reconcile_accounting()
     integrity_errors = engine.validate_state()
     critical_delivery_failures = engine.portfolio.event_store.get_failed_deliveries()
+    if manifest.get("risk_halted") and not engine.portfolio.risk_authority.is_halted:
+        engine.portfolio.risk_authority.emergency_halt(
+            str(manifest.get("risk_halt_reason") or "Persisted risk halt")
+        )
     risk_halted = engine.portfolio.risk_authority.is_halted
     health_critical = bool(
         reconciliation_errors or integrity_errors or critical_delivery_failures
@@ -359,7 +434,7 @@ def show_status(args: argparse.Namespace) -> int:
         },
     }
     print(json.dumps(status, indent=2))
-    return 2 if health_critical else 0
+    return 2 if health_critical or risk_halted else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -371,7 +446,11 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run_parser = subparsers.add_parser("run", help="validate inputs and run one paper session")
-    run_parser.add_argument("--bundle", type=Path, required=True, help="JSON market/forecast bundle")
+    bundle_group = run_parser.add_mutually_exclusive_group(required=True)
+    bundle_group.add_argument("--bundle", type=Path, help="local JSON market/forecast bundle")
+    bundle_group.add_argument("--bundle-url", help="HTTPS endpoint returning a QUANT-M2 schema v1 bundle")
+    run_parser.add_argument("--api-key-env", default="QUANT_MARKET_DATA_API_KEY",
+                            help="environment variable containing the secret for --bundle-url")
     run_parser.add_argument("--calendar-csv", type=Path, required=True, help="official exchange holiday CSV")
     run_parser.add_argument("--calendar-date-column", default="date")
     run_parser.add_argument(
@@ -383,6 +462,11 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--report-dir", type=Path, default=Path("reports/paper"))
     run_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
     run_parser.set_defaults(handler=run_paper_session)
+
+    init_parser = subparsers.add_parser("init", help="initialize a new empty paper account")
+    init_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))
+    init_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
+    init_parser.set_defaults(handler=init_paper_account)
 
     status_parser = subparsers.add_parser("status", help="inspect the persisted paper account")
     status_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))

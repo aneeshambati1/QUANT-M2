@@ -94,6 +94,7 @@ class PaperTradingEngine:
         self._security_volumes: Dict[UUID, int] = {}
         self._security_volatilities: Dict[UUID, Decimal] = {}
         self._security_exchanges: Dict[UUID, str] = {}
+        self._security_tick_sizes: Dict[UUID, Decimal] = {}
         self._order_submission_dates: Dict[UUID, date] = {}
         self._daily_results: List[TradingDayResult] = []
         self._strategy_callback: Optional[Callable] = None
@@ -199,7 +200,8 @@ class PaperTradingEngine:
                           prices: Dict[UUID, Decimal],
                           volumes: Optional[Dict[UUID, int]] = None,
                           volatilities: Optional[Dict[UUID, Decimal]] = None,
-                          exchanges: Optional[Dict[UUID, str]] = None) -> None:
+                          exchanges: Optional[Dict[UUID, str]] = None,
+                          tick_sizes: Optional[Dict[UUID, Decimal]] = None) -> None:
         """Update market data for a trading day.
         
         Must be called before process_day().
@@ -221,6 +223,13 @@ class PaperTradingEngine:
             for security_id, exchange in (exchanges or {}).items()
             if exchange and exchange.strip()
         }
+        tick_sizes = dict(tick_sizes or {})
+        if set(tick_sizes) - set(self._security_prices):
+            raise ValueError("tick-size map contains instruments without current prices")
+        for security_id, tick_size in tick_sizes.items():
+            if not isinstance(security_id, UUID) or not isinstance(tick_size, Decimal) or not tick_size.is_finite() or tick_size <= 0:
+                raise ValueError("tick sizes must map instrument UUIDs to positive finite Decimals")
+        self._security_tick_sizes = tick_sizes
         self.portfolio.update_market_prices(self._security_prices, trade_date)
         
         logger.debug(f"Market data updated for {trade_date}: {len(prices)} securities")
@@ -332,6 +341,7 @@ class PaperTradingEngine:
                 volatility=vol,
                 trade_date=self._current_date,
                 exchange=self._security_exchanges.get(order.security_id),
+                tick_size=self._security_tick_sizes.get(order.security_id),
             )
             
             if result['filled']:
@@ -343,6 +353,8 @@ class PaperTradingEngine:
                     execution_metadata={
                         "fee_model": result.get("fee_model", "unknown"),
                         "fee_breakdown": result.get("fee_breakdown"),
+                        "tick_size_used": result.get("tick_size_used"),
+                        "tick_size_source": result.get("tick_size_source"),
                         "execution_timestamp_basis": "daily_bar_eod_proxy",
                         "pricing_basis": "next_session_supplied_reference_bar",
                     },
@@ -613,9 +625,13 @@ class PaperTradingEngine:
         
         self._current_date = None
         self._security_prices = {}
+        self._security_tick_sizes = {}
         self._daily_results = []
         self._total_orders = 0
         self._total_fills = 0
         self._total_rejections = 0
         
         logger.info("PaperTradingEngine reset")
+    def close(self) -> None:
+        """Flush the SQLite execution journal before process/artifact shutdown."""
+        self.portfolio.event_store.close()

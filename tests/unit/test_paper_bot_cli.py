@@ -168,9 +168,15 @@ def test_operator_cli_exposes_run_and_status_commands():
         "--calendar-csv", "nse-holidays.csv",
     ])
     status_args = parser.parse_args(["status"])
-
+    remote_args = parser.parse_args([
+        "run", "--bundle-url", "https://data.example/bundle",
+        "--calendar-csv", "nse-holidays.csv",
+    ])
+    init_args = parser.parse_args(["init", "--state-dir", "state/paper"])
     assert run_args.command == "run"
     assert run_args.initial_cash == Decimal("1000000")
+    assert remote_args.api_key_env == "QUANT_MARKET_DATA_API_KEY"
+    assert init_args.command == "init"
     assert status_args.command == "status"
     assert run_args.attest_official_calendar is False
 
@@ -186,6 +192,12 @@ def test_bundle_loader_rejects_missing_sector_classification(tmp_path):
 
 
 def test_calendar_requires_explicit_operator_attestation(tmp_path):
+def test_calendar_grade_is_operator_attested():
+    from quant_next.truth.exchange_calendar import CalendarGrade
+    assert CalendarGrade.OPERATOR_ATTESTED.value == "operator_attested"
+
+
+
     bundle_path = tmp_path / "paper-cycle.json"
     bundle_path.write_text(json.dumps(_bundle_payload()), encoding="utf-8")
     bundle = load_paper_cycle_bundle(bundle_path)
@@ -197,6 +209,21 @@ def test_calendar_requires_explicit_operator_attestation(tmp_path):
 
 
 def test_status_reports_account_health_and_missing_mark_boundary(tmp_path, capsys):
+def test_paper_account_init_creates_manifest_and_journal(tmp_path, capsys):
+    from argparse import Namespace
+    from quant_next.bot.cli import init_paper_account
+    args = Namespace(state_dir=tmp_path, initial_cash=Decimal("250000"))
+    assert init_paper_account(args) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["execution_mode"] == "PAPER"
+    assert (tmp_path / "paper-execution.sqlite").exists()
+    manifest = json.loads((tmp_path / "runtime-manifest.json").read_text())
+    assert manifest["initial_cash"] == "250000"
+    with pytest.raises(ValueError, match="already initialized"):
+        init_paper_account(args)
+
+
+
     from argparse import Namespace
 
     from quant_next.bot.cli import _manifest_paths, _write_json_atomic, show_status

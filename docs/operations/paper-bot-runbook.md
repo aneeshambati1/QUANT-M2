@@ -5,6 +5,28 @@ producer must prepare one JSON input bundle per exchange session. The runner
 validates it, constructs the joint scenario set, sizes the portfolio, submits
 risk-authorised paper orders, and writes a session report.
 
+## 1. Install and inspect## API-backed GitHub Actions workflow
+
+Add `QUANT_MARKET_DATA_API_KEY` as a GitHub repository Actions secret. Add
+`QUANT_MARKET_DATA_BUNDLE_URL` and `QUANT_EXCHANGE_HOLIDAY_CSV_URL` as
+repository variables. Optional authentication variables are
+`QUANT_MARKET_DATA_AUTH_HEADER` and `QUANT_MARKET_DATA_AUTH_SCHEME`
+(defaults: `Authorization`, `Bearer`).
+
+The market-data endpoint must return the exact QUANT-M2 `schema_version: 1`
+JSON bundle described above. Vendor-specific raw JSON needs a provider
+normalizer. The key is sent in a header over HTTPS; redirects, query-string
+credentials and non-JSON responses are rejected.
+
+The manual workflow restores the prior SQLite journal/manifest from the
+previous Actions artifact and uploads state after each run. If previous state
+is missing or expired, the workflow stops instead of silently creating a
+fresh account. Artifacts expire after 90 days and are a bounded paper-trial
+persistence mechanism, not long-term production storage.
+
+`QUANT_MARKET_DATA_API_KEY` is a market-data credential only. It is not a
+broker credential and never enables real-money routing.
+
 ## 1. Install and inspect
 
 ~~~bash

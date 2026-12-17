@@ -1,0 +1,211 @@
+name: QUANT-M2 Paper Trading
+
+on:
+  workflow_dispatch:
+    inputs:
+      initialize_paper_account:
+        description: Initialize a new paper account (first run only)
+        required: true
+        type: boolean
+        default: false
+      attest_official_calendar:
+        description: Confirm the calendar CSV is complete and official
+        required: true
+        type: boolean
+        default: false
+      initial_cash:
+        description: Initial paper cash in INR (must match initialized account)
+        required: true
+        type: string
+        default: "1000000"
+      config_path:
+        description: Paper bot configuration path
+        required: true
+        type: string
+        default: "configs/paper_bot.yaml"
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: quant-m2-paper-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  paper-session:
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/build/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out selected branch
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install QUANT-M2
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+
+      - name: Locate previous paper state artifact
+        id: prior
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const branch = context.ref.replace(/^refs\/heads\//, "");
+            const runs = await github.paginate(
+              github.rest.actions.listWorkflowRuns,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: "paper-trading.yml",
+                branch,
+                per_page: 100
+              }
+            );
+            const previous = runs.find(run => run.id !== context.runId);
+            if (!previous) {
+              core.setOutput("prior_run_exists", "false");
+              core.setOutput("state_artifact_exists", "false");
+              core.setOutput("previous_run_id", "");
+              return;
+            }
+            const artifacts = await github.paginate(
+              github.rest.actions.listWorkflowRunArtifacts,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: previous.id,
+                per_page: 100
+              }
+            );
+            const artifact = artifacts.find(
+              item => item.name === "quant-m2-paper-state" && !item.expired
+            );
+            core.setOutput("prior_run_exists", "true");
+            core.setOutput("state_artifact_exists", artifact ? "true" : "false");
+            core.setOutput("previous_run_id", artifact ? String(previous.id) : "");
+
+      - name: Refuse unsafe state reset
+        env:
+          PRIOR_RUN_EXISTS: ${{ steps.prior.outputs.prior_run_exists }}
+          STATE_ARTIFACT_EXISTS: ${{ steps.prior.outputs.state_artifact_exists }}
+          INITIALIZE_ACCOUNT: ${{ inputs.initialize_paper_account }}
+        run: |
+          if [[ "$PRIOR_RUN_EXISTS" == "true" && "$STATE_ARTIFACT_EXISTS" != "true" ]]; then
+            echo "::error::A previous paper workflow exists but its state artifact is missing or expired. Reconcile state manually; do not reset the account."
+            exit 1
+          fi
+          if [[ "$PRIOR_RUN_EXISTS" != "true" && "$INITIALIZE_ACCOUNT" != "true" ]]; then
+            echo "::error::No prior paper account exists. Select initialize_paper_account only for the first run."
+            exit 1
+          fi
+
+      - name: Restore previous paper journal and manifest
+        if: ${{ steps.prior.outputs.state_artifact_exists == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: quant-m2-paper-state
+          run-id: ${{ steps.prior.outputs.previous_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: state/paper
+
+      - name: Verify restored paper account
+        if: ${{ steps.prior.outputs.prior_run_exists == 'true' }}
+        run: |
+          test -s state/paper/paper-execution.sqlite || {
+            echo "::error::Restored execution journal is missing."
+            exit 1
+          }
+          test -s state/paper/runtime-manifest.json || {
+            echo "::error::Restored runtime manifest is missing."
+            exit 1
+          }
+
+      - name: Initialize first paper account
+        if: ${{ steps.prior.outputs.prior_run_exists != 'true' }}
+        env:
+          INITIAL_CASH: ${{ inputs.initial_cash }}
+        run: python -m quant_next.bot init --state-dir state/paper --initial-cash "$INITIAL_CASH"
+
+      - name: Download exchange holiday calendar
+        env:
+          CALENDAR_URL: ${{ vars.QUANT_EXCHANGE_HOLIDAY_CSV_URL }}
+          CALENDAR_ATTESTED: ${{ inputs.attest_official_calendar }}
+        run: |
+          python - <<'PY'
+          import os
+          from urllib.parse import urlsplit
+          from urllib.request import Request, urlopen
+          if os.environ.get("CALENDAR_ATTESTED", "").lower() != "true":
+              raise SystemExit("Explicit official-calendar attestation is required.")
+          url = os.environ.get("CALENDAR_URL", "")
+          parsed = urlsplit(url)
+          if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query:
+              raise SystemExit("Holiday calendar URL must be HTTPS without credentials or query parameters.")
+          request = Request(url, headers={"Accept": "text/csv", "User-Agent": "QUANT-M2-Paper/1.0"})
+          with urlopen(request, timeout=20) as response:
+              if not response.geturl().startswith("https://"):
+                  raise SystemExit("Holiday calendar endpoint redirected away from HTTPS.")
+              content = response.read(1_000_001)
+          if not content or len(content) > 1_000_000:
+              raise SystemExit("Holiday calendar CSV is empty or exceeds 1 MB.")
+          path = os.path.join(os.environ["RUNNER_TEMP"], "quant-m2-holidays.csv")
+          with open(path, "wb") as handle:
+              handle.write(content)
+          PY
+
+      - name: Run one risk-authorized paper session
+        env:
+          QUANT_MARKET_DATA_API_KEY: ${{ secrets.QUANT_MARKET_DATA_API_KEY }}
+          QUANT_MARKET_DATA_AUTH_HEADER: ${{ vars.QUANT_MARKET_DATA_AUTH_HEADER || 'Authorization' }}
+          QUANT_MARKET_DATA_AUTH_SCHEME: ${{ vars.QUANT_MARKET_DATA_AUTH_SCHEME || 'Bearer' }}
+          QUANT_MARKET_DATA_BUNDLE_URL: ${{ vars.QUANT_MARKET_DATA_BUNDLE_URL }}
+          INITIAL_CASH: ${{ inputs.initial_cash }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: |
+          test -n "$QUANT_MARKET_DATA_API_KEY" || {
+            echo "::error::Add QUANT_MARKET_DATA_API_KEY as a repository Actions secret."
+            exit 1
+          }
+          test -n "$QUANT_MARKET_DATA_BUNDLE_URL" || {
+            echo "::error::Add QUANT_MARKET_DATA_BUNDLE_URL as a repository Actions variable."
+            exit 1
+          }
+          python -m quant_next.bot run \
+            --bundle-url "$QUANT_MARKET_DATA_BUNDLE_URL" \
+            --calendar-csv "$RUNNER_TEMP/quant-m2-holidays.csv" \
+            --calendar-date-column date \
+            --attest-official-calendar \
+            --config "$CONFIG_PATH" \
+            --initial-cash "$INITIAL_CASH" \
+            --state-dir state/paper \
+            --report-dir reports/paper
+
+      - name: Inspect paper account
+        if: ${{ success() }}
+        env:
+          INITIAL_CASH: ${{ inputs.initial_cash }}
+        run: python -m quant_next.bot status --state-dir state/paper --initial-cash "$INITIAL_CASH"
+
+      - name: Persist paper execution journal and manifest
+        if: ${{ always() && hashFiles('state/paper/paper-execution.sqlite') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: quant-m2-paper-state
+          path: state/paper/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+
+      - name: Upload paper session reports
+        if: ${{ always() && hashFiles('reports/paper/**') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: quant-m2-paper-reports-${{ github.run_id }}
+          path: reports/paper/
+          if-no-files-found: error
+          retention-days: 90

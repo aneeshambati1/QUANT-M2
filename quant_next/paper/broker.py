@@ -1,7 +1,7 @@
 """Paper broker with realistic fill simulation."""
 
 from datetime import date, datetime
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from typing import Dict, Optional, List, Tuple
 from uuid import UUID
 from dataclasses import dataclass
@@ -159,7 +159,8 @@ class PaperBroker:
                      daily_volume: int,
                      volatility: Decimal,
                      trade_date: Optional[date] = None,
-                     exchange: Optional[str] = None) -> Dict:
+                     exchange: Optional[str] = None,
+                     tick_size: Optional[Decimal] = None) -> Dict:
         """Simulate order fill.
         
         Args:
@@ -197,6 +198,10 @@ class PaperBroker:
             return self._no_fill("Volatility must be a finite non-negative Decimal")
         if trade_date is not None and type(trade_date) is not date:
             raise TypeError("trade_date must be a datetime.date or None")
+        if tick_size is not None and (
+            not isinstance(tick_size, Decimal) or not tick_size.is_finite() or tick_size <= 0
+        ):
+            return self._no_fill("Instrument tick size must be a positive finite Decimal")
         if exchange is not None and (
             not isinstance(exchange, str) or not exchange.strip()
         ):
@@ -257,7 +262,7 @@ class PaperBroker:
         # Calculate fill price
         fill_price = self._calculate_fill_price(
             side, order_type, limit_price, reference_price,
-            fill_quantity, daily_volume, volatility
+            fill_quantity, daily_volume, volatility, tick_size=tick_size
         )
         
         # A limit order must never execute through its price cap. Compare the
@@ -340,7 +345,9 @@ class PaperBroker:
             **fee_metadata,
             'is_partial': fill_quantity < quantity,
             'slippage': abs(fill_price - reference_price),
-            'reference_price': reference_price
+            'reference_price': reference_price,
+            'tick_size_used': str(tick_size or Decimal("0.05")),
+            'tick_size_source': "quote" if tick_size is not None else "legacy_default_unverified",
         }
         
         self._fill_history.append(result)
@@ -356,7 +363,8 @@ class PaperBroker:
                              limit_price: Optional[Decimal],
                              reference_price: Decimal,
                              quantity: Decimal, daily_volume: int,
-                             volatility: Decimal) -> Decimal:
+                             volatility: Decimal,
+                             tick_size: Optional[Decimal] = None) -> Decimal:
         """Calculate realistic fill price using pure Decimal arithmetic."""
         # Execution cost is formed from the current reference market, not from
         # the trader's limit. The limit is a constraint checked by simulate_fill.
@@ -386,7 +394,10 @@ class PaperBroker:
         else:
             fill_price = base_price - spread / 2 - impact - slippage
         
-        return max(fill_price, Decimal('0.01')).quantize(Decimal('0.05'))
+        effective_tick = tick_size or Decimal("0.05")
+        rounding = ROUND_DOWN if side == OrderSide.SELL else ROUND_UP
+        units = (fill_price / effective_tick).to_integral_value(rounding=rounding)
+        return max(effective_tick, units * effective_tick)
     
     def _calculate_fees(self, quantity: Decimal, price: Decimal) -> Decimal:
         """Calculate transaction fees."""

@@ -305,7 +305,11 @@ def load_paper_cycle_bundle(path: str | Path) -> PaperCycleBundle:
         raise PaperBundleError(
             f"bundle is not valid JSON (line {exc.lineno}, column {exc.colno})"
         ) from exc
+    return parse_paper_cycle_bundle(raw)
 
+
+def parse_paper_cycle_bundle(raw: Any) -> PaperCycleBundle:
+    """Validate a decoded v1 paper-cycle bundle document."""
     obj = _mapping(raw, "bundle")
     if _integer(_required(obj, "schema_version", "bundle"), "bundle.schema_version", minimum=1) != 1:
         raise PaperBundleError("unsupported bundle schema_version; expected 1")

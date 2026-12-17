@@ -14,3 +14,4 @@ paper_bot:
   minimum_calibration_samples: 100
   maximum_ood_score: "0.20"
   minimum_order_value: "1000"
+  max_participation_rate: "0.01"
