@@ -189,9 +189,18 @@ class MultiFamilyWalkForwardValidator:
                 volumes=volumes, volatilities=volatilities,
                 instrument_ids=instrument_ids,
             )
-        except Exception as e:
-            logger.error("Split simulation failed: %s", e)
-            return self._empty_result()
+        except Exception as exc:
+            logger.exception(
+                "Walk-forward split simulation failed for %s through %s",
+                test_start,
+                test_end,
+            )
+            # A failed split is missing evidence, not a zero-return observation.
+            # Propagate the failure so the caller cannot accidentally include a
+            # fabricated performance row in the aggregate report.
+            raise RuntimeError(
+                f"walk-forward split simulation failed for {test_start} through {test_end}"
+            ) from exc
 
         navs = [nav for _, nav in sim.nav_series]
         daily_rets = [(navs[i] - navs[i-1]) / navs[i-1]
