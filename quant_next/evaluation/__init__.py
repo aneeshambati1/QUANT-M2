@@ -25,10 +25,24 @@ from .forecast_calibration import (
     ForecastCalibrationObservation, ForecastCalibrationReport,
     evaluate_forecast_calibration,
 )
-from .pit_distributional_forecaster import (
-    PITDistributionalConfig, PITCalibrationApproval,
-    PITDistributionalTrainingReport, PITDistributionalForecaster,
-)
+# The forecaster imports discovery contracts; resolve these names lazily to
+# keep discovery/research/evaluation package initialization acyclic.
+_DISTRIBUTIONAL_EXPORTS = {
+    'PITDistributionalConfig',
+    'PITCalibrationApproval',
+    'PITDistributionalTrainingReport',
+    'PITDistributionalForecaster',
+}
+
+
+def __getattr__(name):
+    if name in _DISTRIBUTIONAL_EXPORTS:
+        from importlib import import_module
+        module = import_module('.pit_distributional_forecaster', __name__)
+        return getattr(module, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 from .spa_test import SPATestResult, hansen_spa_test
 from .promotion_gate import (
     PromotionPolicy, PromotionEvidence, PromotionAssessment, TopKAttribution,
