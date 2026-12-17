@@ -182,3 +182,30 @@ def test_source_registry_rejects_unknown_data_type_even_when_use_is_allowed(regi
             knowledge_cutoff=datetime(2026, 12, 17, 9, 0, tzinfo=UTC),
             effective_at=datetime(2026, 12, 17, 9, 0, tzinfo=UTC),
         )
+
+
+def test_source_registry_requires_review_and_ingestion_to_precede_revision_recording():
+    with pytest.raises(ValueError, match="system_ingested_at cannot be later"):
+        _registration(
+            system_ingested_at=datetime(2026, 12, 17, 8, 7, tzinfo=UTC),
+            revision_recorded_at=datetime(2026, 12, 17, 8, 6, tzinfo=UTC),
+        )
+    with pytest.raises(ValueError, match="reviewed_at cannot be later"):
+        _registration(
+            reviewed_at=datetime(2026, 12, 17, 8, 7, tzinfo=UTC),
+            revision_recorded_at=datetime(2026, 12, 17, 8, 6, tzinfo=UTC),
+        )
+
+
+def test_paper_and_production_statuses_require_matching_explicit_use():
+    with pytest.raises(ValueError, match="PAPER_ALLOWED status requires"):
+        _registration(
+            permission_status=SourcePermissionStatus.PAPER_ALLOWED,
+            allowed_uses=(SourceUse.RESEARCH,),
+        )
+    with pytest.raises(ValueError, match="PRODUCTION_ALLOWED status requires"):
+        _registration(
+            permission_status=SourcePermissionStatus.PRODUCTION_ALLOWED,
+            allowed_uses=(SourceUse.RESEARCH, SourceUse.BACKTEST, SourceUse.PAPER),
+        )
+
