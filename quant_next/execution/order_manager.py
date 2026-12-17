@@ -217,9 +217,11 @@ class OrderManager:
         if state is None:
             raise ExecutionError(f"Order {order_id} not found")
         
-        if not state.is_active:
+        if state.status not in {
+            OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED
+        }:
             raise ExecutionError(
-                f"Cannot fill order in terminal status {state.status.value}"
+                f"Cannot fill order before submission or in terminal status {state.status.value}"
             )
         
         if fill_quantity <= 0:
