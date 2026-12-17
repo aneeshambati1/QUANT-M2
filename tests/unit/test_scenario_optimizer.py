@@ -320,3 +320,34 @@ def test_default_optimizer_has_no_artificial_stock_count_or_concentration_caps()
     assert optimizer.max_position_weight is None
     assert optimizer.max_sector_weight is None
     assert optimizer._is_feasible(candidates, weights)
+
+
+def test_optimizer_rejects_non_finite_or_untyped_candidate_controls():
+    security = UUID(int=901)
+    base = candidate(security)
+
+    with pytest.raises(ValueError, match="current_weight must be a finite Decimal"):
+        PortfolioCandidate(
+            forecast=base.forecast,
+            sector=base.sector,
+            current_weight=Decimal("NaN"),
+        )
+    with pytest.raises(ValueError, match="tax_cost_rate_on_sales must be a finite Decimal"):
+        PortfolioCandidate(
+            forecast=base.forecast,
+            sector=base.sector,
+            tax_cost_rate_on_sales=Decimal("Infinity"),
+        )
+    with pytest.raises(TypeError, match="sector is required"):
+        PortfolioCandidate(forecast=base.forecast, sector=None)
+
+
+def test_optimizer_rejects_non_finite_configuration_values():
+    with pytest.raises(ValueError, match="risk_aversion must be a finite Decimal"):
+        ScenarioPortfolioOptimizer(risk_aversion=Decimal("NaN"))
+    with pytest.raises(ValueError, match="cvar_level must be a finite Decimal"):
+        ScenarioPortfolioOptimizer(cvar_level=Decimal("Infinity"))
+    with pytest.raises(ValueError, match="step_size must be a finite Decimal"):
+        ScenarioPortfolioOptimizer(step_sizes=(Decimal("0.1"), Decimal("NaN")))
+    with pytest.raises(ValueError, match="minimum_calibration_samples must be a positive integer"):
+        ScenarioPortfolioOptimizer(minimum_calibration_samples=True)
