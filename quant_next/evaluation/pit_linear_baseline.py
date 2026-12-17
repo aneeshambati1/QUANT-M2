@@ -328,5 +328,4 @@ class PITLinearRidgeBaseline:
             model_id=self.model_id,
             feature_version=self.feature_version,
             training_sample_count=self.training_sample_count,
-            allocation_eligible=False,
         )
