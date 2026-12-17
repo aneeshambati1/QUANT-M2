@@ -218,8 +218,8 @@ class PaperTradingEngine:
         """
         if type(trade_date) is not date:
             raise TypeError("trade_date must be a datetime.date")
-        if not isinstance(prices, dict) or not prices:
-            raise ValueError("prices must be a non-empty mapping")
+        if not isinstance(prices, dict):
+            raise TypeError("prices must be a mapping")
         price_map = dict(prices)
         for security_id, price in price_map.items():
             if not isinstance(security_id, UUID):
