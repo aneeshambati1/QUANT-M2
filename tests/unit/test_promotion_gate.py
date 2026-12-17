@@ -71,6 +71,29 @@ def test_complete_evidence_is_eligible_only_for_independent_review():
     assert len(assessment.evidence_sha256) == 64
 
 
+def test_evidence_fingerprint_commits_to_metrics_and_effective_policy():
+    evidence = _evidence()
+    baseline = assess_promotion_evidence(evidence, ledger_total_trials=12)
+
+    changed_metric = assess_promotion_evidence(
+        replace(evidence, dsr_probability=Decimal("0.97")),
+        ledger_total_trials=12,
+    )
+    changed_code = assess_promotion_evidence(
+        replace(evidence, code_sha="different-code-version"),
+        ledger_total_trials=12,
+    )
+    changed_policy = assess_promotion_evidence(
+        evidence,
+        ledger_total_trials=12,
+        policy=PromotionPolicy(minimum_observations=251),
+    )
+
+    assert changed_metric.evidence_sha256 != baseline.evidence_sha256
+    assert changed_code.evidence_sha256 != baseline.evidence_sha256
+    assert changed_policy.evidence_sha256 != baseline.evidence_sha256
+
+
 def test_promotion_assessment_flags_cannot_be_overridden_by_constructor():
     assessment = assess_promotion_evidence(_evidence(), ledger_total_trials=12)
     assert assessment.automatic_promotion is False
