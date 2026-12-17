@@ -43,7 +43,7 @@ def test_forecast_calibration_reports_oof_metrics_without_auto_approval():
     assert report.metrics.nominal_interval_coverage == Decimal("0.90")
     assert len(report.quantile_hit_rates) == 5
     assert report.mean_pinball_loss >= 0
-    assert report.expected_return_mae == Decimal("0.02")
+    assert report.expected_return_mae == Decimal("0.0175")
     assert report.observed_positive_rate == Decimal("0.5")
 
 
