@@ -80,6 +80,7 @@ def _forecast(security_id, cutoff, *, calibrated=True):
             evaluation_end=date(2024, 12, 31),
             conformal_interval_coverage=Decimal("0.90"),
             nominal_interval_coverage=Decimal("0.90"),
+            mean_absolute_calibration_error=Decimal("0.02"),
         ),
     )
     return DistributionalForecast(
