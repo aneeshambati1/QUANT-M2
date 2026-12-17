@@ -359,3 +359,30 @@ def test_market_order_rejects_limit_price_and_invalid_submit_metadata():
     with pytest.raises(OrderError, match="broker_order_id"):
         manager.submit_order(order_id, broker_order_id=" ")
     assert len(manager.event_store.get_all_events()) == 1
+
+def test_fill_timestamp_cannot_precede_order_submission_event():
+    manager = OrderManager(EventStore())
+    order_id = manager.create_order(
+        security_id=uuid4(),
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("1"),
+        price=Decimal("10"),
+        created_at=datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc),
+    )
+    manager.submit_order(
+        order_id,
+        submitted_at=datetime(2026, 12, 17, 9, 1, tzinfo=timezone.utc),
+    )
+    before_fill = len(manager.event_store.get_all_events())
+
+    with pytest.raises(ExecutionError, match="cannot precede"):
+        manager.record_fill(
+            order_id,
+            Decimal("1"),
+            Decimal("10"),
+            fill_timestamp=datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc),
+        )
+
+    assert len(manager.event_store.get_all_events()) == before_fill
+    assert manager.get_order(order_id).filled_quantity == Decimal("0")
