@@ -406,56 +406,32 @@ class CorporateActionTimeline:
         decision_cutoff: datetime,
         *,
         previous_close_by_ex_date: Optional[Dict[date, Decimal]] = None,
+        mode=None,
     ) -> Decimal:
-        """Adjust a historical bar for actions effective after it and known by as-of.
+        """Return the PIT historical price multiplier for one raw price bar.
 
-        The action revision is selected using both public and ingestion clocks
-        before its ex-date is considered. This avoids applying a later
-        correction to an earlier replay. Dividend and rights factors require
-        the raw close from the immediately preceding exchange session, supplied
-        by the caller; missing reference data fails closed.
-
-        Merger/demerger price continuity is intentionally unsupported here:
-        those events require successor-instrument and valuation handling rather
-        than a scalar adjustment to the predecessor's price series.
+        HISTORICAL_PUBLIC uses only actions with verified publication times;
+        SYSTEM_REPLAY uses the actual system-ingestion clock. Dividend/rights
+        events require the previous exchange-session close. Merger/demerger
+        continuity is intentionally rejected until successor-series valuation
+        is implemented.
         """
-        if not isinstance(instrument_id, str) or not instrument_id.strip():
-            raise ValueError("instrument_id must be a non-empty string")
-        if type(trade_date) is not date or type(as_of_date) is not date:
-            raise TypeError("trade_date and as_of_date must be datetime.date values")
-        if as_of_date < trade_date:
-            raise ValueError("as_of_date cannot precede trade_date")
-        if (
-            not isinstance(decision_cutoff, datetime)
-            or decision_cutoff.tzinfo is None
-            or decision_cutoff.utcoffset() is None
-        ):
-            raise ValueError("decision_cutoff must be timezone-aware")
         references = previous_close_by_ex_date or {}
-        known_by_id: Dict[str, List[ExtendedCorporateAction]] = {}
-        for action in self._actions.get(instrument_id, []):
-            if action.was_known_by(decision_cutoff):
-                known_by_id.setdefault(action.action_id, []).append(action)
-
+        actions = self.get_historical_adjusting_actions(
+            instrument_id, trade_date, as_of_date, decision_cutoff, mode=mode,
+        )
         factor = Decimal("1")
-        for action_id, revisions in known_by_id.items():
-            highest = max(item.revision_number for item in revisions)
-            latest = [item for item in revisions if item.revision_number == highest]
-            if len(latest) != 1:
-                raise ValueError(f"ambiguous latest revision for corporate action {action_id}")
-            action = latest[0]
-            if action.ex_date is None or not trade_date < action.ex_date <= as_of_date:
-                continue
+        for action in actions:
             if action.action_type in (ExtendedCAType.MERGER, ExtendedCAType.DEMERGER):
                 raise ValueError(
-                    f"{action.action_type.value} {action_id} requires explicit successor-series handling"
+                    f"{action.action_type.value} {action.action_id} requires explicit successor-series handling"
                 )
             if action.action_type in (ExtendedCAType.DIVIDEND, ExtendedCAType.RIGHTS):
                 previous_close = references.get(action.ex_date)
                 if previous_close is None:
                     raise ValueError(
-                        f"missing prior-session raw close for {action.action_type.value} {action_id} "
-                        f"on ex-date {action.ex_date}"
+                        f"missing prior-session raw close for {action.action_type.value} "
+                        f"{action.action_id} on ex-date {action.ex_date}"
                     )
                 factor *= action.price_adjustment_factor_for_reference(previous_close)
             else:

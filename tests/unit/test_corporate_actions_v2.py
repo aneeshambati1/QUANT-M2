@@ -368,3 +368,45 @@ def test_historical_price_factor_fails_closed_on_missing_reference_and_merger():
             "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 6, 10),
             previous_close_by_ex_date={date(2024, 6, 1): Decimal("100")},
         )
+
+
+def test_historical_price_factor_uses_explicit_temporal_mode_and_excludes_uncertain_publication():
+    timeline = CorporateActionTimeline()
+    uncertain = ExtendedCorporateAction(
+        action_id="uncertain-split", instrument_id="I1", issuer_id=None,
+        action_type=ExtendedCAType.SPLIT,
+        announced_at=dt(2024, 5, 15), public_available_at=dt(2024, 5, 15),
+        system_ingested_at=dt(2024, 5, 16), ex_date=date(2024, 6, 1),
+        record_date=date(2024, 6, 1), effective_date=date(2024, 6, 1),
+        ratio_numerator=2, ratio_denominator=1, availability_uncertain=True,
+    )
+    timeline.add(uncertain)
+    from quant_next.truth.pit_model import TemporalMode
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 6, 10),
+    ) == Decimal("1")
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 5, 17),
+        mode=TemporalMode.SYSTEM_REPLAY,
+    ) == Decimal("0.5")
+
+
+def test_historical_adjustment_uses_latest_revision_visible_in_selected_clock():
+    timeline = CorporateActionTimeline()
+    timeline.add(_ca(
+        "revision", "I1", ExtendedCAType.SPLIT,
+        date(2024, 6, 1), dt(2024, 5, 15), 2, 1, revision=1,
+    ))
+    timeline.add(_ca(
+        "revision", "I1", ExtendedCAType.SPLIT,
+        date(2024, 7, 1), dt(2024, 6, 20), 3, 1, revision=2,
+    ))
+    from quant_next.truth.pit_model import TemporalMode
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 15), dt(2024, 6, 1),
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    ) == Decimal("0.5")
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 7, 15), dt(2024, 6, 25),
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    ) == Decimal("1")
