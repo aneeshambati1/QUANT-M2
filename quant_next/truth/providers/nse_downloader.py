@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, field
 import csv
+import math
 import os
 import tempfile
 import time
@@ -79,9 +80,17 @@ class NSEArchiveDownloader:
                  delay_sec: float = DEFAULT_DELAY_SEC,
                  max_retries: int = MAX_RETRIES,
                  timeout_sec: int = 30):
-        self._dest = dest_dir
+        if isinstance(delay_sec, bool) or not isinstance(delay_sec, (int, float)):
+            raise TypeError("delay_sec must be a finite non-negative number")
+        if not math.isfinite(delay_sec) or delay_sec < 0:
+            raise ValueError("delay_sec must be a finite non-negative number")
+        if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 1:
+            raise ValueError("max_retries must be a positive integer")
+        if isinstance(timeout_sec, bool) or not isinstance(timeout_sec, int) or timeout_sec < 1:
+            raise ValueError("timeout_sec must be a positive integer")
+        self._dest = Path(dest_dir)
         self._dest.mkdir(parents=True, exist_ok=True)
-        self._delay = delay_sec
+        self._delay = float(delay_sec)
         self._max_retries = max_retries
         self._timeout = timeout_sec
 
@@ -109,7 +118,8 @@ class NSEArchiveDownloader:
                 report.failed += 1
                 report.failed_dates.append(d)
             d += timedelta(days=1)
-            time.sleep(self._delay)
+            if d <= end_date:
+                time.sleep(self._delay)
         logger.info("Download complete: %s", report.summary())
         return report
 
@@ -135,7 +145,8 @@ class NSEArchiveDownloader:
             elif result.status == "failed":
                 report.failed += 1
                 report.failed_dates.append(day)
-            time.sleep(self._delay)
+            if day != days[-1]:
+                time.sleep(self._delay)
         logger.info("Session download complete: %s", report.summary())
         return report
 
@@ -166,7 +177,8 @@ class NSEArchiveDownloader:
                     last_error = str(e)
                     if "403" in str(e) or "404" in str(e):
                         break
-                    time.sleep(self._delay * (attempt + 1))
+                    if attempt + 1 < self._max_retries:
+                        time.sleep(self._delay * (attempt + 1))
         return DownloadResult(trade_date, "failed", None, 0, last_error)
 
     def _candidate_urls(self, trade_date: date) -> List[Tuple[str, str]]:

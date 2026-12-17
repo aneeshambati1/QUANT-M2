@@ -154,7 +154,15 @@ class ExchangeCalendar:
             reader = csv.DictReader(handle)
             if not reader.fieldnames:
                 raise ValueError("session CSV must have a header row")
-            lookup = {name.strip().lower(): name for name in reader.fieldnames}
+            normalized_headers = [
+                name.strip().lower() if isinstance(name, str) else ""
+                for name in reader.fieldnames
+            ]
+            if any(not name for name in normalized_headers):
+                raise ValueError("session CSV header names must be non-empty")
+            if len(set(normalized_headers)) != len(normalized_headers):
+                raise ValueError("session CSV header names must be unique")
+            lookup = dict(zip(normalized_headers, reader.fieldnames))
             column = lookup.get(date_column.strip().lower())
             if column is None:
                 raise ValueError(f"session CSV is missing date column {date_column!r}")

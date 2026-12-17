@@ -223,3 +223,35 @@ def test_invalid_existing_file_does_not_suppress_fresh_download(tmp_path):
     existing = tmp_path / "PR010124.csv"
     existing.write_text("<html>temporary access denied</html>", encoding="utf-8")
     assert dl._find_existing(date(2024, 1, 1)) is None
+
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        ({"delay_sec": -0.1}, ValueError, "delay_sec"),
+        ({"delay_sec": float("inf")}, ValueError, "delay_sec"),
+        ({"delay_sec": True}, TypeError, "delay_sec"),
+        ({"max_retries": 0}, ValueError, "max_retries"),
+        ({"max_retries": True}, ValueError, "max_retries"),
+        ({"timeout_sec": 0}, ValueError, "timeout_sec"),
+        ({"timeout_sec": True}, ValueError, "timeout_sec"),
+    ],
+)
+def test_downloader_rejects_invalid_runtime_limits(tmp_path, kwargs, error, message):
+    with pytest.raises(error, match=message):
+        NSEArchiveDownloader(tmp_path, **kwargs)
+
+
+def test_download_sessions_sleeps_only_between_requests(tmp_path, monkeypatch):
+    dl = NSEArchiveDownloader(tmp_path, delay_sec=0.25)
+    sleeps = []
+    calls = []
+    monkeypatch.setattr("quant_next.truth.providers.nse_downloader.time.sleep", sleeps.append)
+    monkeypatch.setattr(
+        dl, "download_day",
+        lambda day: calls.append(day) or DownloadResult(day, "failed", None, 0, "fixture"),
+    )
+    dl.download_sessions((date(2024, 1, 1), date(2024, 1, 2), date(2024, 1, 3)))
+    assert len(calls) == 3
+    assert sleeps == [0.25, 0.25]

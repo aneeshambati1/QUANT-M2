@@ -128,3 +128,27 @@ def test_explicit_session_calendar_rejects_preexisting_holiday_calendar():
             source_id="fixture:explicit-sessions",
             grade=CalendarGrade.VERIFIED_OFFICIAL,
         )
+
+
+
+def test_explicit_session_csv_rejects_duplicate_normalized_headers(tmp_path):
+    path = tmp_path / "duplicate-header.csv"
+    path.write_text(
+        "session_date, Session_Date \n2025-01-03,2025-01-04\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="header names must be unique"):
+        ExchangeCalendar("NSE").load_session_csv(
+            path, source_id="fixture:ambiguous-header",
+            grade=CalendarGrade.VERIFIED_OFFICIAL,
+        )
+
+
+def test_explicit_session_csv_rejects_empty_header_names(tmp_path):
+    path = tmp_path / "empty-header.csv"
+    path.write_text("session_date, \n2025-01-03,ignored\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="header names must be non-empty"):
+        ExchangeCalendar("NSE").load_session_csv(
+            path, source_id="fixture:empty-header",
+            grade=CalendarGrade.VERIFIED_OFFICIAL,
+        )
