@@ -502,7 +502,15 @@ class PaperPortfolio:
         # Keep the valuation map used by both portfolio reporting and risk.
         self.update_market_prices(security_prices, trade_date)
         # Calculate NAV
-        nav_snapshot = self.nav_calculator.calculate_nav(trade_date, security_prices)
+        position_quantities = {
+            security_id: position["quantity"]
+            for security_id, position in self.get_positions().items()
+        }
+        nav_snapshot = self.nav_calculator.calculate_nav(
+            trade_date,
+            security_prices,
+            position_quantities=position_quantities,
+        )
         
         # Update peak
         if nav_snapshot.nav > self._peak_nav:
@@ -601,8 +609,15 @@ class PaperPortfolio:
         
         # Check NAV reconciliation against the full D2 identity using
         # the current ledgers (snapshot fields alone omit liabilities).
+        position_quantities = {
+            security_id: position["quantity"]
+            for security_id, position in self.get_positions().items()
+        }
         nav_snap = self.nav_calculator.calculate_nav(
-            self._trade_date or date.today(), {}, allow_incomplete=True
+            self._trade_date or date.today(),
+            {},
+            allow_incomplete=True,
+            position_quantities=position_quantities,
         )
         expected_nav = (
             nav_snap.settled_cash +
