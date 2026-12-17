@@ -180,3 +180,31 @@ def test_conditioning_rejects_impossible_expected_shortfall_support():
             _scenarios(),
             {A: _forecast(A, q00_es="-0.60"), B: _forecast(B)},
         )
+
+
+
+def test_conditioning_keeps_equal_historical_returns_tied():
+    base = _scenarios()
+    tied = JointScenarioSet(
+        scenario_set_id=uuid4(),
+        cutoff_at=base.cutoff_at,
+        horizon_sessions=base.horizon_sessions,
+        generator_version=base.generator_version,
+        provenance_ref=base.provenance_ref,
+        scenarios=tuple(
+            JointReturnScenario(
+                scenario_id=row.scenario_id,
+                probability=row.probability,
+                cash_return=row.cash_return,
+                instrument_returns={
+                    A: Decimal("0.01"),
+                    B: row.instrument_returns[B],
+                },
+            )
+            for row in base.scenarios
+        ),
+    )
+    conditioned = condition_joint_scenarios(
+        tied, {A: _forecast(A), B: _forecast(B)}
+    )
+    assert len({row.instrument_returns[A] for row in conditioned.scenarios}) == 1
