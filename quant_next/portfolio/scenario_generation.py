@@ -44,12 +44,22 @@ class HistoricalReturnObservation:
     session_date: date
     cash_return: Decimal
     instrument_returns: Mapping[UUID, Decimal]
+    available_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         if type(self.session_date) is not date:
             raise TypeError("session_date must be datetime.date")
         if not isinstance(self.instrument_returns, Mapping):
             raise TypeError("instrument_returns must be a mapping keyed by UUID")
+        if self.available_at is not None:
+            if (
+                not isinstance(self.available_at, datetime)
+                or self.available_at.tzinfo is None
+                or self.available_at.utcoffset() is None
+            ):
+                raise ValueError("available_at must be a timezone-aware datetime or None")
+            if self.available_at.date() < self.session_date:
+                raise ValueError("available_at cannot precede the return session date")
         if (
             not isinstance(self.cash_return, Decimal)
             or not self.cash_return.is_finite()
@@ -123,6 +133,17 @@ class PITHistoricalReturnPanel:
                 raise ScenarioGenerationRejected(
                     f"future return observation {row.session_date} exceeds PIT cutoff"
                 )
+            if row.available_at is not None and row.available_at > self.cutoff_at:
+                raise ScenarioGenerationRejected(
+                    f"return observation {row.session_date} was not available by PIT cutoff"
+                )
+            if (
+                row.session_date == self.cutoff_at.date()
+                and row.available_at is None
+            ):
+                raise ScenarioGenerationRejected(
+                    "same-session return observations require an explicit available_at timestamp"
+                )
             if previous_date is not None and row.session_date <= previous_date:
                 raise ScenarioGenerationRejected(
                     "historical return sessions must be strictly increasing and unique"
@@ -147,6 +168,7 @@ class PITHistoricalReturnPanel:
             "observations": [
                 {
                     "session_date": row.session_date.isoformat(),
+                    "available_at": row.available_at.isoformat() if row.available_at else None,
                     "cash_return": format(row.cash_return, "f"),
                     "instrument_returns": [
                         [str(instrument_id), format(row.instrument_returns[instrument_id], "f")]
