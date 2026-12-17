@@ -410,3 +410,25 @@ def test_cash_transaction_and_restriction_records_validate_types():
         )
     with pytest.raises(ValueError, match="restricted_cash must be a finite non-negative Decimal"):
         CashRestrictionEvent(date(2024, 1, 1), Decimal("Infinity"))
+
+
+def test_cash_position_is_an_immutable_snapshot():
+    ledger = CashLedger(initial_balance=Decimal("1000"), as_of=date(2024, 1, 2))
+    snapshot = ledger.get_position()
+    with pytest.raises(AttributeError):
+        snapshot.settled_cash = Decimal("999999")
+    assert ledger.get_position().settled_cash == Decimal("1000")
+
+
+def test_cash_ledger_rejects_non_finite_buying_power_and_reconciliation_values():
+    ledger = CashLedger(initial_balance=Decimal("1000"), as_of=date(2024, 1, 2))
+    with pytest.raises(ValueError, match="reserve_pct must be a finite Decimal"):
+        ledger.get_buying_power(Decimal("NaN"))
+    with pytest.raises(ValueError, match="reserve_pct must be a finite Decimal"):
+        ledger.get_buying_power(Decimal("Infinity"))
+    with pytest.raises(ValueError, match="expected_balance must be a finite Decimal"):
+        ledger.reconcile(Decimal("NaN"), date(2024, 1, 2))
+    with pytest.raises(TypeError, match="as_of must be a datetime.date"):
+        ledger.reconcile(Decimal("1000"), "2024-01-02")
+    with pytest.raises(ValueError, match="end_date cannot precede start_date"):
+        ledger.get_transactions(date(2024, 2, 1), date(2024, 1, 1))
