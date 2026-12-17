@@ -20,6 +20,8 @@ from uuid import UUID
 
 import numpy as np
 
+from quant_next.discovery.forecast import SUPPORTED_HORIZONS
+
 
 _FEATURE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -59,9 +61,9 @@ class PITTrainingExample:
         if (
             isinstance(self.target_horizon_sessions, bool)
             or not isinstance(self.target_horizon_sessions, int)
-            or self.target_horizon_sessions < 1
+            or self.target_horizon_sessions not in SUPPORTED_HORIZONS
         ):
-            raise ValueError("target_horizon_sessions must be a positive integer")
+            raise ValueError(f"target_horizon_sessions must be one of {SUPPORTED_HORIZONS}")
         if not isinstance(self.feature_snapshot_id, str) or not _SHA256.fullmatch(
             self.feature_snapshot_id
         ):
