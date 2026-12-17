@@ -113,8 +113,7 @@ class CorporateAction:
         ):
             raise ValueError("original_qty must be a non-negative finite Decimal")
         if self.action_type in [CorporateActionType.SPLIT, CorporateActionType.BONUS]:
-            factor = Decimal(self.ratio_numerator) / Decimal(self.ratio_denominator)
-            return original_qty * factor
+            return original_qty * self.adjustment_factor
         return original_qty
     
     def adjust_price(self, original_price: Decimal) -> Decimal:
