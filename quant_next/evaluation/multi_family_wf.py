@@ -104,6 +104,12 @@ class MultiFamilyWalkForwardValidator:
             volumes: Optional[Dict[str, int]] = None,
             volatilities: Optional[Dict[str, Decimal]] = None,
             ) -> MultiFamilyWFReport:
+        if data_type not in {"synthetic", "real"}:
+            raise ValueError("data_type must be exactly 'synthetic' or 'real'")
+        if not isinstance(universe, (set, frozenset)) or not universe:
+            raise ValueError("universe must be a non-empty set of symbols")
+        if any(not isinstance(symbol, str) or not symbol.strip() for symbol in universe):
+            raise TypeError("universe symbols must be non-empty strings")
         if not isinstance(all_dates, (list, tuple)) or not all_dates:
             raise ValueError("all_dates must be a non-empty ordered exchange-session sequence")
         if any(type(day) is not date for day in all_dates):
