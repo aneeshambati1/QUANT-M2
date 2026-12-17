@@ -135,6 +135,8 @@ def test_bundle_loader_parses_source_attributed_market_restrictions():
     assert restriction.market_status == "OPEN"
     assert restriction.upper_price_band == Decimal("110")
     assert restriction.source_sha256 == "a" * 64
+    assert restriction.public_available_at.isoformat() == "2025-01-03T09:00:00+05:30"
+    assert restriction.system_ingested_at.isoformat() == "2025-01-03T09:01:00+05:30"
 
 
 def test_operational_paper_profile_requires_market_restriction_snapshots():
