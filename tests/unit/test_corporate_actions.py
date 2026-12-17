@@ -158,7 +158,7 @@ class TestCorporateActionProcessor:
             security_id=security_id,
             action_type=CorporateActionType.SPLIT,
             ex_date=date(2020, 6, 1),
-            record_date=date(2020, 5, 28),  # Before ex-date
+            record_date=date(2020, 6, 2),  # On/after ex-date
             announcement_date=date(2020, 5, 15)
         )
         
@@ -174,7 +174,7 @@ class TestCorporateActionProcessor:
             security_id=security_id,
             action_type=CorporateActionType.DIVIDEND,
             ex_date=date(2020, 9, 1),
-            record_date=date(2020, 9, 5),  # After ex-date - invalid!
+            record_date=date(2020, 8, 30),  # Before ex-date - invalid!
             announcement_date=date(2020, 8, 15)
         )
         
