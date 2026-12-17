@@ -356,6 +356,7 @@ def test_historical_price_factor_fails_closed_on_missing_reference_and_merger():
         system_ingested_at=dt(2024, 5, 1), ex_date=date(2024, 6, 1),
         record_date=date(2024, 6, 1), effective_date=None,
         cash_amount_per_share=Decimal("5"),
+        availability_uncertain=False,
     ))
     with pytest.raises(ValueError, match="missing prior-session raw close"):
         timeline.historical_price_factor(
