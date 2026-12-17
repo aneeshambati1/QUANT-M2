@@ -32,9 +32,10 @@ class AxisEstimate:
     components: Tuple[Tuple[str, Decimal], ...] = ()
 
     def __post_init__(self) -> None:
-        for name, value in (("uncertainty", self.uncertainty),):
-            if not isinstance(value, Decimal) or not value.is_finite():
-                raise ValueError(f"axis {name} must be a finite Decimal")
+        if not isinstance(self.uncertainty, Decimal) or not self.uncertainty.is_finite():
+            raise ValueError("axis uncertainty must be a finite Decimal")
+        if not Decimal("0") <= self.uncertainty <= Decimal("1"):
+            raise ValueError("axis uncertainty must be in [0, 1]")
         if isinstance(self.sample_count, bool) or not isinstance(self.sample_count, int) or self.sample_count < 0:
             raise ValueError("axis sample_count must be a non-negative integer")
         if self.value is not None:
@@ -42,11 +43,25 @@ class AxisEstimate:
                 raise ValueError("axis value must be a finite Decimal or None")
             if not Decimal("0") <= self.value <= Decimal("1"):
                 raise ValueError("axis value must be in [0, 1]")
-        if any(
-            not isinstance(component_value, Decimal) or not component_value.is_finite()
-            for _, component_value in self.components
+        if not isinstance(self.quality_flags, tuple) or any(
+            not isinstance(flag, str) or not flag.strip()
+            for flag in self.quality_flags
         ):
-            raise ValueError("axis component values must be finite Decimals")
+            raise ValueError("axis quality_flags must be a tuple of non-empty strings")
+        if not isinstance(self.components, tuple):
+            raise TypeError("axis components must be a tuple")
+        component_names = []
+        for component in self.components:
+            if not isinstance(component, tuple) or len(component) != 2:
+                raise ValueError("each axis component must be a (name, Decimal) pair")
+            name, component_value = component
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("axis component name must be non-empty")
+            if not isinstance(component_value, Decimal) or not component_value.is_finite():
+                raise ValueError("axis component values must be finite Decimals")
+            component_names.append(name)
+        if len(component_names) != len(set(component_names)):
+            raise ValueError("axis component names must be unique")
 
 
 @dataclass(frozen=True)
