@@ -24,7 +24,7 @@ from uuid import UUID, uuid5, NAMESPACE_URL
 from dataclasses import dataclass
 import logging
 
-from quant_next.accounting.tax_lots import TaxLotLedger
+from quant_next.accounting.tax_lots import TaxLotLedger, Disposal
 from quant_next.accounting.tax_calculator import (
     stcg_rate_for, ltcg_rate_for, ltcg_threshold_for_fy,
     grandfathered_cost_of_acquisition, SURCHARGE_CAP_RATE, CESS_RATE,
