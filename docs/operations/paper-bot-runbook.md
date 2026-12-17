@@ -113,7 +113,56 @@ Use strings for decimal fields and ISO-8601 timestamps with timezone offsets.
 The runner rejects stale quotes, future timestamps, incomplete coverage,
 invalid calibration, out-of-order return rows and non-session dates.
 
-## 3. Run one paper session
+
+## 3. Import an externally held opening account (optional)
+
+A paper account that starts with existing holdings must not be initialized by
+setting only its cash balance. Export an immutable opening snapshot from
+reconciled broker/bank and accounting ledgers using
+\`create_opening_account_snapshot\`. The export includes cash transactions and
+restrictions, current and acquisition-history tax lots, disposals, loss-pool
+carryforwards, corporate-action deduplication references, per-security marks,
+and the source ID/hash. It requires source grade
+\`BROKER_RECONCILED\`; an operator-entered balance or unverified statement is
+not enough.
+
+The snapshot builder is an accounting API, not an exchange-data downloader.
+The caller must reconcile cash, lots, fees and corporate actions first and
+retain the source statements that correspond to the recorded source hash.
+Every held security must have a source-backed opening mark.
+
+Write the resulting JSON to a protected local path. The writer uses an atomic
+replace and owner-only file permissions. Initialize the account with the
+snapshot and the exact cash balance shown in it:
+
+~~~bash
+python -m quant_next.bot init \
+  --state-dir state/paper \
+  --initial-cash 1000000 \
+  --opening-account-snapshot data/opening-account-snapshot.json
+~~~
+
+Here, \`--initial-cash\` is a check that the cash value matches the snapshot; it
+is not an additional deposit. The runtime copies the checksummed file to
+\`state/paper/opening-account-snapshot.json\` and pins its hash, as-of date,
+account ID and source metadata in \`runtime-manifest.json\`.
+
+On every subsequent \`run\`, \`status\` or failed-session recovery, the runtime
+verifies the manifest reference and snapshot hash, restores the accounting
+ledgers before opening the execution journal, and rejects a journal that
+contains any event on or before the snapshot date. This prevents historical
+fills from being replayed on top of already-seeded opening lots/cash. Keep the
+snapshot file with the paper-state artifact; do not replace it in place after
+the account has started. A new opening snapshot requires a separately
+reconciled new account state and journal.
+
+The initial status NAV is calculated from snapshot cash and opening marks.
+Later sessions use the independent checksummed market-mark history. The
+opening snapshot is not a permanent replacement for session market data or
+for daily account snapshots.
+
+
+## 4. Run one paper session
 
 Supply the official NSE/BSE holiday CSV for the period represented in the
 return panel and the current decision session. The CSV must contain a date
@@ -147,7 +196,7 @@ deduplication state. Such an account must be restored from an independently
 reconciled opening-account snapshot before running the bot. Do not assume a
 summary/status JSON file can restore these records.
 
-## 4. Inspect the paper account
+## 5. Inspect the paper account
 
 ~~~bash
 python -m quant_next.bot status \
