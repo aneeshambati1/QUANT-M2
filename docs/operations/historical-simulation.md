@@ -293,6 +293,41 @@ distributional forecaster, construct benchmark/return panels, compute the
 full tax-on-sale estimates, or produce the multi-security prepared-session
 bundle consumed by `quant-m2-backtest`.
 
+## Fit and evaluate the frozen PIT forecaster
+
+After producing a dataset bundle, fit the existing distributional forecaster
+with three chronological, disjoint windows. The first window fits the point
+model; the second builds the residual calibration pool; the third is a
+held-out evaluation period. The forecaster enforces matured labels and
+non-overlapping per-security label windows.
+
+~~~bash
+quant-m2-data fit-pit-forecaster \
+  --dataset-json reports/pit-training-dataset.json \
+  --training-cutoff 2019-01-01 \
+  --evaluation-start 2021-01-01 \
+  --evaluation-cutoff 2024-01-01 \
+  --minimum-training-samples 30 \
+  --minimum-residual-samples 100 \
+  --minimum-evaluation-samples 100 \
+  --ridge-alpha 1.0 \
+  --model-output models/pit-distributional.json \
+  --report-output reports/pit-forecast-evaluation.json
+~~~
+
+The command verifies the dataset bundle SHA-256 before parsing examples,
+requires label provenance on every row, fits the frozen model, and writes a
+private model artifact plus a separate evaluation report. The split dates
+above are examples only: choose them before inspecting results, ensure all
+three windows have sufficient matured examples, and reserve a later sealed
+period for a final untouched check. Do not tune the split dates to improve
+the metrics.
+
+The report includes Brier score, interval coverage, pinball loss, expected
+return MAE, quantile hit rates, and provenance digests. A completed fit is
+not an approval: the artifact remains allocation-ineligible, reviewer
+attestation is still required, and promotion/live execution are not performed.
+
 ## What is still upstream
 
 The canonical command runs already materialized PIT sessions; it does not
