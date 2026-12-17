@@ -88,3 +88,39 @@ class TestWFReportStructure:
             families=[MomentumFamily()], train_days=252, test_days=63)
         with pytest.raises(ValueError, match="Insufficient"):
             validator.run(prices, universe, short_dates)
+
+
+def test_walk_forward_uses_only_supplied_exchange_sessions():
+    # Weekends are deliberately absent: the validator must not synthesize
+    # calendar-day "sessions" between the supplied exchange sessions.
+    sessions = []
+    cursor = date(2026, 1, 1)
+    while len(sessions) < 30:
+        if cursor.weekday() < 5:
+            sessions.append(cursor)
+        cursor += timedelta(days=1)
+
+    class CapturingValidator(MultiFamilyWalkForwardValidator):
+        observed_windows = []
+
+        def _run_split(
+            self, families, adjusted_prices, universe, test_start, test_end,
+            initial_cash, instrument_ids, volumes, volatilities, all_dates,
+        ):
+            selected = [day for day in all_dates if test_start <= day <= test_end]
+            self.observed_windows.append(selected)
+            return self._empty_result()
+
+    validator = CapturingValidator(
+        families=[MomentumFamily()], train_days=10, test_days=5, step_days=5,
+    )
+    report = validator.run(
+        adjusted_prices={}, universe=set(), all_dates=sessions,
+    )
+
+    assert report.n_splits > 0
+    assert validator.observed_windows
+    for window in validator.observed_windows:
+        assert all(day in sessions for day in window)
+        assert all(day.weekday() < 5 for day in window)
+        assert len(window) == 5
