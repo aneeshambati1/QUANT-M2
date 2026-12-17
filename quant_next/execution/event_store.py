@@ -57,7 +57,13 @@ class EventStore:
         self._delivery_errors: Dict[Tuple[UUID, int], str] = {}
         self._journal = SQLiteExecutionEventJournal(journal_path) if journal_path else None
         if self._journal is not None:
-            for expected_sequence, row in enumerate(self._journal.load(), 1):
+            try:
+                journal_rows = self._journal.load()
+            except Exception as exc:
+                raise ExecutionError(
+                    f"Execution journal integrity/recovery validation failed: {exc}"
+                ) from exc
+            for expected_sequence, row in enumerate(journal_rows, 1):
                 sequence_number, event_id, content_hash, payload_json = row
                 if sequence_number != expected_sequence:
                     raise ExecutionError(
@@ -162,10 +168,16 @@ class EventStore:
         # Validate event
         self._validate_event(event)
         
-        # Preserve duplicate-content semantics by hashing the caller's event
-        # before assigning its monotonic sequence number.
+        # All persisted events use a contiguous monotonic sequence. A caller
+        # may leave it at zero for automatic assignment, or provide exactly
+        # the next expected value; gaps and stale sequence numbers are invalid.
+        expected_sequence = self._sequence_counter + 1
         if event.sequence_number == 0:
-            event = self._assign_sequence(event, self._sequence_counter + 1)
+            event = self._assign_sequence(event, expected_sequence)
+        elif event.sequence_number != expected_sequence:
+            raise ExecutionError(
+                f"Event sequence {event.sequence_number} is not the expected {expected_sequence}"
+            )
         if self._journal is not None:
             self._journal.append(
                 event.sequence_number, str(event.event_id), content_hash,
