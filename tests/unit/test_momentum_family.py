@@ -183,13 +183,15 @@ class TestSignalStructure:
 
 
     def test_signal_identity_is_stable_across_repeated_scans(self):
-        prices = _synth_prices_dense(self.as_of, trend_up=True)
+        family = MomentumFamily()
+        as_of = AS_OF_DATE
+        prices = _synth_prices_dense(as_of, trend_up=True)
         md = _with_test_instrument_ids({
             "adjusted_prices": {"X": prices},
             "universe": {"X"},
         })
-        first = self.family.scan(md, {}, self.as_of)
-        second = self.family.scan(md, {}, self.as_of)
+        first = family.scan(md, {}, as_of)
+        second = family.scan(md, {}, as_of)
         assert first
         assert [signal.signal_id for signal in first] == [
             signal.signal_id for signal in second
