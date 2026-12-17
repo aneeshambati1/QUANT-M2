@@ -71,6 +71,21 @@ def test_complete_evidence_is_eligible_only_for_independent_review():
     assert len(assessment.evidence_sha256) == 64
 
 
+def test_promotion_assessment_flags_cannot_be_overridden_by_constructor():
+    assessment = assess_promotion_evidence(_evidence(), ledger_total_trials=12)
+    assert assessment.automatic_promotion is False
+    assert assessment.independent_review_required is True
+    with pytest.raises(TypeError):
+        type(assessment)(
+            status=assessment.status,
+            policy_version=assessment.policy_version,
+            trial_count_in_ledger=assessment.trial_count_in_ledger,
+            evidence_sha256=assessment.evidence_sha256,
+            blocking_reasons=assessment.blocking_reasons,
+            passed_checks=assessment.passed_checks,
+            automatic_promotion=True,
+        )
+
 def test_multiple_testing_count_must_match_complete_append_only_ledger():
     assessment = assess_promotion_evidence(
         _evidence(trial_count_considered=11),
