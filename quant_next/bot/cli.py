@@ -698,9 +698,13 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
     run_parser.set_defaults(handler=run_paper_session)
 
-    init_parser = subparsers.add_parser("init", help="initialize a new empty paper account")
+    init_parser = subparsers.add_parser("init", help="initialize a flat or reconciled opening-snapshot paper account")
     init_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))
     init_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
+    init_parser.add_argument(
+        "--opening-account-snapshot", type=Path,
+        help="optional checksummed JSON snapshot exported from reconciled broker/bank/accounting ledgers",
+    )
     init_parser.set_defaults(handler=init_paper_account)
 
     resolve_parser = subparsers.add_parser(
