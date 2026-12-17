@@ -18,6 +18,32 @@ INSTRUMENT = UUID(int=42)
 FEATURE_NAMES = ("momentum_12_1", "price_vs_sma_50")
 
 
+
+
+def _session_cutoffs(sessions, *, close_time=time(15, 45)):
+    return {
+        day: datetime.combine(day, close_time, tzinfo=IST)
+        for day in sessions
+    }
+
+
+def _training_knowledge_cutoff(day):
+    return datetime.combine(day, time(23, 0), tzinfo=IST)
+
+
+def _build(*args, session_cutoffs=None, training_knowledge_cutoff=None, **kwargs):
+    sessions = kwargs["expected_sessions"]
+    cutoff = kwargs["training_cutoff"]
+    return _build(
+        *args,
+        session_cutoffs=session_cutoffs or _session_cutoffs(sessions),
+        training_knowledge_cutoff=(
+            training_knowledge_cutoff or _training_knowledge_cutoff(cutoff)
+        ),
+        **kwargs,
+    )
+
+
 def _sessions(count=55):
     return tuple(date(2025, 1, 1) + timedelta(days=i) for i in range(count))
 
@@ -264,3 +290,78 @@ def test_builder_rejects_mixed_feature_snapshot_versions():
             horizon_sessions=21,
             required_features=FEATURE_NAMES,
         )
+
+
+def test_after_close_feature_release_rolls_forward_to_next_session():
+    sessions = _sessions()
+    features = list(_features(sessions, indexes=(0,)))
+    after_close = datetime.combine(sessions[0], time(18, 0), tzinfo=IST)
+    features = [
+        PITFeatureSnapshot(
+            instrument_id=row.instrument_id,
+            feature_name=row.feature_name,
+            value=row.value,
+            unit=row.unit,
+            feature_version=row.feature_version,
+            input_snapshot_id=row.input_snapshot_id,
+            effective_at=row.effective_at,
+            public_available_at=after_close,
+            system_ingested_at=after_close,
+            source_id=row.source_id,
+        )
+        for row in features
+    ]
+    cutoffs = _session_cutoffs(sessions)
+    examples, report = _build(
+        features,
+        _bars(sessions),
+        expected_sessions=sessions,
+        session_cutoffs=cutoffs,
+        training_cutoff=sessions[45] + timedelta(days=1),
+        training_knowledge_cutoff=_training_knowledge_cutoff(sessions[45] + timedelta(days=1)),
+        horizon_sessions=21,
+        required_features=FEATURE_NAMES,
+    )
+    assert len(examples) == 1
+    assert examples[0].feature_as_of == sessions[1]
+    assert examples[0].target_start == sessions[2]
+    assert examples[0].target_end == sessions[22]
+    assert report.accepted_examples == 1
+
+
+def test_label_published_after_training_knowledge_cutoff_is_excluded():
+    sessions = _sessions()
+    training_cutoff = sessions[45] + timedelta(days=1)
+    knowledge_cutoff = datetime.combine(training_cutoff, time(10, 0), tzinfo=IST)
+    examples, report = _build(
+        _features(sessions, indexes=(0,)),
+        _bars(sessions, delayed_days=30),
+        expected_sessions=sessions,
+        training_cutoff=training_cutoff,
+        training_knowledge_cutoff=knowledge_cutoff,
+        horizon_sessions=21,
+        required_features=FEATURE_NAMES,
+    )
+    assert examples == ()
+    assert report.rejected_unmatured_labels == 1
+
+
+def test_training_dataset_hash_includes_explicit_cutoff_schedule():
+    sessions = _sessions()
+    training_cutoff = sessions[45] + timedelta(days=1)
+    features = _features(sessions, indexes=(0,))
+    bars = _bars(sessions)
+    baseline, _ = _build(
+        features, bars, expected_sessions=sessions,
+        training_cutoff=training_cutoff,
+        horizon_sessions=21, required_features=FEATURE_NAMES,
+    )
+    shifted_cutoffs = _session_cutoffs(sessions, close_time=time(15, 46))
+    shifted, _ = _build(
+        features, bars, expected_sessions=sessions,
+        session_cutoffs=shifted_cutoffs,
+        training_cutoff=training_cutoff,
+        horizon_sessions=21, required_features=FEATURE_NAMES,
+    )
+    assert baseline and shifted
+    assert baseline[0].feature_snapshot_id == shifted[0].feature_snapshot_id
