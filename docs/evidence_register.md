@@ -127,3 +127,14 @@ A paper-to-live progression requires, in order, complete PIT and licensing cover
 - A separate Batch 1A report described 112 targeted passes and a larger regression run with failures in an isolated patched sandbox. The complete patch was not delivered in that exchange, so those sandbox counts are not credited as repository implementation or CI evidence.
 - The current branch's BSE ingestion, PIT identity, and canonical persistence work is assessed independently from that external report. Synthetic/local-fixture tests do not establish complete exchange coverage, source licensing, or production readiness; actual permitted exchange samples and operational source verification remain required.
 - When evidence sources disagree, prefer reproducible repository artifacts and CI tied to an exact commit. Preserve external reports as context, not as proof that code was merged, deployed, or validated here.
+
+
+## Part 2 — historical source-level coverage and statutory evidence (draft)
+
+The Part 2 branch adds a historical coverage auditor that reads the exact archived calendar and historical-universe CSV bytes, matches their SHA-256 and system-ingestion times, and compares them with PIT EOD rows. It reports missing/unexpected instrument-session-series observations, unresolved identities, unknown availability, duplicates, suspended/delisted counts and source-specific quality grades. Every calendar, universe and EOD source must be registered for the exact data type and BACKTEST use under SYSTEM_REPLAY. A permission grant does not imply source completeness.
+
+The operator CLI command is quant-m2-data audit-coverage. It requires explicit source-grade attestations for the calendar, universe and each EOD source. It never sets survivorship_free_claim=true. The delisted-history completeness flag is an operator attestation, not independent proof. Synthetic integration tests exercise the audit logic only; no real NSE/BSE archive or licence is installed by this PR.
+
+A statutory evidence note was added for the Income-tax Act, 2025 effective from 1 April 2026, current section 196/198 listed-equity conditions, the listed-securities holding-period definition, NSE STT guidance, and BSE equity notice 20261217-21 effective 1 January 2027 for specified scrip groups. These findings are documentation/evidence leads only. No new tax/fee rate is inserted into the production registry, and the legacy fixed-rate helper is explicitly labelled diagnostic and unverified. Exact primary source bytes, SHA-256, counsel review and contract-note reconciliation remain required before SOURCE_VERIFIED policy or fee configuration.
+
+This section is for Part 2 code/documentation review only. The source-grade inputs and delisted-history completeness attestation remain operator supplied. No real-world completeness, licence compliance, statutory tax correctness, or strategy profitability is claimed.

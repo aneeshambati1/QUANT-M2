@@ -1,9 +1,17 @@
 """Operator data CLI tests: local-only imports, attestation and coverage."""
 import json
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from hashlib import sha256
 
 from quant_next.truth.cli import main
 from quant_next.truth.pit_store import PersistentPITStore
+from quant_next.truth.source_registry import (
+    SourcePermissionStatus,
+    SourceRegistration,
+    SourceRegistry,
+    SourceUse,
+)
 
 
 
@@ -192,3 +200,113 @@ def test_local_bse_ingestion_uses_canonical_pipeline_and_preserves_delivery(tmp_
         assert row == ("BSE", 1000000, 605000, 60.5)
     finally:
         store.close()
+
+
+def _register_backtest_source(store, source_id, data_type):
+    registration_time = datetime(2024, 12, 20, 9, 0, tzinfo=timezone.utc)
+    SourceRegistry(store).register(SourceRegistration(
+        source_id=source_id,
+        provider_name=f"Synthetic fixture source {source_id}",
+        source_type="synthetic_unit_test_fixture",
+        data_types=(data_type,),
+        permission_status=SourcePermissionStatus.RESEARCH_ONLY,
+        allowed_uses=(SourceUse.BACKTEST,),
+        effective_from=datetime(2020, 1, 1, tzinfo=timezone.utc),
+        public_available_at=registration_time,
+        system_ingested_at=registration_time + timedelta(minutes=1),
+        revision_recorded_at=registration_time + timedelta(minutes=2),
+        source_timezone="Asia/Kolkata",
+        timestamp_semantics="synthetic_fixture",
+        terms_reference=f"fixture:terms:{source_id}",
+        licence_document_sha256=sha256(source_id.encode()).hexdigest(),
+        review_reference=f"fixture:review:{source_id}",
+        reviewed_by="unit-test-only",
+        reviewed_at=registration_time,
+    ))
+
+
+def test_audit_coverage_cli_uses_archived_csv_and_reports_complete_synthetic_fixture(tmp_path, capsys):
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "calendar_fixture", "exchange_calendar")
+    _register_backtest_source(store, "universe_fixture", "historical_universe_status")
+    _register_backtest_source(store, "eod_fixture", "eod_ohlcv")
+
+    eod_bytes = (
+        b"trade_date,instrument_id,series,close\\n"
+        b"2025-01-02,INS-A,EQ,101\\n"
+    )
+    eod_hash = store.store_raw_file(
+        eod_bytes,
+        "eod_fixture",
+        "eod-fixture.csv",
+        license_tag="SYNTHETIC_TEST_FIXTURE",
+        acquired_method="test_fixture",
+    )
+    now = datetime.now(timezone.utc)
+    store.insert_eod({
+        "instrument_id": "INS-A",
+        "exchange": "NSE",
+        "symbol": "INS-A",
+        "trade_date": date(2025, 1, 2),
+        "series": "EQ",
+        "open": Decimal("100"),
+        "high": Decimal("102"),
+        "low": Decimal("99"),
+        "close": Decimal("101"),
+        "volume": 1000,
+        "turnover": Decimal("101000"),
+        "identity_resolved": True,
+        "source_file_hash": eod_hash,
+        "source_id": "eod_fixture",
+        "parser_version": "synthetic-test-v1",
+        "public_available_at": datetime(2025, 1, 2, 13, 30, tzinfo=timezone.utc),
+        "system_ingested_at": now,
+    })
+    store.close()
+
+    calendar_file = tmp_path / "calendar.csv"
+    calendar_file.write_text(
+        "session_date\\n2025-01-02\\n",
+        encoding="utf-8",
+    )
+    universe_file = tmp_path / "universe.csv"
+    universe_file.write_text(
+        "session_date,instrument_id,status,series\\n"
+        "2025-01-02,INS-A,trading_required,EQ\\n"
+        "2025-01-02,INS-B,delisted,\\n",
+        encoding="utf-8",
+    )
+
+    cutoff = datetime.now(timezone.utc) + timedelta(days=1)
+    rc = main([
+        "audit-coverage",
+        "--exchange", "NSE",
+        "--start-date", "2025-01-02",
+        "--end-date", "2025-01-02",
+        "--store-dir", str(store_dir),
+        "--calendar-file", str(calendar_file),
+        "--calendar-source-id", "calendar_fixture",
+        "--calendar-public-available-at", "2024-12-20T10:00:00+00:00",
+        "--calendar-grade", "verified_exchange",
+        "--universe-file", str(universe_file),
+        "--universe-source-id", "universe_fixture",
+        "--universe-public-available-at", "2024-12-20T10:00:00+00:00",
+        "--universe-grade", "verified_exchange",
+        "--knowledge-cutoff", cutoff.isoformat(),
+        "--scope", "Synthetic one-session complete-universe fixture",
+        "--eod-source-grade", "eod_fixture=verified_exchange",
+        "--attest-delisted-history-complete",
+    ])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    report = payload["report"]
+    assert report["status"] == "complete"
+    assert report["grade"] == "verified_exchange"
+    assert report["expected_observations"] == 1
+    assert report["observed_expected_observations"] == 1
+    assert report["delisted_instrument_count"] == 1
+    assert report["survivorship_free_claim"] is False
+    assert report["eod_source_grades"] == [
+        {"source_id": "eod_fixture", "grade": "verified_exchange"}
+    ]
