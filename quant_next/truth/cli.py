@@ -1,8 +1,10 @@
-"""Operator CLI for local NSE/BSE EOD files and PIT-store inspection.
+"""Operator CLI for PIT data ingestion, feature preparation and forecast research.
 
-No network downloader, licence assertion, source-grade promotion, or forecasting
-is performed here. Local files are raw-archived and ingested into the existing
-canonical PIT store; unresolved rows remain unresolved.
+The CLI can download optional public NSE daily reports, archive operator-supplied
+NSE/BSE files, materialize PIT features, fit/evaluate frozen forecasts, and
+build forecast objects from stored feature revisions. It never certifies data
+rights, promotes source grades, manufactures missing market inputs or routes
+live orders; unresolved source and identity records remain fail-closed.
 """
 from __future__ import annotations
 
