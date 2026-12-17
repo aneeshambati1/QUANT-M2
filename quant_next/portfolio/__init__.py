@@ -14,6 +14,10 @@ from quant_next.portfolio.scenario_generation import (
     MovingBlockBootstrapScenarioGenerator,
     ScenarioGenerationRejected,
 )
+from quant_next.portfolio.forecast_conditioning import (
+    ScenarioConditioningRejected,
+    condition_joint_scenarios,
+)
 from quant_next.portfolio.scenario_optimizer import (
     JointReturnScenario,
     JointScenarioSet,
@@ -44,4 +48,6 @@ __all__ = [
     "ScenarioStabilityAssessment",
     "ScenarioOptimizationRejected",
     "ScenarioPortfolioOptimizer",
+    "ScenarioConditioningRejected",
+    "condition_joint_scenarios",
 ]
