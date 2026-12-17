@@ -104,6 +104,39 @@ class TaxLot:
     split_factor: Decimal = Decimal('1')
     is_bonus: bool = False
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.lot_id, UUID) or not isinstance(self.security_id, UUID):
+            raise TypeError("tax lot and security IDs must be UUIDs")
+        if type(self.acquisition_date) is not date:
+            raise TypeError("acquisition_date must be a datetime.date")
+        if not isinstance(self.fifo_rank, int) or isinstance(self.fifo_rank, bool) or self.fifo_rank < 1:
+            raise ValueError("fifo_rank must be a positive integer")
+        for name, value, allow_zero in (
+            ("acquisition_price", self.acquisition_price, True),
+            ("quantity", self.quantity, False),
+            ("remaining_quantity", self.remaining_quantity, True),
+            ("acquisition_costs", self.acquisition_costs, True),
+            ("disposed_cost_basis", self.disposed_cost_basis, True),
+            ("split_factor", self.split_factor, False),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"{name} must be a finite Decimal")
+            if value < 0 or (not allow_zero and value == 0):
+                qualifier = "non-negative" if allow_zero else "positive"
+                raise ValueError(f"{name} must be {qualifier}")
+        if self.remaining_quantity > self.quantity:
+            raise ValueError("remaining_quantity cannot exceed quantity")
+        if self.disposed_cost_basis > self.total_acquisition_cost:
+            raise ValueError("disposed_cost_basis cannot exceed total acquisition cost")
+        if not isinstance(self.stt_paid_on_acquisition, bool):
+            raise TypeError("stt_paid_on_acquisition must be a boolean")
+        if not isinstance(self.is_bonus, bool):
+            raise TypeError("is_bonus must be a boolean")
+        if self.reference_id is not None and (
+            not isinstance(self.reference_id, str) or not self.reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
+
     @property
     def total_acquisition_cost(self) -> Decimal:
         """Exact total acquisition cost. Unchanged by splits."""
@@ -169,10 +202,28 @@ class Disposal:
     split_factor_at_disposal: Decimal = Decimal('1')
 
     def __post_init__(self):
-        if self.split_factor_at_disposal <= 0:
-            raise ValueError(
-                f"split_factor_at_disposal must be positive, "
-                f"got {self.split_factor_at_disposal}")
+        if not isinstance(self.disposal_id, UUID) or not isinstance(self.lot_id, UUID):
+            raise TypeError("disposal and lot IDs must be UUIDs")
+        if type(self.disposal_date) is not date:
+            raise TypeError("disposal_date must be a datetime.date")
+        if not isinstance(self.holding_period, HoldingPeriod):
+            raise TypeError("holding_period must be a HoldingPeriod")
+        for name, value, strictly_positive in (
+            ("quantity", self.quantity, True),
+            ("proceeds_per_unit", self.proceeds_per_unit, False),
+            ("disposal_costs", self.disposal_costs, False),
+            ("realized_gain_loss", self.realized_gain_loss, False),
+            ("split_factor_at_disposal", self.split_factor_at_disposal, True),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"{name} must be a finite Decimal")
+            if value < 0 or (strictly_positive and value == 0):
+                qualifier = "positive" if strictly_positive else "non-negative"
+                raise ValueError(f"{name} must be {qualifier}")
+        if self.reference_id is not None and (
+            not isinstance(self.reference_id, str) or not self.reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
 
     @property
     def total_proceeds(self) -> Decimal:
