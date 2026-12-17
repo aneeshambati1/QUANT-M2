@@ -76,6 +76,7 @@ def _parser() -> argparse.ArgumentParser:
     register.add_argument("--effective-to", type=_iso_datetime)
     register.add_argument("--supersedes-revision-id")
     register.add_argument("--revision-reason", default="source permission registration")
+    register.add_argument("--output", type=Path)
 
     ingest = commands.add_parser(
         "ingest-local",
@@ -174,7 +175,7 @@ def _register_source(args: argparse.Namespace) -> int:
             revision_reason=args.revision_reason,
         )
         revision_id = SourceRegistry(store).register(registration)
-        _write_json(None, {
+        _write_json(args.output, {
             "operation": "register_source_permission",
             "source_id": args.source_id,
             "revision_id": revision_id,
