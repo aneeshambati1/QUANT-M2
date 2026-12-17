@@ -145,6 +145,14 @@ def _parse_market_restrictions(raw: Any, label: str) -> MarketExecutionRestricti
             sell_allowed=_boolean(_required(obj, "sell_allowed", label), f"{label}.sell_allowed"),
             source_ref=_string(_required(obj, "source_ref", label), f"{label}.source_ref"),
             source_sha256=_string(_required(obj, "source_sha256", label), f"{label}.source_sha256"),
+            public_available_at=_datetime(
+                _required(obj, "public_available_at", label),
+                f"{label}.public_available_at",
+            ),
+            system_ingested_at=_datetime(
+                _required(obj, "system_ingested_at", label),
+                f"{label}.system_ingested_at",
+            ),
             lower_price_band=_optional_decimal(obj, "lower_price_band", label),
             upper_price_band=_optional_decimal(obj, "upper_price_band", label),
             auction_only=_boolean(obj.get("auction_only", False), f"{label}.auction_only"),
