@@ -550,7 +550,7 @@ class TestOutcomeRecording:
             assert record.metadata["mechanism_spec_version"] == spec.version
             assert record.metadata["mechanism_content_hash"] == spec.content_hash
             assert record.metadata["estimated_capacity_status"] == "unknown_not_provided"
-            assert record.estimated_capacity == Decimal("0")
+            assert record.estimated_capacity is None
             assert record.discovered_at.tzinfo is not None
 
     def test_concrete_families_register_complete_specs(self):

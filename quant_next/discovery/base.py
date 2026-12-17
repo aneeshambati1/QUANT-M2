@@ -183,7 +183,7 @@ class DiscoverySignal:
             raise ValueError(f"raw_features must be finite JSON-compatible data: {exc}") from exc
 
     def to_opportunity_record(self, mechanism_spec_id: UUID,
-                             estimated_capacity: Decimal
+                             estimated_capacity: Optional[Decimal]
                              ) -> OpportunityRecord:
         """Convert signal to opportunity registry record."""
         if not isinstance(mechanism_spec_id, UUID):

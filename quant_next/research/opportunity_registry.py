@@ -58,7 +58,7 @@ class OpportunityRecord:
     
     # Quantitative attributes
     expected_horizon: MechanismHorizon
-    estimated_capacity: Decimal
+    estimated_capacity: Optional[Decimal]
     estimated_edge: Optional[Decimal] = None
     confidence_score: Optional[float] = None
     

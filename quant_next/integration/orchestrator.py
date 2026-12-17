@@ -409,9 +409,8 @@ class TradingOrchestrator:
                 all_signals.append(sig)
 
         # Register the full discovery opportunity set before optimisation or
-        # execution. Each record references its real mechanism spec/version;
-        # absent capacity estimates remain explicitly unknown (zero sentinel +
-        # metadata), never a fabricated rupee estimate.
+        # execution. Each record references its real mechanism spec/version.
+        # Missing capacity stays None; zero is not a substitute for unknown.
         if self.config.record_outcomes:
             for signal in all_signals:
                 family_name = signal.family_name
@@ -422,13 +421,21 @@ class TradingOrchestrator:
                         family_name, "registered mechanism specification disappeared"
                     )
                 capacity = spec.capacity_estimate
-                capacity_is_known = (
+                if capacity is None:
+                    capacity_is_known = False
+                elif (
                     isinstance(capacity, Decimal)
                     and capacity.is_finite()
-                    and capacity >= 0
-                )
+                    and capacity > 0
+                ):
+                    capacity_is_known = True
+                else:
+                    raise DiscoveryScanError(
+                        family_name,
+                        "mechanism capacity estimate must be a positive finite Decimal or None",
+                    )
                 if not capacity_is_known:
-                    capacity = Decimal("0")
+                    capacity = None
                 try:
                     record = signal.to_opportunity_record(
                         mechanism_spec_id=spec_id,

@@ -41,6 +41,17 @@ class TestOpportunityRegistry:
         retrieved = registry.get(opp.opportunity_id)
         assert retrieved is not None
         assert retrieved.thesis == "Test thesis"
+
+    def test_unknown_capacity_is_preserved_as_none(self):
+        registry = OpportunityRegistry()
+        opp = _make_opportunity(estimated_capacity=None)
+
+        registry.register(opp)
+
+        retrieved = registry.get(opp.opportunity_id)
+        assert retrieved is not None
+        assert retrieved.estimated_capacity is None
+        assert retrieved.to_dict()["estimated_capacity"] is None
     
     def test_update_outcome(self):
         registry = OpportunityRegistry()
@@ -143,6 +154,8 @@ class TestOpportunityRegistry:
     def test_opportunity_rejects_non_finite_or_untyped_financial_metrics(self):
         with pytest.raises(ValueError, match="estimated_capacity"):
             _make_opportunity(estimated_capacity=Decimal("NaN"))
+        with pytest.raises(ValueError, match="estimated_capacity"):
+            _make_opportunity(estimated_capacity=Decimal("0"))
         with pytest.raises(ValueError, match="estimated_edge must be a finite Decimal"):
             _make_opportunity(estimated_edge=Decimal("Infinity"))
         with pytest.raises(ValueError, match="confidence_score must be finite"):
