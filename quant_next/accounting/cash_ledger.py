@@ -522,6 +522,10 @@ class CashLedger:
         receivables = Decimal("0")
         payables = Decimal("0")
         for txn in self._transactions:
+            # A transaction is invisible before its transaction date even if
+            # its settlement metadata is already present in the ledger.
+            if txn.transaction_date > valuation_date:
+                continue
             if txn.settlement_date <= valuation_date:
                 settled += txn.amount
             elif txn.amount > 0:
