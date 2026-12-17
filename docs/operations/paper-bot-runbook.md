@@ -64,9 +64,30 @@ Create a JSON file with this top-level shape:
     "instrument_ids": [],
     "observations": []
   },
+  "market_state_axes": null,
   "sectors": {},
   "tax_cost_rate_on_sales": {}
 }
+~~~
+
+market_state_axes is optional. When present, it must contain as_of,
+knowledge_cutoff, version, and the four axis records: trend_breadth,
+vol_stress, dispersion_corr, and liquidity_surveillance. Each axis record has
+nullable value (a decimal in [0, 1]), uncertainty (decimal in [0, 1]), integer
+sample_count, optional quality_flags string array, and optional components
+object of named decimal diagnostics. input_snapshot_id, when supplied, must
+equal the return panel's snapshot_id; the axis date must match as_of, and its
+knowledge cutoff cannot be later than the return-panel cutoff. A missing axis
+value is not interpreted as a healthy zero.
+
+The paper bot maps these four axes through a bounded, explicitly heuristic
+policy: greater stress/uncertainty increases optimizer risk aversion and may
+add up to five percentage points to the cash reserve. This adjustment never
+relaxes hard position, sector, gross-exposure or cash-reserve rules from the
+independent RiskAuthority. The session report records the axis version,
+snapshot/cutoff provenance, stress and uncertainty scores, multiplier, reserve
+add-on and missingness notes. Omitting the optional object leaves this
+additional adjustment inactive.
 ~~~
 
 Each `return_panel.observations` row requires `session_date`, `cash_return`, and `instrument_returns`. If a row's session date equals the calendar date of `cutoff_at`, it must also include `available_at`: a timezone-aware timestamp proving the return was available no later than the cutoff. A same-session row without this timestamp, or with availability after the cutoff, is rejected. For earlier sessions, `available_at` is optional but, when supplied, must still be no later than the cutoff. The availability timestamp is included in the return-panel fingerprint.
@@ -124,6 +145,22 @@ Use strings for decimal fields and ISO-8601 timestamps with timezone offsets.
 The runner rejects stale quotes, future timestamps, incomplete coverage,
 invalid calibration, out-of-order return rows and non-session dates.
 
+
+## Distributional forecast research pipeline
+
+The callable PITDistributionalForecaster in quant_next.evaluation builds a
+point-model plus pooled residual distribution using three disjoint
+chronological partitions. Training labels must mature before training_cutoff;
+the residual calibration pool must mature before evaluation_start; and
+evaluation labels must mature before evaluation_cutoff. The resulting report
+is out-of-sample for the frozen point model and residual pool. Forecasts
+remain unapproved by default. A PITCalibrationApproval must bind the exact
+model ID and evaluation-report SHA-256, identify a reviewer, and be dated
+after the evaluation window before a forecast can carry calibrated=true. This
+is an explicit operator attestation, not a cryptographic signature or
+independent audit. The model is a pooled residual-quantile research baseline;
+it is not a per-security heteroskedastic model and does not establish live
+predictive performance.
 
 ## 3. Import an externally held opening account (optional)
 
