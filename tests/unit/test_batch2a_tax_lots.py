@@ -529,11 +529,20 @@ class TestPersistenceBoundary:
 
         fresh = TaxLotLedger()
         fresh.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        with pytest.raises(TaxLotError, match="unique existing tax lots"):
+            fresh.restore_bonus_action_references(snap)
+        assert not fresh.has_acquisition_reference("b1")
+
+        # Restore the complete tax-lot state before restoring its dedup references.
+        fresh._lots = dict(ledger._lots)
+        fresh._acquisition_history = list(ledger._acquisition_history)
+        fresh._fifo_counters = dict(ledger._fifo_counters)
         n = fresh.restore_bonus_action_references(snap)
         assert n == 1
         assert fresh.has_acquisition_reference("b1")
         b2 = fresh.create_bonus_lots(sec, date(2024, 6, 15), 1, 1, reference_id="b1")
-        assert len(fresh.get_lots_for_security(sec, include_disposed=True)) == 1
+        assert len(b2) == 1
+        assert len(fresh.get_lots_for_security(sec, include_disposed=True)) == 2
 
     def test_in_process_only_documented(self):
         ledger = TaxLotLedger()
