@@ -294,6 +294,27 @@ def _cycle_report(result) -> dict[str, Any]:
         "cash_weight": str(result.cash_weight),
         "scenario_set_id": str(result.scenario_set_id),
         "scenario_horizon_sessions": optimization.horizon_sessions,
+        "market_state": (
+            {
+                "version": result.market_state_version,
+                "input_snapshot_id": result.market_state_snapshot_id,
+                "knowledge_cutoff": (
+                    result.market_state_knowledge_cutoff.isoformat()
+                    if result.market_state_knowledge_cutoff else None
+                ),
+                "stress_score": str(result.market_state_adjustment.stress_score),
+                "uncertainty_score": str(result.market_state_adjustment.uncertainty_score),
+                "risk_aversion_multiplier": str(
+                    result.market_state_adjustment.risk_aversion_multiplier
+                ),
+                "cash_reserve_addon": str(
+                    result.market_state_adjustment.cash_reserve_addon
+                ),
+                "notes": list(result.market_state_adjustment.notes),
+                "policy_grade": "explicit_bounded_research_heuristic",
+            }
+            if result.market_state_adjustment is not None else None
+        ),
         "expected_terminal_wealth": str(optimization.expected_terminal_wealth),
         "expected_log_wealth": str(optimization.expected_log_wealth),
         "cvar_loss": str(optimization.cvar_loss),
@@ -478,6 +499,7 @@ def run_paper_session(args: argparse.Namespace) -> int:
             return_panel=bundle.return_panel, sector_by_security=bundle.sector_by_security,
             tax_cost_rate_on_sales=bundle.tax_cost_rate_on_sales,
             market_snapshot_id=bundle.bundle_sha256,
+            market_state_axes=bundle.market_state_axes,
             market_provenance_ref=bundle.return_panel.provenance_ref,
         )
         integrity_errors = engine.validate_state()
