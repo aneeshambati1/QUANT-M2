@@ -119,7 +119,7 @@ class ReversalFamily(DiscoveryFamily):
                 logger.warning("Skipping %s reversal signal: no canonical PIT instrument ID", sym)
                 continue
             signals.append(DiscoverySignal(
-                signal_id=uuid4(),
+                signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, "reversal_20d"),
                 security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
@@ -128,8 +128,8 @@ class ReversalFamily(DiscoveryFamily):
                 supporting_evidence=[f"20d_return={score:.4f}", f"rank_pctile={pctile:.2f}"],
                 contradicting_evidence=[],
                 bear_case="Structural decline may continue; not all drops are overreactions",
-                estimated_edge=Decimal(str(round(abs(score), 6))),
-                confidence_score=1.0 - pctile,
+                estimated_edge=None,
+                confidence_score=None,
                 expected_horizon=MechanismHorizon.SHORT_TERM,
                 causal_source_type=CausalSourceType.PRICE_PATTERN,
                 causal_entity_id=sym,
