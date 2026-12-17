@@ -324,9 +324,9 @@ class NAVCalculator:
     ) -> None:
         """Record a dated fee/tax accrual snapshot.
 
-        If effective_date is omitted, the cash ledger's configured valuation
-        date is used, falling back to the current local date. Historical NAV
-        therefore sees only accruals that were effective on or before its date.
+        If effective_date is omitted, the cash ledger must have a configured
+        valuation date; otherwise the caller must provide the effective date
+        explicitly. Undated accruals are never assigned an inferred clock.
         """
         for name, value in (
             ("accrued_fees", accrued_fees),
@@ -335,7 +335,11 @@ class NAVCalculator:
             if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
                 raise ValueError(f"{name} must be a finite non-negative Decimal")
         if effective_date is None:
-            effective_date = self.cash_ledger.as_of or date.today()
+            effective_date = self.cash_ledger.as_of
+            if effective_date is None:
+                raise ValueError(
+                    "effective_date is required when the cash ledger has no configured valuation date"
+                )
         if type(effective_date) is not date:
             raise TypeError("effective_date must be a datetime.date or None")
         if self._accrual_history and effective_date < self._accrual_history[-1][0]:
