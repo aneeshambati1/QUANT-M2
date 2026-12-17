@@ -181,3 +181,49 @@ class TestInstrumentState:
             replace(valid, advance_decline_ratio=1.5)
         with pytest.raises(ValueError, match="median_realized_vol_20d must be a finite non-negative"):
             replace(valid, median_realized_vol_20d=float("nan"))
+
+
+    def test_cross_sectional_percentile_is_not_fabricated_without_reference_history():
+        state = compute_cross_sectional_state(
+            _make_universe(30, 300),
+            date(2024, 12, 31),
+        )
+        assert state.dispersion_percentile is None
+        assert state.sector_relative_strength_shift is None
+
+
+    def test_cross_sectional_state_rejects_malformed_price_history_and_sector_coverage():
+        as_of = date(2024, 12, 31)
+        series = _make_series(80)
+        with pytest.raises(ValueError, match="strictly increasing and unique"):
+            compute_cross_sectional_state({"A": list(reversed(series))}, as_of)
+        with pytest.raises(ValueError, match="sector_map must classify every"):
+            compute_cross_sectional_state(
+                {"A": series, "B": series},
+                as_of,
+                sector_map={"A": "TECH"},
+            )
+
+
+    def test_instrument_insufficient_state_uses_missing_metrics_not_zeroes():
+        state = compute_instrument_state(
+            "SHORT",
+            _make_series(20),
+            date(2024, 12, 31),
+        )
+        assert state.regime == InstrumentRegime.INSUFFICIENT_DATA
+        assert state.realized_vol_20d is None
+        assert state.trend_strength_60d is None
+        assert state.autocorrelation_5d is None
+        assert state.distance_from_50dma is None
+
+
+    def test_instrument_state_rejects_non_chronological_or_non_finite_prices():
+        as_of = date(2024, 12, 31)
+        series = _make_series(80)
+        with pytest.raises(ValueError, match="strictly increasing and unique"):
+            compute_instrument_state("BAD", list(reversed(series)), as_of)
+        invalid = list(series)
+        invalid[-1] = (invalid[-1][0], Decimal("Infinity"))
+        with pytest.raises(ValueError, match="positive finite Decimals"):
+            compute_instrument_state("BAD", invalid, as_of)
