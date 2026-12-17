@@ -138,11 +138,10 @@ class NAVCalculator:
                 explicitly flagged ``valuation_complete=False`` with the
                 missing securities listed. Default False raises
                 IncompleteValuationError.
-            position_quantities: Optional point-in-time economic position
-                quantities keyed by canonical instrument ID. Supply the
-                output of PositionHistory.positions_as_of() for historical NAV.
-                When omitted, current mutable tax-lot quantities are used and
-                must not be treated as a historical quantity reconstruction.
+            position_quantities: Point-in-time economic position quantities
+                keyed by canonical instrument ID. Required when as_of precedes
+                the cash ledger's configured valuation date; supply verified
+                PositionHistory.positions_as_of() output for historical NAV.
             
         Returns:
             NAV snapshot
@@ -151,10 +150,8 @@ class NAVCalculator:
             IncompleteValuationError: If a price is missing and
                 allow_incomplete is False.
         
-        Note (Batch 2A limitation): historical securities QUANTITIES are
-        not yet reconstructed point-in-time; only the cash side is fully
-        historical. Historical NAV is not validated performance evidence
-        until the Batch 2B position-as-of repair.
+        Historical NAV fails closed when the ledger's configured valuation
+        date is later than as_of and no point-in-time quantity map is supplied.
         """
         if type(as_of) is not date:
             raise TypeError("as_of must be a datetime.date")
@@ -183,8 +180,19 @@ class NAVCalculator:
         position_count = 0
         
         # A supplied point-in-time position map takes precedence over the
-        # mutable current tax-lot view. It is the required path for historical
-        # NAV reconstruction after the PositionHistory coverage gate passes.
+        # mutable current tax-lot view. If the cash ledger has a configured
+        # valuation date later than this request, using today's tax lots would
+        # leak future fills into historical NAV. Refuse that unsafe fallback.
+        if (
+            position_quantities is None
+            and self.cash_ledger.as_of is not None
+            and as_of < self.cash_ledger.as_of
+        ):
+            from quant_next.accounting.position_history import PositionHistoryIncompleteError
+            raise PositionHistoryIncompleteError(
+                "historical NAV requires verified point-in-time position quantities; "
+                "supply position_quantities or use calculate_nav_from_position_history"
+            )
         if position_quantities is None:
             quantities = {
                 lot.security_id: Decimal(
