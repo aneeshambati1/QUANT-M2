@@ -32,12 +32,21 @@ class AxisEstimate:
     components: Tuple[Tuple[str, Decimal], ...] = ()
 
     def __post_init__(self) -> None:
-        if not Decimal("0") <= self.uncertainty <= Decimal("1"):
-            raise ValueError("axis uncertainty must be in [0, 1]")
-        if self.sample_count < 0:
-            raise ValueError("axis sample_count cannot be negative")
-        if self.value is not None and not Decimal("0") <= self.value <= Decimal("1"):
-            raise ValueError("axis value must be in [0, 1]")
+        for name, value in (("uncertainty", self.uncertainty),):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"axis {name} must be a finite Decimal")
+        if isinstance(self.sample_count, bool) or not isinstance(self.sample_count, int) or self.sample_count < 0:
+            raise ValueError("axis sample_count must be a non-negative integer")
+        if self.value is not None:
+            if not isinstance(self.value, Decimal) or not self.value.is_finite():
+                raise ValueError("axis value must be a finite Decimal or None")
+            if not Decimal("0") <= self.value <= Decimal("1"):
+                raise ValueError("axis value must be in [0, 1]")
+        if any(
+            not isinstance(component_value, Decimal) or not component_value.is_finite()
+            for _, component_value in self.components
+        ):
+            raise ValueError("axis component values must be finite Decimals")
 
 
 @dataclass(frozen=True)
@@ -133,25 +142,48 @@ def compute_market_state_axes(
     as_of. Turnover/delivery/surveillance values are point-in-time facts for
     that same decision snapshot. No defaults are synthesized for missing facts.
     """
+    if type(as_of) is not date:
+        raise TypeError("as_of must be a datetime.date")
     if knowledge_cutoff.tzinfo is None or knowledge_cutoff.utcoffset() is None:
         raise ValueError("knowledge_cutoff must be timezone-aware")
     if knowledge_cutoff.date() > as_of:
         raise ValueError("knowledge_cutoff cannot be after as_of")
-    if minimum_cross_section < 2:
-        raise ValueError("minimum_cross_section must be at least 2")
+    if (
+        isinstance(minimum_cross_section, bool)
+        or not isinstance(minimum_cross_section, int)
+        or minimum_cross_section < 2
+    ):
+        raise ValueError("minimum_cross_section must be an integer of at least 2")
+    if not isinstance(price_history, Mapping):
+        raise TypeError("price_history must be a mapping keyed by instrument UUID")
+    if input_snapshot_id is not None and (
+        not isinstance(input_snapshot_id, str) or not input_snapshot_id.strip()
+    ):
+        raise ValueError("input_snapshot_id must be a non-empty string or None")
 
     clean: dict[UUID, list[tuple[date, float]]] = {}
     for instrument_id, series in price_history.items():
         if not isinstance(instrument_id, UUID):
             raise TypeError("price history keys must be canonical UUIDs")
-        # Stable date order, de-duplicate session by last supplied observation.
-        by_day: dict[date, float] = {}
-        for day, price in series:
-            if day <= as_of and price is not None and Decimal(price) > 0:
-                by_day[day] = float(price)
-        values = sorted(by_day.items())
-        if values:
-            clean[instrument_id] = values
+        by_day: list[tuple[date, float]] = []
+        previous_day: Optional[date] = None
+        for observation in series:
+            if not isinstance(observation, (tuple, list)) or len(observation) != 2:
+                raise ValueError("each price observation must be a (date, Decimal) pair")
+            day, price = observation
+            if type(day) is not date:
+                raise TypeError("price observation dates must be datetime.date values")
+            if previous_day is not None and day <= previous_day:
+                raise ValueError(
+                    f"price sessions for {instrument_id} must be strictly increasing and unique"
+                )
+            previous_day = day
+            if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+                raise ValueError("price observations must be positive finite Decimals")
+            if day <= as_of:
+                by_day.append((day, float(price)))
+        if by_day:
+            clean[instrument_id] = by_day
 
     # Trend breadth: participation above a 50-observation mean and positive
     # 63-session trend, each weighted equally.
