@@ -156,8 +156,8 @@ class TestSignalStructure:
         assert s.thesis != ""
         assert s.bear_case != ""
         assert s.expected_horizon in (MechanismHorizon.SHORT_TERM, MechanismHorizon.MEDIUM_TERM)
-        assert isinstance(s.confidence_score, float)
-        assert 0.59 <= s.confidence_score <= 1.01
+        assert s.confidence_score is None  # rank percentile is not a probability
+        assert 0.0 <= s.raw_features["percentile"] <= 1.0
 
     def test_percentile_boundaries(self):
         n = 100
@@ -179,4 +179,20 @@ class TestSignalStructure:
         strengths = [s.signal_strength for s in sigs]
         assert len(sigs) > 0, f"No signals at all! Spread count={len(spreads)}"
         assert SignalStrength.STRONG in strengths or SignalStrength.MODERATE in strengths
-        assert all(0.59 <= s.confidence_score <= 1.01 for s in sigs)
+        assert all(0.0 <= s.raw_features["percentile"] <= 1.0 for s in sigs)
+
+
+    def test_signal_identity_is_stable_across_repeated_scans(self):
+        prices = _synth_prices_dense(self.as_of, trend_up=True)
+        md = _with_test_instrument_ids({
+            "adjusted_prices": {"X": prices},
+            "universe": {"X"},
+        })
+        first = self.family.scan(md, {}, self.as_of)
+        second = self.family.scan(md, {}, self.as_of)
+        assert first
+        assert [signal.signal_id for signal in first] == [
+            signal.signal_id for signal in second
+        ]
+        assert all(signal.estimated_edge is None for signal in first)
+        assert all(signal.confidence_score is None for signal in first)
