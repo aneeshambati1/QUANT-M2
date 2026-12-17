@@ -238,11 +238,22 @@ class SourceRegistry:
             "source_id": registration.source_id,
             "record_type": _RECORD_TYPE,
             "content_hash": content_hash,
+            "effective_from": registration.effective_from.isoformat(),
+            "effective_to": (
+                registration.effective_to.isoformat()
+                if registration.effective_to else None
+            ),
+            "public_available_at": registration.public_available_at.isoformat(),
+            "system_ingested_at": registration.system_ingested_at.isoformat(),
             "revision_recorded_at": registration.revision_recorded_at.isoformat(),
             "revision_reason": registration.revision_reason,
         }).encode("utf-8")).hexdigest()
         history = self._store.history(registration.source_id, _RECORD_TYPE)
         latest = max(history, key=lambda item: item.revision_recorded_at, default=None)
+        if latest is not None and registration.revision_recorded_at <= latest.revision_recorded_at:
+            raise SourceRegistryError(
+                "source permission revision_recorded_at must be later than the latest revision"
+            )
         if latest is not None and registration.supersedes_revision_id != latest.revision_id:
             raise SourceRegistryError(
                 "source permission revision must explicitly supersede the latest known revision"
