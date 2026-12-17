@@ -427,10 +427,29 @@ class TaxPolicyRegistry:
         required_fields: Sequence[str],
         minimum_grade: TaxPolicyGrade = TaxPolicyGrade.SOURCE_VERIFIED,
     ) -> TaxPolicy:
-        if knowledge_cutoff.tzinfo is None or knowledge_cutoff.utcoffset() is None:
-            raise ValueError("knowledge_cutoff must be timezone-aware")
-        if not jurisdiction.strip() or not asset_class.strip() or not policy_scope.strip():
-            raise ValueError("jurisdiction, asset_class and policy_scope are required")
+        if (
+            not isinstance(knowledge_cutoff, datetime)
+            or knowledge_cutoff.tzinfo is None
+            or knowledge_cutoff.utcoffset() is None
+        ):
+            raise ValueError("knowledge_cutoff must be a timezone-aware datetime")
+        if type(transfer_date) is not date:
+            raise TypeError("transfer_date must be a datetime.date")
+        for name, value in (
+            ("jurisdiction", jurisdiction),
+            ("asset_class", asset_class),
+            ("policy_scope", policy_scope),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if not isinstance(required_fields, (tuple, list)) or not required_fields:
+            raise ValueError("required_fields must be a non-empty sequence")
+        if any(not isinstance(field, str) or not field.strip() for field in required_fields):
+            raise ValueError("required_fields must contain non-empty strings")
+        try:
+            selected_minimum_grade = TaxPolicyGrade(minimum_grade)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("minimum_grade is invalid") from exc
 
         cutoff_utc = knowledge_cutoff.astimezone(timezone.utc)
         candidates = [
@@ -463,4 +482,4 @@ class TaxPolicyRegistry:
             raise TaxPolicyAmbiguous(
                 "multiple equally ranked tax policy revisions match this transaction"
             )
-        return newest[0].require_complete(required_fields, minimum_grade)
+        return newest[0].require_complete(required_fields, selected_minimum_grade)
