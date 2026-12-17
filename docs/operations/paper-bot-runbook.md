@@ -37,6 +37,13 @@ python -m quant_next.bot --help
 Copy and review `configs/paper_bot.yaml`. The sample settings are bounded by
 the independent RiskAuthority; the bot does not edit the hard risk limits.
 
+At the first paper session, the exact configuration file bytes are SHA-256
+pinned in `runtime-manifest.json` and repeated in the session report. Every
+later run must use the same file path and content hash. Changing the optimiser,
+forecast eligibility, risk aversion or participation settings silently in the
+middle of one paper-account history is blocked. A changed configuration
+requires a separately reviewed new paper-account track, not an in-place edit.
+
 ## 2. Prepare a session bundle
 
 Create a JSON file with this top-level shape:
