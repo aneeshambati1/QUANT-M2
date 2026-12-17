@@ -165,8 +165,12 @@ class TestOrderManager:
             side=OrderSide.BUY,
             order_type=OrderType.MARKET,
             quantity=Decimal("10"),
+            created_at=datetime(2024, 6, 4, 9, 0, tzinfo=timezone.utc),
         )
-        self.manager.submit_order(order_id)
+        self.manager.submit_order(
+            order_id,
+            submitted_at=datetime(2024, 6, 4, 9, 1, tzinfo=timezone.utc),
+        )
         fill_time = datetime(2024, 6, 4, 15, 30, tzinfo=timezone.utc)
         self.manager.record_fill(
             order_id,
