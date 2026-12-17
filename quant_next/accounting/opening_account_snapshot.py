@@ -151,6 +151,9 @@ def create_opening_account_snapshot(
     source_id: str,
     source_sha256: str,
     source_grade: str,
+    reconciliation_reference: str,
+    reconciled_by: str,
+    reconciled_at: datetime,
     cash_ledger: CashLedger,
     tax_lot_ledger: TaxLotLedger,
     loss_pool_manager: LossPoolManager,
@@ -173,6 +176,18 @@ def create_opening_account_snapshot(
         raise OpeningAccountSnapshotError(
             "opening account state requires BROKER_RECONCILED source evidence"
         )
+    if not isinstance(reconciliation_reference, str) or not reconciliation_reference.strip():
+        raise OpeningAccountSnapshotError("reconciliation_reference is required")
+    if not isinstance(reconciled_by, str) or not reconciled_by.strip():
+        raise OpeningAccountSnapshotError("reconciled_by is required")
+    if (
+        not isinstance(reconciled_at, datetime)
+        or reconciled_at.tzinfo is None
+        or reconciled_at.utcoffset() is None
+    ):
+        raise OpeningAccountSnapshotError("reconciled_at must be timezone-aware")
+    if reconciled_at.date() < as_of:
+        raise OpeningAccountSnapshotError("reconciliation cannot precede the opening snapshot date")
     if not isinstance(cash_ledger, CashLedger):
         raise TypeError("cash_ledger must be a CashLedger")
     if not isinstance(tax_lot_ledger, TaxLotLedger):
@@ -235,6 +250,9 @@ def create_opening_account_snapshot(
             "source_id": source_id,
             "source_sha256": source_sha256,
             "source_grade": source_grade,
+            "reconciliation_reference": reconciliation_reference,
+            "reconciled_by": reconciled_by,
+            "reconciled_at": reconciled_at.isoformat(),
         },
         "cash": {
             "as_of": as_of.isoformat(),
@@ -301,6 +319,16 @@ class OpeningAccountSnapshot:
         _hash(self.source.get("source_sha256"), "source.source_sha256")
         if self.source.get("source_grade") != "BROKER_RECONCILED":
             raise OpeningAccountSnapshotError("opening snapshot requires BROKER_RECONCILED source evidence")
+        if not isinstance(self.source.get("reconciliation_reference"), str) or not self.source["reconciliation_reference"].strip():
+            raise OpeningAccountSnapshotError("opening snapshot reconciliation_reference is required")
+        if not isinstance(self.source.get("reconciled_by"), str) or not self.source["reconciled_by"].strip():
+            raise OpeningAccountSnapshotError("opening snapshot reconciled_by is required")
+        try:
+            reconciled_at = datetime.fromisoformat(self.source.get("reconciled_at", "").replace("Z", "+00:00"))
+        except (AttributeError, ValueError) as exc:
+            raise OpeningAccountSnapshotError("opening snapshot reconciled_at must be ISO-8601") from exc
+        if reconciled_at.tzinfo is None or reconciled_at.utcoffset() is None or reconciled_at.date() < self.as_of:
+            raise OpeningAccountSnapshotError("opening snapshot reconciliation timestamp is invalid")
         self.opening_cash = _decimal(copied.get("opening_cash"), "opening_cash")
         self.opening_nav = _decimal(copied.get("opening_nav"), "opening_nav")
         self.marks: dict[UUID, Decimal] = {}
