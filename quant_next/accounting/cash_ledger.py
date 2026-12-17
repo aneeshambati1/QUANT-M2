@@ -560,6 +560,12 @@ class CashLedger:
         Returns:
             Available buying power
         """
+        if (
+            not isinstance(reserve_pct, Decimal)
+            or not reserve_pct.is_finite()
+            or not Decimal("0") <= reserve_pct <= Decimal("1")
+        ):
+            raise ValueError("reserve_pct must be a finite Decimal in [0, 1]")
         position = self.get_position()
         available = position.available_cash
         
@@ -580,8 +586,16 @@ class CashLedger:
         Returns:
             List of matching transactions
         """
+        if start_date is not None and type(start_date) is not date:
+            raise TypeError("start_date must be a datetime.date or None")
+        if end_date is not None and type(end_date) is not date:
+            raise TypeError("end_date must be a datetime.date or None")
+        if start_date is not None and end_date is not None and end_date < start_date:
+            raise ValueError("end_date cannot precede start_date")
+        if transaction_type is not None and not isinstance(transaction_type, CashTransactionType):
+            raise TypeError("transaction_type must be a CashTransactionType or None")
         result = []
-        
+
         for txn in self._transactions:
             if start_date and txn.transaction_date < start_date:
                 continue
@@ -603,6 +617,11 @@ class CashLedger:
         Returns:
             True if reconciled, False otherwise
         """
+        if not isinstance(expected_balance, Decimal) or not expected_balance.is_finite():
+            raise ValueError("expected_balance must be a finite Decimal")
+        if type(as_of) is not date:
+            raise TypeError("as_of must be a datetime.date")
+
         # Calculate settled balance as of date
         settled = Decimal('0')
         for txn in self._transactions:
