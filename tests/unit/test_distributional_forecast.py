@@ -218,8 +218,8 @@ def test_calibration_must_be_chronological():
             training_cutoff=date(2024, 1, 1),
             evaluation_start=date(2024, 1, 1),
             evaluation_end=date(2024, 3, 1),
-        horizon_sessions=63,
-        model_version="ridge-quantile-v1",
+            horizon_sessions=63,
+            model_version="ridge-quantile-v1",
         )
 
 
@@ -278,8 +278,8 @@ def test_non_finite_calibration_metrics_are_rejected():
             training_cutoff=date(2023, 12, 31),
             evaluation_start=date(2024, 1, 1),
             evaluation_end=date(2024, 6, 30),
-        horizon_sessions=63,
-        model_version="ridge-quantile-v1",
+            horizon_sessions=63,
+            model_version="ridge-quantile-v1",
             brier_score=Decimal("NaN"),
         )
 
