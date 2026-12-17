@@ -50,16 +50,29 @@ class OrderManager:
         Raises:
             OrderError: If order parameters are invalid
         """
-        # Validate parameters
-        if quantity <= 0:
-            raise OrderError(f"Quantity must be positive, got {quantity}")
-        
+        # Validate all event inputs before allocating identifiers or appending
+        # an immutable order-created event.
+        if not isinstance(security_id, UUID):
+            raise OrderError("security_id must be a canonical UUID")
+        if not isinstance(side, OrderSide):
+            raise OrderError("side must be an OrderSide")
+        if not isinstance(order_type, OrderType):
+            raise OrderError("order_type must be an OrderType")
+        if not isinstance(quantity, Decimal) or not quantity.is_finite() or quantity <= 0:
+            raise OrderError("quantity must be a positive finite Decimal")
         if order_type == OrderType.LIMIT and price is None:
             raise OrderError("Limit order requires price")
-        
-        if price is not None and price <= 0:
-            raise OrderError(f"Price must be positive, got {price}")
-        
+        if price is not None and (
+            not isinstance(price, Decimal) or not price.is_finite() or price <= 0
+        ):
+            raise OrderError("price must be a positive finite Decimal or None")
+        if not isinstance(time_in_force, str) or not time_in_force.strip():
+            raise OrderError("time_in_force must be a non-empty string")
+        if client_order_id is not None and (
+            not isinstance(client_order_id, str) or not client_order_id.strip()
+        ):
+            raise OrderError("client_order_id must be a non-empty string or None")
+
         # Generate client order ID if not provided
         if client_order_id is None:
             prefix = f"{side.value[0].upper()}{order_type.value[0].upper()}"
