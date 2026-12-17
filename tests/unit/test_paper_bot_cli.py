@@ -251,3 +251,25 @@ def test_operator_attestation_does_not_claim_verified_official_calendar(tmp_path
     cli._validate_calendar(bundle, calendar_path, "date", attest_official=True)
 
     assert observed["grade"] is CalendarGrade.OPERATOR_ATTESTED
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda p: p["quotes"][0].update(volume=1000.9), "volume must be an integer"),
+        (lambda p: p["quotes"][0].update(volume=True), "volume must be an integer"),
+        (lambda p: p["forecasts"][0]["horizons"][0].update(horizon_sessions=63.8), "horizon_sessions must be an integer"),
+        (lambda p: p["forecasts"][0]["horizons"][0]["calibration"].update(calibrated="false"), "calibrated must be a boolean"),
+        (lambda p: p["forecasts"][0].update(invalidation_triggers="bad"), "invalidation_triggers must be a JSON array"),
+        (lambda p: p.update(schema_version=True), "schema_version must be an integer"),
+        (lambda p: p["quotes"][0].update(symbol=123), "symbol must be a string"),
+    ],
+)
+def test_bundle_rejects_coercive_json_fields(tmp_path, mutate, message):
+    payload = _bundle_payload()
+    mutate(payload)
+    bundle_path = tmp_path / "invalid-paper-cycle.json"
+    bundle_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(PaperBundleError, match=message):
+        load_paper_cycle_bundle(bundle_path)
