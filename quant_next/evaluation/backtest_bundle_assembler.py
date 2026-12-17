@@ -120,7 +120,7 @@ def _assemble_session(root: Path, raw: Any, index: int) -> dict:
         raise BacktestAssemblyError(f"{label}.forecast_result.cutoff_at must be ISO-8601") from exc
     if parsed_cutoff.tzinfo is None or parsed_cutoff.utcoffset() is None:
         raise BacktestAssemblyError(f"{label}.forecast_result.cutoff_at must include a timezone")
-    if parsed_cutoff > market_cycle.as_of:
+    if parsed_cutoff > market_as_of:
         raise BacktestAssemblyError(f"{label} forecast cutoff is later than the decision timestamp")
 
     forecast_rows = forecast_doc.get("forecasts")
@@ -172,27 +172,20 @@ def _assemble_session(root: Path, raw: Any, index: int) -> dict:
             "source_hashes": sorted(source_hashes),
         })
 
-    quote_ids = {quote.security_id for quote in market_cycle.quotes}
-    forecast_ids = set()
-    from uuid import UUID
-    for raw_id in seen_ids:
-        try:
-            forecast_ids.add(UUID(raw_id))
-        except (TypeError, ValueError, AttributeError) as exc:
-            raise BacktestAssemblyError(f"{label} forecast instrument_id must be a UUID") from exc
-    if forecast_ids != quote_ids:
-        missing = sorted(str(item) for item in quote_ids - forecast_ids)
-        extra = sorted(str(item) for item in forecast_ids - quote_ids)
-        raise BacktestAssemblyError(
-            f"{label} quote/forecast coverage mismatch; missing={missing[:10]}, extra={extra[:10]}"
-        )
-
     combined = dict(paper_cycle)
     combined["forecasts"] = forecasts
     try:
         validated_cycle = parse_paper_cycle_bundle(combined)
     except PaperBundleError as exc:
         raise BacktestAssemblyError(f"{label} assembled paper cycle is invalid: {exc}") from exc
+    quote_ids = {quote.security_id for quote in validated_cycle.quotes}
+    forecast_ids = {forecast.instrument_id for forecast in validated_cycle.forecasts}
+    if forecast_ids != quote_ids:
+        missing = sorted(str(item) for item in quote_ids - forecast_ids)
+        extra = sorted(str(item) for item in forecast_ids - quote_ids)
+        raise BacktestAssemblyError(
+            f"{label} quote/forecast coverage mismatch; missing={missing[:10]}, extra={extra[:10]}"
+        )
 
     return {
         "paper_cycle": combined,
