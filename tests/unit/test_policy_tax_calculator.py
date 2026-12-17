@@ -328,3 +328,18 @@ def test_finalization_does_not_carry_a_loss_fully_absorbed_in_the_same_year():
     )
 
     assert pools._pools == {}
+
+
+def test_policy_tax_calculator_rejects_non_finite_surcharge_and_invalid_scope():
+    ledger, pools = TaxLotLedger(), LossPoolManager()
+    registry = TaxPolicyRegistry([make_policy()])
+    with pytest.raises(ValueError, match="surcharge_rate must be a finite Decimal"):
+        PolicyDrivenTaxCalculator(
+            ledger, pools, registry, knowledge_cutoff=CUTOFF,
+            surcharge_rate=Decimal("NaN"),
+        )
+    with pytest.raises(ValueError, match="asset_class must be a non-empty string"):
+        PolicyDrivenTaxCalculator(
+            ledger, pools, registry, knowledge_cutoff=CUTOFF,
+            asset_class=None,
+        )
