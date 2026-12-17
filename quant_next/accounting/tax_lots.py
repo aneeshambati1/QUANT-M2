@@ -309,17 +309,44 @@ class TaxLotLedger:
         Must be called BEFORE replaying actions after a restart, otherwise
         previously applied splits would be applied again.
         """
+        if not isinstance(snapshot, dict):
+            raise TypeError("corporate-action snapshot must be a dictionary")
         restored = 0
         with self._lock:
             for action_id, rec in snapshot.items():
+                if not isinstance(action_id, str) or not action_id.strip():
+                    raise TaxLotError("restored corporate-action ID must be non-empty")
+                if not isinstance(rec, dict):
+                    raise TaxLotError(f"corporate-action record {action_id!r} must be a dictionary")
                 if action_id in self._demerger_refs:
                     raise TaxLotError(
                         f"corporate-action ID {action_id!r} is already registered as a demerger"
                     )
-                payload = (UUID(rec["security_id"]),
-                           int(rec["ratio_numerator"]),
-                           int(rec["ratio_denominator"]))
-                self._applied_ca_actions[action_id] = (payload, int(rec["lots_adjusted"]))
+                security_raw = rec.get("security_id")
+                if not isinstance(security_raw, str):
+                    raise TaxLotError("restored split security_id must be a UUID string")
+                try:
+                    security_id = UUID(security_raw)
+                except ValueError as exc:
+                    raise TaxLotError("restored split security_id is invalid") from exc
+                numerator, denominator, lots_adjusted = (
+                    rec.get("ratio_numerator"),
+                    rec.get("ratio_denominator"),
+                    rec.get("lots_adjusted"),
+                )
+                if any(
+                    isinstance(value, bool) or not isinstance(value, int)
+                    for value in (numerator, denominator, lots_adjusted)
+                ):
+                    raise TaxLotError("restored split ratios and lots_adjusted must be integers")
+                if numerator <= 0 or denominator <= 0 or lots_adjusted < 0:
+                    raise TaxLotError("restored split ratios must be positive and lot count non-negative")
+                payload = (security_id, numerator, denominator)
+                existing = self._applied_ca_actions.get(action_id)
+                restored_record = (payload, lots_adjusted)
+                if existing is not None and existing != restored_record:
+                    raise TaxLotError(f"conflicting restored split reference {action_id!r}")
+                self._applied_ca_actions[action_id] = restored_record
                 restored += 1
             self._durable_dedup_acknowledged = True
         return restored
