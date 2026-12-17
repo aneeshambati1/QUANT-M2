@@ -57,9 +57,14 @@ session date, cash return and a return for every instrument. Missing data must
 not be filled with zero. All return values are simple decimal returns:
 `0.01` means 1%.
 
-`sectors` maps instrument UUIDs to sector labels. The
-`tax_cost_rate_on_sales` map is required for every incumbent position; values
-are fractions of market value sold. Do not omit this input for held positions.
+`sectors` must map every instrument UUID in the quote/forecast/return
+universe to its source-backed sector label. Partial coverage, `UNKNOWN`
+fallbacks and extra IDs are rejected.
+
+The `tax_cost_rate_on_sales` map is required for every incumbent and every
+security with a pending buy order that may settle in this session. Values are
+fractions of market value sold. Do not omit these inputs for held or pending-buy
+positions.
 
 Use strings for decimal fields and ISO-8601 timestamps with timezone offsets.
 The runner rejects stale quotes, future timestamps, incomplete coverage,
