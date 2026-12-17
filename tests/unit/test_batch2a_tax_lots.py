@@ -588,3 +588,75 @@ def test_restore_demerger_snapshot_rejects_truthy_string_boolean():
             }
         })
     assert fresh.demerger_action_references() == {}
+
+
+def test_split_reference_restore_is_atomic_across_multiple_records():
+    ledger = TaxLotLedger()
+    valid = {
+        "valid-split": {
+            "security_id": str(uuid4()),
+            "ratio_numerator": 2,
+            "ratio_denominator": 1,
+            "lots_adjusted": 3,
+        },
+        "invalid-split": {
+            "security_id": str(uuid4()),
+            "ratio_numerator": True,
+            "ratio_denominator": 1,
+            "lots_adjusted": 1,
+        },
+    }
+    with pytest.raises(TaxLotError, match="must be integers"):
+        ledger.restore_applied_corporate_actions(valid)
+    assert ledger.applied_corporate_actions() == {}
+    assert ledger._durable_dedup_acknowledged is False
+
+
+def test_bonus_reference_restore_is_atomic_across_multiple_records():
+    original = TaxLotLedger()
+    sec = uuid4()
+    original.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+    original.create_bonus_lots(sec, date(2024, 6, 1), 1, 1, reference_id="bonus-good")
+    good_record = original.bonus_action_references()["bonus-good"]
+    invalid_record = dict(good_record)
+    invalid_record["ratio_numerator"] = True
+
+    fresh = TaxLotLedger()
+    fresh._lots = dict(original._lots)
+    fresh._acquisition_history = list(original._acquisition_history)
+    fresh._fifo_counters = dict(original._fifo_counters)
+    with pytest.raises(TaxLotError, match="ratios must be positive integers"):
+        fresh.restore_bonus_action_references({
+            "bonus-good": good_record,
+            "bonus-bad": invalid_record,
+        })
+    assert fresh.bonus_action_references() == {}
+
+
+def test_demerger_reference_restore_is_atomic_across_multiple_records():
+    fresh = TaxLotLedger()
+    source, child = uuid4(), uuid4()
+    lot = fresh.acquire(source, date(2020, 1, 1), Decimal("100"), Decimal("10"))
+    valid_record = {
+        "source_security_id": str(source),
+        "target_security_id": str(child),
+        "effective_date": "2024-06-01",
+        "ratio_numerator": 1,
+        "ratio_denominator": 1,
+        "child_cost_allocation_pct": "0.25",
+        "child_acquisition_date": "2024-06-01",
+        "child_stt_paid": True,
+        "eligible_lot_ids": [str(lot.lot_id)],
+        "source_id": "official-circular",
+        "source_sha256": "b" * 64,
+        "child_lot_ids": [],
+    }
+    invalid_record = dict(valid_record)
+    invalid_record["child_stt_paid"] = "false"
+    with pytest.raises(TaxLotError, match="child_stt_paid must be a boolean"):
+        fresh.restore_demerger_action_references({
+            "demerger-good": valid_record,
+            "demerger-bad": invalid_record,
+        })
+    assert fresh.demerger_action_references() == {}
+    assert fresh._durable_dedup_acknowledged is False
