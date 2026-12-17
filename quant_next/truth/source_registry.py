@@ -136,6 +136,8 @@ class SourceRegistration:
                 )
             if self.public_available_at > self.revision_recorded_at:
                 raise ValueError("reviewed permission cannot be recorded before publication")
+            if self.reviewed_at > self.system_ingested_at:
+                raise ValueError("reviewed_at cannot be later than system_ingested_at")
             if not self.allowed_uses:
                 raise ValueError("reviewed source permissions require at least one explicit use")
             if (
@@ -338,6 +340,12 @@ class SourceRegistry:
         ):
             raise SourceRegistryError("stored permission lacks required licence review evidence")
         from datetime import datetime as _datetime
+        reviewed_timestamp = _datetime.fromisoformat(reviewed_at)
+        _require_aware("reviewed_at", reviewed_timestamp)
+        if reviewed_timestamp > knowledge_cutoff:
+            raise SourceRegistryError(
+                "source permission review was not completed by the knowledge cutoff"
+            )
         return SourceAuthorization(
             source_id=source_id,
             data_type=data_type,
@@ -347,7 +355,7 @@ class SourceRegistry:
             source_document_sha256=document_hash,
             review_reference=review_reference,
             reviewer=reviewer,
-            reviewed_at=_datetime.fromisoformat(reviewed_at),
+            reviewed_at=reviewed_timestamp,
             knowledge_cutoff=knowledge_cutoff,
             effective_at=effective_at,
         )
