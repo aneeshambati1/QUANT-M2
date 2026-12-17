@@ -1,0 +1,125 @@
+"""Point-in-time feature engineering tests."""
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from uuid import uuid4
+import hashlib
+
+import pytest
+
+from quant_next.truth.feature_engineering import (
+    InsufficientPITHistory,
+    PITAdjustedBar,
+    PITFeatureEngineeringConfig,
+    PITFeatureEngineeringPipeline,
+)
+from quant_next.truth.pit_model import TemporalMode
+
+
+def _bars(instrument, *, n=260, public_delay_days=1, ingested_delay_days=2, basis="split-adjusted-v1"):
+    origin = datetime(2024, 1, 1, 15, 30, tzinfo=timezone.utc)
+    rows = []
+    for index in range(n):
+        session = origin + timedelta(days=index)
+        rows.append(PITAdjustedBar(
+            instrument_id=instrument,
+            session_date=session,
+            adjusted_close=Decimal("100") + Decimal(index) / Decimal("10"),
+            volume=10000 + index,
+            effective_at=session,
+            public_available_at=session + timedelta(days=public_delay_days),
+            system_ingested_at=session + timedelta(days=ingested_delay_days),
+            source_id="test-vendor",
+            source_hash=hashlib.sha256(f"{instrument}:{index}".encode()).hexdigest(),
+            adjustment_basis_id=basis,
+        ))
+    return rows
+
+
+def test_feature_pipeline_builds_versioned_momentum_reversal_vol_turnover_and_trend():
+    instrument = uuid4()
+    rows = _bars(instrument)
+    pipeline = PITFeatureEngineeringPipeline()
+    result = pipeline.compute(
+        rows,
+        knowledge_cutoff=rows[-1].public_available_at,
+        effective_cutoff=rows[-1].effective_at,
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+    features = {item.feature_name: item for item in result}
+    assert set(features) == {
+        "momentum_12_1", "short_term_reversal_1m",
+        "realized_volatility_63", "average_daily_turnover_20", "price_vs_sma_50",
+    }
+    assert all(item.feature_version == "pit-feature-engineering-v1" for item in result)
+    assert all(item.input_snapshot_id == features["momentum_12_1"].input_snapshot_id for item in result)
+    assert features["average_daily_turnover_20"].value > 0
+    assert features["realized_volatility_63"].value >= 0
+
+
+def test_feature_pipeline_respects_public_and_system_replay_cutoffs():
+    instrument = uuid4()
+    rows = _bars(instrument, n=260, public_delay_days=5, ingested_delay_days=1)
+    pipeline = PITFeatureEngineeringPipeline()
+    too_early_public = rows[-1].effective_at + timedelta(days=1)
+    with pytest.raises(InsufficientPITHistory):
+        pipeline.compute(
+            rows,
+            knowledge_cutoff=too_early_public,
+            effective_cutoff=rows[-1].effective_at,
+            mode=TemporalMode.HISTORICAL_PUBLIC,
+        )
+    replay = pipeline.compute(
+        rows,
+        knowledge_cutoff=rows[-1].system_ingested_at,
+        effective_cutoff=rows[-1].effective_at,
+        mode=TemporalMode.SYSTEM_REPLAY,
+    )
+    assert replay
+    assert all(item.public_available_at is None or item.public_available_at > too_early_public - timedelta(days=1) for item in replay)
+
+
+def test_feature_pipeline_requires_full_history_and_constant_adjustment_basis():
+    instrument = uuid4()
+    pipeline = PITFeatureEngineeringPipeline(PITFeatureEngineeringConfig(
+        momentum_lookback_sessions=8, momentum_skip_sessions=2,
+        reversal_lookback_sessions=3, volatility_lookback_sessions=4,
+        turnover_lookback_sessions=3, trend_lookback_sessions=3,
+    ))
+    short = _bars(instrument, n=5)
+    with pytest.raises(InsufficientPITHistory):
+        pipeline.compute(
+            short, knowledge_cutoff=datetime.max.replace(tzinfo=timezone.utc),
+            effective_cutoff=datetime.max.replace(tzinfo=timezone.utc),
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+    mixed = _bars(instrument, n=12)
+    mixed[-1] = PITAdjustedBar(
+        instrument, mixed[-1].session_date, mixed[-1].adjusted_close,
+        mixed[-1].volume, mixed[-1].effective_at, mixed[-1].public_available_at,
+        mixed[-1].system_ingested_at, mixed[-1].source_id, mixed[-1].source_hash,
+        "new-basis",
+    )
+    with pytest.raises(ValueError, match="adjustment basis changes"):
+        pipeline.compute(
+            mixed, knowledge_cutoff=datetime.max.replace(tzinfo=timezone.utc),
+            effective_cutoff=datetime.max.replace(tzinfo=timezone.utc),
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+
+
+def test_feature_pipeline_rejects_duplicate_and_invalid_source_hash():
+    instrument = uuid4()
+    rows = _bars(instrument, n=260)
+    with pytest.raises(ValueError, match="duplicate PIT bar"):
+        PITFeatureEngineeringPipeline().compute(
+            rows + [rows[-1]], knowledge_cutoff=datetime.max.replace(tzinfo=timezone.utc),
+            effective_cutoff=datetime.max.replace(tzinfo=timezone.utc),
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+    row = rows[-1]
+    with pytest.raises(ValueError, match="SHA-256"):
+        PITAdjustedBar(
+            row.instrument_id, row.session_date, row.adjusted_close, row.volume,
+            row.effective_at, row.public_available_at, row.system_ingested_at,
+            row.source_id, "not-a-hash", row.adjustment_basis_id,
+        )

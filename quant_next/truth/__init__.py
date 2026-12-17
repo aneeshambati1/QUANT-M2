@@ -8,6 +8,10 @@ from .data_quality import DataQualityMonitor, QualityCheckType
 from .pit_feature_store import (
     PITFeatureSnapshot, PITFeatureValue, PITFeatureStore, MissingPITFeature,
 )
+from .feature_engineering import (
+    PITAdjustedBar, PITFeatureEngineeringConfig, PITFeatureEngineeringPipeline,
+    InsufficientPITHistory,
+)
 
 __all__ = [
     'BiTemporalStore',
@@ -22,5 +26,9 @@ __all__ = [
     'PITFeatureSnapshot',
     'PITFeatureValue',
     'PITFeatureStore',
-    'MissingPITFeature'
+    'MissingPITFeature',
+    'PITAdjustedBar',
+    'PITFeatureEngineeringConfig',
+    'PITFeatureEngineeringPipeline',
+    'InsufficientPITHistory'
 ]
