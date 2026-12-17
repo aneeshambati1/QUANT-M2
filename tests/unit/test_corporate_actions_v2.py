@@ -411,3 +411,33 @@ def test_historical_adjustment_uses_latest_revision_visible_in_selected_clock():
         "I1", date(2024, 5, 1), date(2024, 6, 15), dt(2024, 6, 25),
         mode=TemporalMode.HISTORICAL_PUBLIC,
     ) == Decimal("1")
+
+
+def test_corporate_action_availability_defaults_to_uncertain_for_public_replay():
+    from quant_next.truth.pit_model import TemporalMode
+
+    action = ExtendedCorporateAction(
+        action_id="default-uncertain",
+        instrument_id="I1",
+        issuer_id=None,
+        action_type=ExtendedCAType.SPLIT,
+        announced_at=dt(2024, 5, 15),
+        public_available_at=dt(2024, 5, 15),
+        system_ingested_at=dt(2024, 5, 16),
+        ex_date=date(2024, 6, 1),
+        record_date=date(2024, 6, 1),
+        effective_date=date(2024, 6, 1),
+        ratio_numerator=2,
+        ratio_denominator=1,
+    )
+    assert action.availability_uncertain is True
+    timeline = CorporateActionTimeline()
+    timeline.add(action)
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 6, 10),
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    ) == Decimal("1")
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 5, 17),
+        mode=TemporalMode.SYSTEM_REPLAY,
+    ) == Decimal("0.5")

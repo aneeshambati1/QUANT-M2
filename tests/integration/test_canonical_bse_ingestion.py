@@ -161,3 +161,49 @@ def test_bse_internal_date_mismatch_is_archived_but_quarantined(tmp_path, servic
     assert store.con.execute(
         "SELECT COUNT(*) FROM fact_data_quality_issues WHERE category='date_mismatch'"
     ).fetchone()[0] == 1
+
+
+def test_bse_archived_file_can_be_enriched_with_publication_evidence(tmp_path, service):
+    store, pipeline = service
+    directory = tmp_path / "bse"
+    directory.mkdir()
+    (directory / "20240101.csv").write_text(BSE_HEADER + BSE_ROW, encoding="utf-8")
+    first = pipeline.ingest_bse_directory(
+        directory, date(2024, 1, 1), date(2024, 1, 1),
+        permission_cutoff=PERMISSION_CUTOFF,
+    )
+    assert first[0].rows_persisted == 1
+
+    evidence_hash = sha256(b"fixture publication evidence").hexdigest()
+    published_at = datetime(2024, 1, 1, 19, 0, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    enriched = pipeline.ingest_bse_directory(
+        directory,
+        date(2024, 1, 1),
+        date(2024, 1, 1),
+        permission_cutoff=PERMISSION_CUTOFF,
+        availability_evidence_by_date={date(2024, 1, 1): (published_at, evidence_hash)},
+    )
+    assert enriched[0].rows_persisted == 1
+    assert not enriched[0].skipped_duplicate
+    rows = store.con.execute(
+        """SELECT availability_uncertain, availability_evidence_hash
+           FROM fact_eod_ohlcv_raw WHERE exchange='BSE'
+           ORDER BY availability_uncertain DESC"""
+    ).fetchall()
+    assert rows == [(True, None), (False, evidence_hash)]
+
+    instrument_id = UUID(store.con.execute(
+        "SELECT instrument_id FROM fact_eod_ohlcv_raw WHERE exchange='BSE' LIMIT 1"
+    ).fetchone()[0])
+    history = pipeline.raw_eod_history(
+        instrument_id,
+        date(2024, 1, 1),
+        date(2024, 1, 1),
+        datetime(2024, 1, 2, 20, 0, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+        permission_cutoff=PERMISSION_CUTOFF,
+        use=SourceUse.BACKTEST,
+        mode=__import__("quant_next.truth.pit_model", fromlist=["TemporalMode"]).TemporalMode.HISTORICAL_PUBLIC,
+    )
+    assert len(history) == 1
+    assert history[0].availability_uncertain is False
+    assert history[0].availability_evidence_hash == evidence_hash
