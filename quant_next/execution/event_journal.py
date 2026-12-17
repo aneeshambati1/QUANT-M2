@@ -3,6 +3,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 import json
+import math
+import re
 from pathlib import Path
 import sqlite3
 import threading
@@ -26,7 +28,11 @@ _EVENT_TYPES = {
 
 
 def _encode(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
+    if value is None or isinstance(value, (str, int, bool)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Execution event contains a non-finite float")
         return value
     if isinstance(value, UUID):
         return {"__quant_type__": "uuid", "value": str(value)}
@@ -69,7 +75,9 @@ def _decode(value: Dict[str, Any]) -> Any:
 def serialize_execution_event(event: ExecutionEvent) -> str:
     from dataclasses import fields
     payload = {f.name: _encode(getattr(event, f.name)) for f in fields(event)}
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
 
 
 def deserialize_execution_event(payload: str) -> ExecutionEvent:
@@ -104,12 +112,62 @@ class SQLiteExecutionEventJournal:
                 payload_json TEXT NOT NULL
             )
         """)
+        self._db.execute("""
+            CREATE TRIGGER IF NOT EXISTS execution_events_no_update
+            BEFORE UPDATE ON execution_events
+            BEGIN
+                SELECT RAISE(ABORT, 'execution journal is append-only');
+            END
+        """)
+        self._db.execute("""
+            CREATE TRIGGER IF NOT EXISTS execution_events_no_delete
+            BEFORE DELETE ON execution_events
+            BEGIN
+                SELECT RAISE(ABORT, 'execution journal is append-only');
+            END
+        """)
 
     def append(self, sequence_number: int, event_id: str,
                content_hash: str, payload_json: str) -> None:
+        if (
+            isinstance(sequence_number, bool)
+            or not isinstance(sequence_number, int)
+            or sequence_number < 1
+        ):
+            raise ValueError("execution journal sequence must be a positive integer")
+        try:
+            canonical_event_id = str(UUID(event_id))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("execution journal event_id must be a UUID") from exc
+        if canonical_event_id != event_id:
+            raise ValueError("execution journal event_id must use canonical UUID format")
+        if (
+            not isinstance(content_hash, str)
+            or re.fullmatch(r"[0-9a-f]{64}", content_hash) is None
+        ):
+            raise ValueError("execution journal content_hash must be lowercase SHA-256")
+        if not isinstance(payload_json, str):
+            raise TypeError("execution journal payload must be serialized JSON")
+        try:
+            event = deserialize_execution_event(payload_json)
+        except Exception as exc:
+            raise ValueError(f"execution journal payload is invalid: {exc}") from exc
+        if str(event.event_id) != event_id or event.sequence_number != sequence_number:
+            raise ValueError("execution journal columns do not match the serialized event")
+        if event.compute_hash() != content_hash:
+            raise ValueError("execution journal content_hash does not match full event payload")
+
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                current = self._db.execute(
+                    "SELECT COALESCE(MAX(sequence_number), 0) FROM execution_events"
+                ).fetchone()[0]
+                expected_sequence = int(current) + 1
+                if sequence_number != expected_sequence:
+                    raise ValueError(
+                        f"execution journal sequence {sequence_number} is not the expected {expected_sequence}"
+                    )
                 self._db.execute(
                     """INSERT INTO execution_events
                     (sequence_number,event_id,content_hash,payload_version,payload_json)
@@ -118,16 +176,52 @@ class SQLiteExecutionEventJournal:
                 )
                 self._db.execute("COMMIT")
             except Exception:
-                self._db.execute("ROLLBACK")
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
                 raise
 
     def load(self) -> List[Tuple[int, str, str, str]]:
         with self._lock:
+            integrity = self._db.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or integrity[0] != "ok":
+                raise ValueError(f"execution SQLite journal integrity check failed: {integrity}")
             rows = self._db.execute(
-                """SELECT sequence_number,event_id,content_hash,payload_json
+                """SELECT sequence_number,event_id,content_hash,payload_version,payload_json
                 FROM execution_events ORDER BY sequence_number"""
             ).fetchall()
-        return [(int(a), str(b), str(c), str(d)) for a,b,c,d in rows]
+
+        result: List[Tuple[int, str, str, str]] = []
+        for expected_sequence, row in enumerate(rows, 1):
+            sequence_number, event_id, content_hash, payload_version, payload_json = row
+            if (
+                isinstance(sequence_number, bool)
+                or not isinstance(sequence_number, int)
+                or sequence_number != expected_sequence
+            ):
+                raise ValueError(
+                    f"execution journal sequence {sequence_number!r} is not the expected {expected_sequence}"
+                )
+            if payload_version != 1:
+                raise ValueError(f"unsupported execution journal payload version {payload_version!r}")
+            try:
+                canonical_event_id = str(UUID(event_id))
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError("execution journal contains an invalid event_id") from exc
+            if canonical_event_id != event_id:
+                raise ValueError("execution journal contains a non-canonical event_id")
+            if (
+                not isinstance(content_hash, str)
+                or re.fullmatch(r"[0-9a-f]{64}", content_hash) is None
+            ):
+                raise ValueError("execution journal contains an invalid content_hash")
+            try:
+                event = deserialize_execution_event(payload_json)
+            except Exception as exc:
+                raise ValueError(f"execution journal contains an invalid event payload: {exc}") from exc
+            if event.event_id != UUID(event_id) or event.sequence_number != sequence_number:
+                raise ValueError("execution journal row does not match its serialized event")
+            result.append((sequence_number, event_id, content_hash, payload_json))
+        return result
 
     def close(self) -> None:
         with self._lock:
