@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+import os
+import tempfile
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from math import ceil
-from typing import Mapping, Sequence
+from pathlib import Path
+from typing import Any, Mapping, Sequence
 from uuid import UUID
 
 from quant_next.discovery.forecast import (
@@ -171,7 +174,302 @@ class PITDistributionalForecaster:
     evaluation_end: date
     residuals: tuple[Decimal, ...]
     training_report: PITDistributionalTrainingReport
-    allocation_eligible: bool = False
+    allocation_eligible: bool = field(default=False, init=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.point_model, PITLinearRidgeBaseline):
+            raise TypeError("point_model must be PITLinearRidgeBaseline")
+        if not isinstance(self.training_report, PITDistributionalTrainingReport):
+            raise TypeError("training_report must be PITDistributionalTrainingReport")
+        if not isinstance(self.residuals, tuple) or not self.residuals:
+            raise ValueError("residuals must be a non-empty immutable tuple")
+        if any(not isinstance(value, Decimal) or not value.is_finite() for value in self.residuals):
+            raise ValueError("residuals must contain only finite Decimal values")
+        report = self.training_report
+        if self.model_id != report.model_id or self.model_version != report.model_version:
+            raise ValueError("forecaster identity must match its training report")
+        if self.training_cutoff != report.training_cutoff or self.evaluation_end != report.evaluation_end:
+            raise ValueError("forecaster dates must match its training report")
+        if self.residual_pool_end != report.residual_pool_end:
+            raise ValueError("residual pool date must match its training report")
+        if len(self.residuals) != report.residual_sample_count:
+            raise ValueError("residual count must match the training report")
+        if self.point_model.model_id == "" or self.point_model.training_cutoff != self.training_cutoff:
+            raise ValueError("point model identity/cutoff does not match forecaster")
+        if self.point_model.horizon_sessions != report.horizon_sessions:
+            raise ValueError("point model horizon does not match training report")
+        metrics = report.calibration.metrics
+        if metrics.calibrated:
+            raise ValueError("stored evaluation diagnostics must remain unapproved")
+        if metrics.model_version != self.model_version or metrics.training_cutoff != self.training_cutoff:
+            raise ValueError("calibration provenance does not match forecaster")
+        expected_model_id = _sha256({
+            "namespace": _NAMESPACE,
+            "point_model_id": self.point_model.model_id,
+            "horizon_sessions": report.horizon_sessions,
+            "feature_version": self.point_model.feature_version,
+            "residual_pool_sha256": report.residual_pool_sha256,
+            "residual_method": _METHOD,
+        })
+        if self.model_id != expected_model_id:
+            raise ValueError("forecaster model_id does not match its point model and residual pool")
+        if self.model_version != f"pit-dist-ridge-residual-v1:{self.model_id[:24]}":
+            raise ValueError("forecaster model_version is not derived from its model_id")
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return a versioned JSON-safe artifact with an integrity digest."""
+        baseline = self.point_model
+        metrics = self.training_report.calibration.metrics
+        calibration_report = self.training_report.calibration
+        payload: dict[str, Any] = {
+            "schema_version": 1,
+            "model_id": self.model_id,
+            "model_version": self.model_version,
+            "training_cutoff": self.training_cutoff.isoformat(),
+            "residual_pool_end": self.residual_pool_end.isoformat(),
+            "evaluation_end": self.evaluation_end.isoformat(),
+            "residuals": [str(value) for value in self.residuals],
+            "point_model": {
+                "training_cutoff": baseline.training_cutoff.isoformat(),
+                "horizon_sessions": baseline.horizon_sessions,
+                "feature_version": baseline.feature_version,
+                "feature_names": list(baseline.feature_names),
+                "feature_means": [str(value) for value in baseline.feature_means],
+                "feature_scales": [str(value) for value in baseline.feature_scales],
+                "coefficients": [str(value) for value in baseline.coefficients],
+                "intercept": str(baseline.intercept),
+                "ridge_alpha": str(baseline.ridge_alpha),
+                "training_sample_count": baseline.training_sample_count,
+                "training_start": baseline.training_start.isoformat(),
+                "training_label_end": baseline.training_label_end.isoformat(),
+                "model_id": baseline.model_id,
+            },
+            "training_report": {
+                "model_id": self.training_report.model_id,
+                "model_version": self.training_report.model_version,
+                "training_cutoff": self.training_report.training_cutoff.isoformat(),
+                "residual_pool_end": self.training_report.residual_pool_end.isoformat(),
+                "evaluation_end": self.training_report.evaluation_end.isoformat(),
+                "horizon_sessions": self.training_report.horizon_sessions,
+                "training_sample_count": self.training_report.training_sample_count,
+                "residual_sample_count": self.training_report.residual_sample_count,
+                "evaluation_sample_count": self.training_report.evaluation_sample_count,
+                "residual_pool_sha256": self.training_report.residual_pool_sha256,
+                "evaluation_report_sha256": self.training_report.evaluation_report_sha256,
+                "approval_required": self.training_report.approval_required,
+                "calibration": {
+                    "metrics": {
+                        "sample_count": metrics.sample_count,
+                        "calibrated": metrics.calibrated,
+                        "method": metrics.method,
+                        "evaluation_start": metrics.evaluation_start.isoformat(),
+                        "evaluation_end": metrics.evaluation_end.isoformat(),
+                        "training_cutoff": metrics.training_cutoff.isoformat(),
+                        "brier_score": str(metrics.brier_score) if metrics.brier_score is not None else None,
+                        "conformal_interval_coverage": (
+                            str(metrics.conformal_interval_coverage)
+                            if metrics.conformal_interval_coverage is not None else None
+                        ),
+                        "nominal_interval_coverage": (
+                            str(metrics.nominal_interval_coverage)
+                            if metrics.nominal_interval_coverage is not None else None
+                        ),
+                        "mean_absolute_calibration_error": (
+                            str(metrics.mean_absolute_calibration_error)
+                            if metrics.mean_absolute_calibration_error is not None else None
+                        ),
+                        "horizon_sessions": metrics.horizon_sessions,
+                        "model_version": metrics.model_version,
+                    },
+                    "quantile_hit_rates": [
+                        [str(level), str(rate)]
+                        for level, rate in calibration_report.quantile_hit_rates
+                    ],
+                    "mean_pinball_loss": str(calibration_report.mean_pinball_loss),
+                    "expected_return_mae": str(calibration_report.expected_return_mae),
+                    "observed_positive_rate": str(calibration_report.observed_positive_rate),
+                    "approval_note": calibration_report.approval_note,
+                },
+            },
+        }
+        payload["artifact_sha256"] = _sha256(payload)
+        return payload
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> "PITDistributionalForecaster":
+        """Load only a supported, digest-checked JSON artifact; never unpickle."""
+        if not isinstance(raw, Mapping):
+            raise TypeError("artifact must be a mapping")
+        payload = dict(raw)
+        digest = payload.pop("artifact_sha256", None)
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(char not in "0123456789abcdef" for char in digest)
+            or _sha256(payload) != digest
+        ):
+            raise ValueError("forecast artifact integrity digest is invalid")
+        if payload.get("schema_version") != 1:
+            raise ValueError("unsupported forecast artifact schema_version")
+
+        def mapping(value: Any, label: str) -> Mapping[str, Any]:
+            if not isinstance(value, Mapping):
+                raise ValueError(f"{label} must be an object")
+            return value
+
+        def sequence(value: Any, label: str) -> tuple:
+            if not isinstance(value, list):
+                raise ValueError(f"{label} must be an array")
+            return tuple(value)
+
+        def string(value: Any, label: str) -> str:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{label} must be a non-empty string")
+            return value
+
+        def integer(value: Any, label: str) -> int:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{label} must be an integer")
+            return value
+
+        def decimal(value: Any, label: str, *, optional: bool = False):
+            if value is None and optional:
+                return None
+            if not isinstance(value, str):
+                raise ValueError(f"{label} must be a decimal string")
+            try:
+                result = Decimal(value)
+            except Exception as exc:
+                raise ValueError(f"{label} must be a decimal string") from exc
+            if not result.is_finite():
+                raise ValueError(f"{label} must be finite")
+            return result
+
+        def day(value: Any, label: str) -> date:
+            if not isinstance(value, str):
+                raise ValueError(f"{label} must be an ISO date")
+            try:
+                return date.fromisoformat(value)
+            except ValueError as exc:
+                raise ValueError(f"{label} must be an ISO date") from exc
+
+        point_raw = mapping(payload.get("point_model"), "point_model")
+        names = sequence(point_raw.get("feature_names"), "point_model.feature_names")
+        point_model = PITLinearRidgeBaseline(
+            training_cutoff=day(point_raw.get("training_cutoff"), "point_model.training_cutoff"),
+            horizon_sessions=integer(point_raw.get("horizon_sessions"), "point_model.horizon_sessions"),
+            feature_version=string(point_raw.get("feature_version"), "point_model.feature_version"),
+            feature_names=tuple(string(item, "point_model.feature_names item") for item in names),
+            feature_means=tuple(decimal(item, "point_model.feature_means item") for item in sequence(point_raw.get("feature_means"), "point_model.feature_means")),
+            feature_scales=tuple(decimal(item, "point_model.feature_scales item") for item in sequence(point_raw.get("feature_scales"), "point_model.feature_scales")),
+            coefficients=tuple(decimal(item, "point_model.coefficients item") for item in sequence(point_raw.get("coefficients"), "point_model.coefficients")),
+            intercept=decimal(point_raw.get("intercept"), "point_model.intercept"),
+            ridge_alpha=decimal(point_raw.get("ridge_alpha"), "point_model.ridge_alpha"),
+            training_sample_count=integer(point_raw.get("training_sample_count"), "point_model.training_sample_count"),
+            training_start=day(point_raw.get("training_start"), "point_model.training_start"),
+            training_label_end=day(point_raw.get("training_label_end"), "point_model.training_label_end"),
+            model_id=string(point_raw.get("model_id"), "point_model.model_id"),
+        )
+        report_raw = mapping(payload.get("training_report"), "training_report")
+        calibration_raw = mapping(report_raw.get("calibration"), "training_report.calibration")
+        metrics_raw = mapping(calibration_raw.get("metrics"), "training_report.calibration.metrics")
+        from quant_next.discovery.forecast import CalibrationMetrics
+        metrics = CalibrationMetrics(
+            sample_count=integer(metrics_raw.get("sample_count"), "metrics.sample_count"),
+            calibrated=metrics_raw.get("calibrated"),
+            method=string(metrics_raw.get("method"), "metrics.method"),
+            evaluation_start=day(metrics_raw.get("evaluation_start"), "metrics.evaluation_start"),
+            evaluation_end=day(metrics_raw.get("evaluation_end"), "metrics.evaluation_end"),
+            training_cutoff=day(metrics_raw.get("training_cutoff"), "metrics.training_cutoff"),
+            brier_score=decimal(metrics_raw.get("brier_score"), "metrics.brier_score", optional=True),
+            conformal_interval_coverage=decimal(metrics_raw.get("conformal_interval_coverage"), "metrics.conformal_interval_coverage", optional=True),
+            nominal_interval_coverage=decimal(metrics_raw.get("nominal_interval_coverage"), "metrics.nominal_interval_coverage", optional=True),
+            mean_absolute_calibration_error=decimal(metrics_raw.get("mean_absolute_calibration_error"), "metrics.mean_absolute_calibration_error", optional=True),
+            horizon_sessions=integer(metrics_raw.get("horizon_sessions"), "metrics.horizon_sessions"),
+            model_version=string(metrics_raw.get("model_version"), "metrics.model_version"),
+        )
+        hit_rates = tuple(
+            (
+                decimal(sequence(item, "quantile hit rate")[0], "quantile hit rate level"),
+                decimal(sequence(item, "quantile hit rate")[1], "quantile hit rate value"),
+            )
+            for item in sequence(calibration_raw.get("quantile_hit_rates"), "quantile_hit_rates")
+        )
+        calibration = ForecastCalibrationReport(
+            metrics=metrics,
+            quantile_hit_rates=hit_rates,
+            mean_pinball_loss=decimal(calibration_raw.get("mean_pinball_loss"), "mean_pinball_loss"),
+            expected_return_mae=decimal(calibration_raw.get("expected_return_mae"), "expected_return_mae"),
+            observed_positive_rate=decimal(calibration_raw.get("observed_positive_rate"), "observed_positive_rate"),
+            approval_note=string(calibration_raw.get("approval_note"), "approval_note"),
+        )
+        training_report = PITDistributionalTrainingReport(
+            model_id=string(report_raw.get("model_id"), "training_report.model_id"),
+            model_version=string(report_raw.get("model_version"), "training_report.model_version"),
+            training_cutoff=day(report_raw.get("training_cutoff"), "training_report.training_cutoff"),
+            residual_pool_end=day(report_raw.get("residual_pool_end"), "training_report.residual_pool_end"),
+            evaluation_end=day(report_raw.get("evaluation_end"), "training_report.evaluation_end"),
+            horizon_sessions=integer(report_raw.get("horizon_sessions"), "training_report.horizon_sessions"),
+            training_sample_count=integer(report_raw.get("training_sample_count"), "training_report.training_sample_count"),
+            residual_sample_count=integer(report_raw.get("residual_sample_count"), "training_report.residual_sample_count"),
+            evaluation_sample_count=integer(report_raw.get("evaluation_sample_count"), "training_report.evaluation_sample_count"),
+            residual_pool_sha256=string(report_raw.get("residual_pool_sha256"), "training_report.residual_pool_sha256"),
+            evaluation_report_sha256=string(report_raw.get("evaluation_report_sha256"), "training_report.evaluation_report_sha256"),
+            calibration=calibration,
+            approval_required=report_raw.get("approval_required"),
+        )
+        residuals = tuple(
+            decimal(item, "residuals item")
+            for item in sequence(payload.get("residuals"), "residuals")
+        )
+        return cls(
+            point_model=point_model,
+            model_id=string(payload.get("model_id"), "model_id"),
+            model_version=string(payload.get("model_version"), "model_version"),
+            training_cutoff=day(payload.get("training_cutoff"), "training_cutoff"),
+            residual_pool_end=day(payload.get("residual_pool_end"), "residual_pool_end"),
+            evaluation_end=day(payload.get("evaluation_end"), "evaluation_end"),
+            residuals=residuals,
+            training_report=training_report,
+        )
+
+    def save(self, path: str | Path) -> str:
+        """Atomically persist a private JSON artifact and return its digest."""
+        artifact = self.to_dict()
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = None
+        try:
+            descriptor, temporary_path = tempfile.mkstemp(
+                prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+            )
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(artifact, handle, sort_keys=True, indent=2, ensure_ascii=True)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temporary_path, 0o600)
+            os.replace(temporary_path, target)
+            temporary_path = None
+        finally:
+            if temporary_path is not None:
+                try:
+                    os.unlink(temporary_path)
+                except FileNotFoundError:
+                    pass
+        return artifact["artifact_sha256"]
+
+    @classmethod
+    def load(cls, path: str | Path) -> "PITDistributionalForecaster":
+        """Load a versioned JSON model artifact without executing serialized code."""
+        artifact_path = Path(path)
+        try:
+            raw = json.loads(artifact_path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise ValueError(f"cannot read forecast artifact {artifact_path}: {exc}") from exc
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"forecast artifact is not valid JSON: {exc}") from exc
+        return cls.from_dict(raw)
 
     @classmethod
     def fit(
