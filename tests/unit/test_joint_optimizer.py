@@ -379,3 +379,47 @@ class TestResultStructure:
                               prices={"S": Decimal("100"), "M": Decimal("100")})
         days = {a.symbol: a.expected_holding_days for a in result.allocations}
         assert days["S"] < days["M"]
+
+class TestOptimizerConstructorValidation:
+    def test_financial_inputs_must_be_finite_decimals(self):
+        with pytest.raises(ValueError, match="nav must be a positive finite Decimal"):
+            JointPortfolioOptimizer(
+                nav=Decimal("NaN"),
+                available_cash=Decimal("100"),
+                existing_positions={},
+            )
+        with pytest.raises(ValueError, match="available_cash"):
+            JointPortfolioOptimizer(
+                nav=Decimal("100"),
+                available_cash=Decimal("Infinity"),
+                existing_positions={},
+            )
+        with pytest.raises(ValueError, match="min_cash_reserve"):
+            JointPortfolioOptimizer(
+                nav=Decimal("100"),
+                available_cash=Decimal("100"),
+                existing_positions={},
+                min_cash_reserve=Decimal("NaN"),
+            )
+
+    def test_universe_and_risk_metadata_must_be_well_typed(self):
+        with pytest.raises(TypeError, match="UUID keys"):
+            JointPortfolioOptimizer(
+                nav=Decimal("100"),
+                available_cash=Decimal("100"),
+                existing_positions={"RELIANCE": {"quantity": Decimal("1")}},
+            )
+        with pytest.raises(TypeError, match="sector_map"):
+            JointPortfolioOptimizer(
+                nav=Decimal("100"),
+                available_cash=Decimal("100"),
+                existing_positions={},
+                sector_map={"RELIANCE": ""},
+            )
+        with pytest.raises(ValueError, match="instrument_vols"):
+            JointPortfolioOptimizer(
+                nav=Decimal("100"),
+                available_cash=Decimal("100"),
+                existing_positions={},
+                instrument_vols={"RELIANCE": float("nan")},
+            )
