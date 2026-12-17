@@ -412,3 +412,74 @@ def assess_promotion_evidence_against_ledger(
         passed_checks=assessment.passed_checks,
     )
 
+
+def assess_promotion_evidence_against_registries(
+    evidence: PromotionEvidence,
+    trial_ledger,
+    holdout_registry,
+    *,
+    policy: PromotionPolicy | None = None,
+) -> PromotionAssessment:
+    """Verify promotion evidence against both append-only research registries.
+
+    The holdout registry binds the frozen dataset and manifest to one recorded
+    evaluation. The submitted result digest and timestamps must match that
+    record; a caller-provided holdout_reused flag is never accepted alone.
+    """
+    from datetime import timezone
+    from quant_next.evaluation.trial_ledger import SQLiteTrialLedger
+    from quant_next.evaluation.sealed_holdout import SealedHoldoutRegistry
+
+    if not isinstance(trial_ledger, SQLiteTrialLedger):
+        raise TypeError("trial_ledger must be a SQLiteTrialLedger")
+    if not isinstance(holdout_registry, SealedHoldoutRegistry):
+        raise TypeError("holdout_registry must be a SealedHoldoutRegistry")
+
+    assessment = assess_promotion_evidence_against_ledger(
+        evidence, trial_ledger, policy=policy
+    )
+    reasons = list(assessment.blocking_reasons)
+    passed = list(assessment.passed_checks)
+    try:
+        holdout = holdout_registry.get_holdout(evidence.sealed_holdout_id)
+    except KeyError:
+        reasons.append("sealed holdout is not present in the append-only registry")
+    else:
+        frozen_at = datetime.fromisoformat(holdout["frozen_at"])
+        evaluated_at = (
+            datetime.fromisoformat(holdout["evaluated_at"])
+            if holdout["evaluated_at"] else None
+        )
+        if holdout["snapshot_sha256"] != evidence.sealed_holdout_sha256:
+            reasons.append("sealed holdout snapshot digest does not match the registry")
+        if holdout["manifest_sha256"] != evidence.manifest_sha256:
+            reasons.append("sealed holdout manifest digest does not match the evidence")
+        if frozen_at != evidence.holdout_frozen_at.astimezone(timezone.utc):
+            reasons.append("sealed holdout freeze timestamp does not match the registry")
+        if evaluated_at != evidence.holdout_evaluated_at.astimezone(timezone.utc):
+            reasons.append("sealed holdout evaluation timestamp does not match the registry")
+        if holdout["evaluation_sha256"] != evidence.results_sha256:
+            reasons.append("sealed holdout result digest does not match the registry")
+        if holdout["evaluation_count"] != 1:
+            reasons.append("sealed holdout does not have exactly one recorded evaluation")
+        if evidence.holdout_reused:
+            reasons.append("sealed holdout has been declared reused")
+        if not any(
+            reason.startswith("sealed holdout") for reason in reasons
+        ):
+            passed.append("single-use sealed holdout reconciled to append-only registry")
+
+    registry_digest = holdout_registry.content_fingerprint()
+    combined = hashlib.sha256(
+        (assessment.evidence_sha256 + registry_digest).encode("utf-8")
+    ).hexdigest()
+    return PromotionAssessment(
+        status="ELIGIBLE_FOR_INDEPENDENT_REVIEW" if not reasons else "BLOCKED",
+        policy_version=assessment.policy_version,
+        trial_count_in_ledger=assessment.trial_count_in_ledger,
+        evidence_sha256=combined,
+        blocking_reasons=tuple(reasons),
+        passed_checks=tuple(passed),
+    )
+
+
