@@ -24,6 +24,7 @@ from quant_next.portfolio.scenario_generation import (
 from quant_next.evaluation.canonical_backtest import (
     BacktestPreRegistration,
     CanonicalBacktestRejected,
+    CanonicalBacktestResult,
     CanonicalBacktestSession,
     CanonicalEngineBacktester,
     build_pit_return_panel,
@@ -225,7 +226,7 @@ def _runner_session(trade_day, security_id, *, has_prior_holding=False):
         session_day = trade_day - timedelta(days=7 - index)
         rows.append(HistoricalReturnObservation(
             session_date=session_day,
-            cash_return=Decimal("0.00005"),
+            cash_return=Decimal("0"),
             instrument_returns={security_id: Decimal("0.001")},
             available_at=datetime.combine(session_day, time(15, 0), tzinfo=IST),
         ))
@@ -265,7 +266,7 @@ def _runner_session(trade_day, security_id, *, has_prior_holding=False):
         market_provenance_ref=f"fixture-market-source-{trade_day.isoformat()}",
         coverage_grade="SYNTHETIC_FIXTURE",
         delisted_security_count=0,
-        cash_return_label="synthetic cash return fixture",
+        cash_return_label="ZERO_YIELD_IDLE_CASH",
         nifty_500_tri_return=Decimal("0.005"),
         nifty_500_tri_source_ref="fixture:nifty-500-tri",
         investable_universe_return=Decimal("0.004"),
@@ -306,7 +307,7 @@ def test_canonical_engine_backtester_runs_same_paper_stack_across_aum_and_cost_b
         scenario_seed=17,
     )
     pre_registration = BacktestPreRegistration(
-        minimum_net_excess_return=Decimal("-1"),
+        minimum_net_excess_return=Decimal("-0.99"),
         maximum_drawdown=Decimal("1"),
         trial_budget=6,
         kill_rule="Stop when net excess return falls below the preregistered floor or drawdown exceeds the preregistered maximum.",
@@ -359,3 +360,65 @@ def test_session_decision_hash_changes_when_an_actual_quote_input_changes():
     )
     changed = replace(session, quotes=(changed_quote,))
     assert session.decision_input_hash() != changed.decision_input_hash()
+
+
+def test_canonical_session_rejects_nonzero_cash_yield_until_accounting_supports_it():
+    session = _runner_session(date(2025, 1, 10), UUID(int=204))
+    nonzero_rows = tuple(
+        replace(row, cash_return=Decimal("0.001"))
+        for row in session.return_panel.observations
+    )
+    nonzero_panel = replace(
+        session.return_panel,
+        snapshot_id=uuid4(),
+        observations=nonzero_rows,
+    )
+    with pytest.raises(CanonicalBacktestRejected, match="zero-yield idle cash"):
+        replace(session, return_panel=nonzero_panel)
+
+
+def test_session_decision_hash_ignores_random_forecast_identity_fields():
+    session = _runner_session(date(2025, 1, 10), UUID(int=205))
+    regenerated_forecast = replace(
+        session.forecasts[0],
+        forecast_id=uuid4(),
+        snapshot_id=uuid4(),
+    )
+    regenerated = replace(session, forecasts=(regenerated_forecast,))
+    regenerated_panel = replace(session.return_panel, snapshot_id=uuid4())
+    regenerated_with_new_panel_id = replace(
+        session, return_panel=regenerated_panel
+    )
+    assert session.decision_input_hash() == regenerated.decision_input_hash()
+    assert session.decision_input_hash() == regenerated_with_new_panel_id.decision_input_hash()
+
+
+def test_backtest_report_discloses_pre_capital_gains_tax_return_basis():
+    result = CanonicalBacktestResult(
+        initial_aum=Decimal("100000"),
+        final_nav=Decimal("101000"),
+        strategy_return=Decimal("0.01"),
+        nifty_500_tri_return=Decimal("0.005"),
+        investable_universe_return=Decimal("0.004"),
+        net_excess_return=Decimal("0.005"),
+        maximum_drawdown=Decimal("0.01"),
+        sessions=2,
+        orders_submitted=1,
+        fills=1,
+        partial_fills=0,
+        pending_orders_at_end=0,
+        cost_multiplier=Decimal("1"),
+        decision_hashes=("abc",),
+        data_snapshot_sha256="a" * 64,
+        coverage_grades=("SYNTHETIC_FIXTURE",),
+        delisted_security_count=0,
+        delisted_security_counts=(0,),
+        benchmark_source_refs=("fixture:benchmark",),
+        cash_return_labels=("ZERO_YIELD_IDLE_CASH",),
+        fee_schedule_grade="unverified_legacy_estimate",
+        tax_policy_grade="UNVERIFIED",
+        tax_estimate_source_refs=("fixture:tax",),
+        tax_disclosure="Tax excluded.",
+        pre_registration_survived=True,
+    )
+    assert "excludes final statutory capital-gains-tax settlement" in result.return_basis

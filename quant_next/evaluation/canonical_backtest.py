@@ -140,7 +140,7 @@ def build_pit_return_panel(
 
 
 def pit_panel_decision_hash(panel: PITHistoricalReturnPanel) -> str:
-    """Stable hash of exactly the PIT return panel available at its cutoff."""
+    """Stable hash of PIT values, excluding random IDs and archive provenance."""
     if not isinstance(panel, PITHistoricalReturnPanel):
         raise TypeError("panel must be a PITHistoricalReturnPanel")
     return _sha256({
@@ -148,6 +148,21 @@ def pit_panel_decision_hash(panel: PITHistoricalReturnPanel) -> str:
         "instrument_ids": panel.instrument_ids,
         "observations": panel.observations,
     })
+
+
+def _forecast_decision_payload(forecast: DistributionalForecast) -> dict[str, Any]:
+    """Return economic forecast content without generated identity fields."""
+    return {
+        "instrument_id": forecast.instrument_id,
+        "cutoff_at": forecast.cutoff_at,
+        "model_version": forecast.model_version,
+        "feature_version": forecast.feature_version,
+        "data_grade": forecast.data_grade,
+        "out_of_distribution_score": forecast.out_of_distribution_score,
+        "estimated_round_trip_cost": forecast.estimated_round_trip_cost,
+        "horizons": forecast.horizons,
+        "invalidation_triggers": forecast.invalidation_triggers,
+    }
 
 
 @dataclass(frozen=True)
@@ -181,6 +196,11 @@ class CanonicalBacktestSession:
             raise TypeError("return_panel must be a PITHistoricalReturnPanel")
         if self.return_panel.cutoff_at > self.decision_at:
             raise CanonicalBacktestRejected("return-panel cutoff is newer than the decision")
+        if any(row.cash_return != _ZERO for row in self.return_panel.observations):
+            raise CanonicalBacktestRejected(
+                "canonical paper accounting currently assumes zero-yield idle cash; "
+                "non-zero cash returns require an implemented cash-accrual ledger"
+            )
         for name, value in (
             ("tax_estimate_source_ref", self.tax_estimate_source_ref),
             ("tax_policy_grade", self.tax_policy_grade),
@@ -263,7 +283,10 @@ class CanonicalBacktestSession:
             "decision_at": self.decision_at,
             "return_panel_hash": pit_panel_decision_hash(self.return_panel),
             "quotes": tuple(sorted(self.quotes, key=lambda item: item.security_id.hex)),
-            "forecasts": tuple(sorted(self.forecasts, key=lambda item: item.instrument_id.hex)),
+            "forecasts": tuple(
+                _forecast_decision_payload(item)
+                for item in sorted(self.forecasts, key=lambda item: item.instrument_id.hex)
+            ),
             "sectors": self.sector_by_security,
             "tax_estimates": self.tax_cost_rate_on_sales,
             "market_state_axes": self.market_state_axes,
@@ -322,6 +345,10 @@ class CanonicalBacktestResult:
     tax_disclosure: str
     pre_registration_survived: bool
     promotion_eligible: bool = False
+    return_basis: str = (
+        "Marked NAV after executed paper fills and broker charges; excludes "
+        "final statutory capital-gains-tax settlement and terminal liquidation costs."
+    )
 
     @property
     def normalized_result_sha256(self) -> str:
@@ -351,6 +378,7 @@ class CanonicalBacktestResult:
             "tax_policy_grade": self.tax_policy_grade,
             "tax_estimate_source_refs": self.tax_estimate_source_refs,
             "pre_registration_survived": self.pre_registration_survived,
+            "return_basis": self.return_basis,
         })
 
 
@@ -467,10 +495,9 @@ class CanonicalEngineBacktester:
             )
 
         snapshot_digest = _sha256({
-            "data_snapshot_ids": tuple(sorted({row.data_snapshot_id for row in rows})),
             "decision_input_hashes": tuple(row.decision_input_hash() for row in rows),
-            "return_panel_fingerprints": tuple(
-                row.return_panel.content_fingerprint() for row in rows
+            "return_panel_decision_hashes": tuple(
+                pit_panel_decision_hash(row.return_panel) for row in rows
             ),
         })
         results = []
@@ -632,6 +659,11 @@ class CanonicalEngineBacktester:
                     tax_disclosure=tax_disclosure,
                     pre_registration_survived=survived,
                     promotion_eligible=False,
+                    return_basis=(
+                        "Marked NAV after executed paper fills and broker charges; "
+                        "excludes final statutory capital-gains-tax settlement and "
+                        "terminal liquidation costs."
+                    ),
                 )
                 self.trial_ledger.complete_trial(
                     trial_id,
@@ -659,6 +691,7 @@ class CanonicalEngineBacktester:
                         "delisted_security_counts": list(result.delisted_security_counts),
                         "normalized_result_sha256": result.normalized_result_sha256,
                         "tax_disclosure": tax_disclosure,
+                        "return_basis": result.return_basis,
                     },
                     conclusion="SURVIVED_PRE_REGISTERED_SCREEN_NOT_PROMOTED" if survived else "KILL_RULE_TRIGGERED",
                     passed_promotion_gate=False,
