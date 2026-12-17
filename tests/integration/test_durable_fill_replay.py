@@ -27,12 +27,25 @@ def test_durable_journal_replays_cash_lots_and_tax_pnl_once(tmp_path):
     )
     orders = OrderManager(store)
 
-    buy = orders.create_order(security_id, OrderSide.BUY, OrderType.LIMIT, Decimal("10"), Decimal("100"))
-    orders.submit_order(buy)
+    buy = orders.create_order(
+        security_id, OrderSide.BUY, OrderType.LIMIT, Decimal("10"), Decimal("100"),
+        created_at=datetime(2026, 12, 15, 9, 0, tzinfo=timezone.utc),
+    )
+    orders.submit_order(
+        buy, submitted_at=datetime(2026, 12, 15, 9, 1, tzinfo=timezone.utc)
+    )
     orders.record_fill(buy, Decimal("10"), Decimal("100"), Decimal("1"), fill_timestamp=fill_time)
-    sell = orders.create_order(security_id, OrderSide.SELL, OrderType.LIMIT, Decimal("10"), Decimal("120"))
-    orders.submit_order(sell)
-    orders.record_fill(sell, Decimal("10"), Decimal("120"), Decimal("1"), fill_timestamp=fill_time)
+    sell = orders.create_order(
+        security_id, OrderSide.SELL, OrderType.LIMIT, Decimal("10"), Decimal("120"),
+        created_at=datetime(2026, 12, 15, 10, 1, tzinfo=timezone.utc),
+    )
+    orders.submit_order(
+        sell, submitted_at=datetime(2026, 12, 15, 10, 2, tzinfo=timezone.utc)
+    )
+    orders.record_fill(
+        sell, Decimal("10"), Decimal("120"), Decimal("1"),
+        fill_timestamp=datetime(2026, 12, 15, 10, 3, tzinfo=timezone.utc),
+    )
 
     assert processor.get_processed_fill_count() == 2
     assert len(pnl.get_closed_trades()) == 1
