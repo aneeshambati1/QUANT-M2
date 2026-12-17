@@ -169,3 +169,44 @@ def test_novelty_is_empirical_diagnostic_not_a_probability():
     assert missing.value is None
     assert insufficient.value is None
     assert insufficient.quality_flag == "insufficient_reference_history"
+
+
+def test_axis_inputs_reject_non_finite_values_and_malformed_price_series():
+    from quant_next.market_state.axes import AxisEstimate
+
+    with pytest.raises(ValueError, match="finite Decimal"):
+        AxisEstimate(
+            value=Decimal("0.5"),
+            uncertainty=Decimal("NaN"),
+            sample_count=10,
+            quality_flags=(),
+        )
+
+    as_of = date(2024, 12, 31)
+    cutoff = datetime(2024, 12, 31, 16, tzinfo=timezone.utc)
+    instrument_id = uuid4()
+
+    for invalid_price in (Decimal("NaN"), Decimal("Infinity"), Decimal("0")):
+        with pytest.raises(ValueError, match="positive finite Decimals"):
+            compute_market_state_axes(
+                {instrument_id: [(as_of, invalid_price)]},
+                as_of,
+                cutoff,
+            )
+
+    with pytest.raises(ValueError, match="strictly increasing and unique"):
+        compute_market_state_axes(
+            {instrument_id: [
+                (date(2024, 12, 30), Decimal("100")),
+                (date(2024, 12, 30), Decimal("101")),
+            ]},
+            as_of,
+            cutoff,
+        )
+
+    with pytest.raises(TypeError, match="datetime.date"):
+        compute_market_state_axes(
+            {instrument_id: [(datetime(2024, 12, 31), Decimal("100"))]},
+            as_of,
+            cutoff,
+        )
