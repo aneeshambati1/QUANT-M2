@@ -216,6 +216,22 @@ def _parser() -> argparse.ArgumentParser:
     fit_forecaster.add_argument("--model-output", type=Path, required=True)
     fit_forecaster.add_argument("--report-output", type=Path, required=True)
 
+
+    walk_forward = commands.add_parser(
+        "walk-forward-pit-forecaster",
+        help="fit sequential expanding-window PIT forecasters from a predeclared split manifest",
+    )
+    walk_forward.add_argument("--dataset-json", type=Path, required=True)
+    walk_forward.add_argument("--split-manifest-json", type=Path, required=True,
+                              help="ordered JSON array of training_cutoff/evaluation_start/evaluation_cutoff windows")
+    walk_forward.add_argument("--model-output-dir", type=Path, required=True)
+    walk_forward.add_argument("--report-output", type=Path, required=True)
+    walk_forward.add_argument("--minimum-training-samples", type=int, default=30)
+    walk_forward.add_argument("--minimum-residual-samples", type=int, default=100)
+    walk_forward.add_argument("--minimum-evaluation-samples", type=int, default=100)
+    walk_forward.add_argument("--ridge-alpha", default="1.0")
+    walk_forward.add_argument("--nominal-interval-coverage", default="0.90")
+
     coverage = commands.add_parser(
         "coverage",
         help="print PIT table coverage and explicitly retained source grades",
@@ -855,6 +871,100 @@ def _fit_pit_forecaster(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def _walk_forward_pit_forecaster(args: argparse.Namespace) -> int:
+    if not args.split_manifest_json.exists() or not args.split_manifest_json.is_file():
+        raise ValueError(f"split manifest does not exist: {args.split_manifest_json}")
+    raw = args.split_manifest_json.read_bytes()
+    try:
+        manifest = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("split manifest must be valid UTF-8 JSON") from exc
+    if not isinstance(manifest, list) or len(manifest) < 2:
+        raise ValueError("walk-forward manifest must contain at least two chronological folds")
+    folds = []
+    previous = None
+    for index, item in enumerate(manifest, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"fold {index} must be an object")
+        try:
+            training_cutoff = _iso_date(item["training_cutoff"])
+            evaluation_start = _iso_date(item["evaluation_start"])
+            evaluation_cutoff = _iso_date(item["evaluation_cutoff"])
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"fold {index} must define all three split dates") from exc
+        if not training_cutoff < evaluation_start < evaluation_cutoff:
+            raise ValueError(f"fold {index} must satisfy training_cutoff < evaluation_start < evaluation_cutoff")
+        if previous is not None:
+            if training_cutoff <= previous["training_cutoff"]:
+                raise ValueError("walk-forward training cutoffs must strictly increase")
+            if not previous["evaluation_start"] <= training_cutoff <= previous["evaluation_cutoff"]:
+                raise ValueError("each later training cutoff must fall inside the prior fold's OOS window")
+            if evaluation_start < previous["evaluation_cutoff"]:
+                raise ValueError("walk-forward OOS evaluation windows must not overlap")
+        fold = {
+            "fold": index,
+            "training_cutoff": training_cutoff,
+            "evaluation_start": evaluation_start,
+            "evaluation_cutoff": evaluation_cutoff,
+        }
+        folds.append(fold)
+        previous = fold
+
+    args.model_output_dir.mkdir(parents=True, exist_ok=True)
+    fold_reports = []
+    for fold in folds:
+        number = fold["fold"]
+        model_path = args.model_output_dir / f"fold-{number:02d}-model.json"
+        report_path = args.model_output_dir / f"fold-{number:02d}-report.json"
+        fold_args = argparse.Namespace(
+            dataset_json=args.dataset_json,
+            training_cutoff=fold["training_cutoff"],
+            evaluation_start=fold["evaluation_start"],
+            evaluation_cutoff=fold["evaluation_cutoff"],
+            minimum_training_samples=args.minimum_training_samples,
+            minimum_residual_samples=args.minimum_residual_samples,
+            minimum_evaluation_samples=args.minimum_evaluation_samples,
+            ridge_alpha=args.ridge_alpha,
+            nominal_interval_coverage=args.nominal_interval_coverage,
+            model_output=model_path,
+            report_output=report_path,
+        )
+        _fit_pit_forecaster(fold_args)
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        fold_reports.append({
+            "fold": number,
+            "training_cutoff": fold["training_cutoff"].isoformat(),
+            "evaluation_start": fold["evaluation_start"].isoformat(),
+            "evaluation_cutoff": fold["evaluation_cutoff"].isoformat(),
+            "model_id": report["model_id"],
+            "model_version": report["model_version"],
+            "model_artifact_sha256": report["model_artifact_sha256"],
+            "evaluation_report_sha256": report["evaluation_report_sha256"],
+            "training_sample_count": report["training_sample_count"],
+            "residual_sample_count": report["residual_sample_count"],
+            "evaluation_sample_count": report["evaluation_sample_count"],
+            "metrics": report["metrics"],
+            "approval_required": report["approval_required"],
+            "allocation_eligible": report["allocation_eligible"],
+        })
+    dataset_payload = json.loads(args.dataset_json.read_text(encoding="utf-8"))
+    summary = {
+        "schema_version": 1,
+        "operation": "pit_distributional_walk_forward",
+        "dataset_bundle_sha256": dataset_payload.get("dataset_bundle_sha256"),
+        "split_manifest_sha256": hashlib.sha256(raw).hexdigest(),
+        "fold_count": len(fold_reports),
+        "folds": fold_reports,
+        "total_oos_observations": sum(row["evaluation_sample_count"] for row in fold_reports),
+        "allocation_eligible": False,
+        "promotion": "NOT_PERFORMED",
+        "real_money_execution": "NOT_PERFORMED",
+    }
+    _write_json(args.report_output, summary)
+    return 0
+
+
 def _read_instrument_ids(path: Path) -> tuple[tuple[UUID, ...], str]:
     if not path.exists() or not path.is_file():
         raise ValueError(f"instrument ID file does not exist: {path}")
@@ -1325,6 +1435,8 @@ def main(argv: list[str] | None = None) -> int:
             return _build_pit_training_dataset(args)
         if args.command == "fit-pit-forecaster":
             return _fit_pit_forecaster(args)
+        if args.command == "walk-forward-pit-forecaster":
+            return _walk_forward_pit_forecaster(args)
         if args.command == "audit-coverage":
             return _audit_coverage(args)
         return _read_store(args)
