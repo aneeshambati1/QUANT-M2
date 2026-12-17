@@ -1,7 +1,7 @@
 """Unit tests for risk authority."""
 
 import pytest
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import uuid4
 
@@ -41,6 +41,32 @@ class TestRiskAuthority:
             last_event_sequence=1
         )
     
+    def test_risk_nav_uses_explicit_current_lot_quantities():
+        security_id = uuid4()
+        valuation_date = date(2026, 1, 1)
+        cash = CashLedger(
+            initial_balance=Decimal("10000"),
+            as_of=valuation_date,
+        )
+        lots = TaxLotLedger()
+        lots.acquire(
+            security_id=security_id,
+            acquisition_date=valuation_date,
+            price=Decimal("100"),
+            quantity=Decimal("10"),
+        )
+        calculator = NAVCalculator(cash, lots)
+        authority = RiskAuthority(lots, cash, calculator)
+
+        nav = authority._estimate_nav(
+            Decimal("100"),
+            security_id,
+            security_prices={security_id: Decimal("100")},
+            as_of=date(2026, 1, 2),
+        )
+
+        assert nav == Decimal("11000")
+
     def test_approve_small_buy_order(self):
         """Test approving a small buy order within limits."""
         order = self._create_order_state(quantity=Decimal('100'))
