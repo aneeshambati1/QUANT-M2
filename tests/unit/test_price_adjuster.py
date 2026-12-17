@@ -171,3 +171,20 @@ def test_provider_corporate_action_rejects_record_date_before_ex_date():
             announcement_date=date(2024, 5, 15),
             provenance=None,
         )
+
+def test_price_adjuster_rejects_future_requested_range_and_invalid_dates():
+    pa = PriceAdjuster()
+    with pytest.raises(ValueError, match="end_date cannot be after"):
+        pa.get_adjusted_prices(
+            "ADJ",
+            as_of=date(2024, 1, 10),
+            start_date=date(2024, 1, 1),
+            end_date=date(2024, 1, 11),
+        )
+    with pytest.raises(ValueError, match="start_date cannot be after"):
+        pa.get_adjusted_prices(
+            "ADJ",
+            as_of=date(2024, 1, 10),
+            start_date=date(2024, 1, 9),
+            end_date=date(2024, 1, 8),
+        )
