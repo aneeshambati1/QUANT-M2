@@ -382,6 +382,8 @@ class PaperBroker:
             'tick_size_source': "quote" if tick_size is not None else "legacy_default_unverified",
             'market_restriction_ref': market_restrictions.source_ref if market_restrictions else None,
             'market_restriction_sha256': market_restrictions.source_sha256 if market_restrictions else None,
+            'market_restriction_public_available_at': market_restrictions.public_available_at.isoformat() if market_restrictions else None,
+            'market_restriction_system_ingested_at': market_restrictions.system_ingested_at.isoformat() if market_restrictions else None,
         }
         
         self._fill_history.append(result)
