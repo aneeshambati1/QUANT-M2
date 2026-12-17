@@ -746,7 +746,7 @@ def test_walk_forward_pit_forecaster_cli_rejects_overlapping_oos_windows(tmp_pat
     assert "OOS evaluation windows must not overlap" in capsys.readouterr().err
 
 
-def test_download_nse_range_cli_requires_attestation_and_emits_archive_hashes(tmp_path, monkeypatch):
+def test_download_nse_range_cli_requires_attestation_and_emits_archive_hashes(tmp_path, monkeypatch, capsys):
     from quant_next.truth.providers.nse_downloader import DownloadReport, DownloadResult
     from quant_next.truth.cli import NSEArchiveDownloader
 
