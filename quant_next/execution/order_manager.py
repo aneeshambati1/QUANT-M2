@@ -17,11 +17,19 @@ from quant_next.core.exceptions import OrderError, ExecutionError
 logger = logging.getLogger(__name__)
 
 
-def _next_lifecycle_timestamp(previous: datetime) -> datetime:
-    """Return a UTC-now timestamp that cannot move behind the prior event."""
-    if previous.tzinfo is None or previous.utcoffset() is None:
-        return max(datetime.utcnow(), previous)
-    return max(datetime.now(timezone.utc), previous)
+def _next_lifecycle_timestamp(
+    previous: datetime,
+    proposed: Optional[datetime] = None,
+) -> datetime:
+    """Return a lifecycle timestamp that cannot move behind the prior event."""
+    previous_aware = previous.tzinfo is not None and previous.utcoffset() is not None
+    candidate = proposed or (
+        datetime.now(timezone.utc) if previous_aware else datetime.utcnow()
+    )
+    candidate_aware = candidate.tzinfo is not None and candidate.utcoffset() is not None
+    if previous_aware != candidate_aware:
+        raise OrderError("Lifecycle timestamps must use consistent timezone awareness")
+    return max(candidate, previous)
 
 
 class OrderManager:
@@ -350,7 +358,7 @@ class OrderManager:
         event = OrderRejectedEvent(
             event_id=uuid4(),
             event_type=EventType.ORDER_REJECTED,
-            timestamp=rejected_at or _next_lifecycle_timestamp(state.updated_at),
+            timestamp=_next_lifecycle_timestamp(state.updated_at, rejected_at),
             order_id=order_id,
             security_id=state.security_id,
             sequence_number=0,
