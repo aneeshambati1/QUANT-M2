@@ -432,3 +432,47 @@ def test_cash_ledger_rejects_non_finite_buying_power_and_reconciliation_values()
         ledger.reconcile(Decimal("1000"), "2024-01-02")
     with pytest.raises(ValueError, match="end_date cannot precede start_date"):
         ledger.get_transactions(date(2024, 2, 1), date(2024, 1, 1))
+
+def test_point_in_time_cash_query_does_not_inflate_current_withdrawal_capacity():
+    from datetime import timedelta
+
+    today = date(2026, 12, 17)
+    ledger = CashLedger(initial_balance=Decimal("1000"), as_of=today)
+    ledger.deposit(
+        Decimal("1000"),
+        transaction_date=today + timedelta(days=1),
+        settlement_date=today + timedelta(days=1),
+        reference_id="future-deposit",
+    )
+
+    assert ledger.get_position(today + timedelta(days=1)).settled_cash == Decimal("2000")
+    # The future projection is read-only. It must not make tomorrow's deposit
+    # spendable for a withdrawal dated today.
+    with pytest.raises(InsufficientFundsError):
+        ledger.withdraw(
+            Decimal("1500"),
+            transaction_date=today,
+            settlement_date=today,
+            reference_id="must-not-spend-future-cash",
+        )
+    assert ledger.get_position(today).settled_cash == Decimal("1000")
+
+
+def test_historical_cash_query_does_not_reduce_current_withdrawal_capacity():
+    today = date(2026, 12, 17)
+    ledger = CashLedger(initial_balance=Decimal("1500"), as_of=today)
+    ledger.deposit(
+        Decimal("500"),
+        transaction_date=today,
+        settlement_date=today,
+        reference_id="today-deposit",
+    )
+
+    assert ledger.get_position(date(2026, 12, 16)).settled_cash == Decimal("1500")
+    ledger.withdraw(
+        Decimal("1800"),
+        transaction_date=today,
+        settlement_date=today,
+        reference_id="today-withdrawal",
+    )
+    assert ledger.get_position(today).settled_cash == Decimal("200")
