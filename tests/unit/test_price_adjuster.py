@@ -35,7 +35,7 @@ class TestSplitAdjustment:
         pre = [_obs(date(2024, 1, d), "1000") for d in range(1, 11)]
         post = [_obs(date(2024, 2, d), "500") for d in range(1, 11)]
         pa.add_observations("ADJ", pre + post)
-        pa.add_corporate_actions("ADJ", [_ca("SPLIT", date(2024, 1, 15), 1, 2)])
+        pa.add_corporate_actions("ADJ", [_ca("SPLIT", date(2024, 1, 15), 2, 1)])
         # Adjusted: pre-split * 0.5 = 500; post-split stays 500 → continuous
         result = pa.get_adjusted_prices("ADJ", as_of=date(2024, 3, 1),
                                         start_date=date(2024, 1, 1),
@@ -85,7 +85,7 @@ class TestMultipleCAS:
         pa.add_observations("ADJ", jan + feb + mar)
         pa.add_corporate_actions("ADJ", [
             _ca("SPLIT", date(2024, 1, 15), 1, 2),
-            _ca("SPLIT", date(2024, 2, 15), 1, 2),
+            _ca("SPLIT", date(2024, 2, 15), 2, 1),
         ])
         result = pa.get_adjusted_prices("ADJ", as_of=date(2024, 4, 1),
                                          start_date=date(2024, 1, 1),
