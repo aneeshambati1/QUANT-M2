@@ -39,6 +39,14 @@ class TestPaperPortfolio:
 
         assert portfolio.current_nav == Decimal("0")
 
+    def test_valuation_marks_cannot_move_backwards_in_time(self):
+        portfolio = PaperPortfolio()
+        portfolio.update_market_prices({}, date(2026, 1, 2))
+        with pytest.raises(ValueError, match="cannot move backwards"):
+            portfolio.update_market_prices({}, date(2026, 1, 1))
+        with pytest.raises(TypeError, match="datetime.date"):
+            portfolio.update_market_prices({}, datetime(2026, 1, 3))
+
     def test_initialization(self):
         """Test portfolio initialization."""
         portfolio = PaperPortfolio(initial_cash=Decimal('500000'))
