@@ -3,6 +3,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
+from uuid import UUID
 
 from quant_next.truth.cli import main
 from quant_next.truth.pit_store import PersistentPITStore
