@@ -10,7 +10,8 @@ from .policy_tax_calculator import PolicyDrivenTaxCalculator
 from .nav import NAVSnapshot, NAVCalculator
 from .fee_reconciliation import (
     BrokerChargeLine, BrokerContractNote, FeeReconciliationResult, FeeBatchReconciliationReport,
-    FeeReconciliationError, parse_normalized_contract_note_csv,
+    FeeReconciliationError, FeeScheduleReviewAssessment,
+    assess_fee_schedule_for_independent_review, parse_normalized_contract_note_csv,
     reconcile_fee_breakdown, reconcile_fee_batch,
 )
 
@@ -40,6 +41,7 @@ __all__ = [
     'NAVSnapshot',
     'NAVCalculator',
     'BrokerChargeLine', 'BrokerContractNote', 'FeeReconciliationResult',
-    'FeeReconciliationError', 'parse_normalized_contract_note_csv',
+    'FeeReconciliationError', 'FeeScheduleReviewAssessment',
+    'assess_fee_schedule_for_independent_review', 'parse_normalized_contract_note_csv',
     'reconcile_fee_breakdown', 'FeeBatchReconciliationReport', 'reconcile_fee_batch'
 ]
