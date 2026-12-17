@@ -185,11 +185,8 @@ class PaperPortfolio:
                 position_quantities=position_quantities,
             )
         except Exception as exc:
-            if self.get_positions():
-                logger.error("Current NAV unavailable due to incomplete marks: %s", exc)
-                return Decimal('0')
-            position = self.cash_ledger.get_position()
-            return position.settled_cash + position.unsettled_receivables
+            logger.error("Current NAV unavailable; refusing cash-only fallback: %s", exc)
+            return Decimal("0")
         return snapshot.nav
     @property
     def available_cash(self) -> Decimal:
