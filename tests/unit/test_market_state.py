@@ -1,6 +1,8 @@
 """Unit tests for hierarchical market-state intelligence."""
 
 import pytest
+
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Dict, List, Tuple
@@ -146,3 +148,36 @@ class TestInstrumentState:
         state = compute_instrument_state("X", series, date(2024, 12, 31))
         with pytest.raises(AttributeError):
             state.symbol = "Y"
+
+
+    def test_aggregate_rejects_unsorted_duplicate_and_invalid_pit_prices():
+        as_of = date(2024, 12, 31)
+        base = _make_series(70)
+        with pytest.raises(ValueError, match="strictly increasing and unique"):
+            compute_aggregate_state({"A": list(reversed(base))}, as_of)
+        with pytest.raises(ValueError, match="strictly increasing and unique"):
+            compute_aggregate_state({"A": base + [base[-1]]}, as_of)
+        invalid = list(base)
+        invalid[-1] = (invalid[-1][0], Decimal("NaN"))
+        with pytest.raises(ValueError, match="positive finite Decimals"):
+            compute_aggregate_state({"A": invalid}, as_of)
+        wrong_type = list(base)
+        wrong_type[-1] = (wrong_type[-1][0], 100.0)
+        with pytest.raises(ValueError, match="positive finite Decimals"):
+            compute_aggregate_state({"A": wrong_type}, as_of)
+
+    def test_aggregate_rejects_non_date_and_invalid_minimum_universe():
+        with pytest.raises(TypeError, match="as_of must be a datetime.date"):
+            compute_aggregate_state({}, "2024-12-31")
+        with pytest.raises(ValueError, match="at least 2"):
+            compute_aggregate_state({}, date(2024, 12, 31), min_securities=True)
+
+    def test_aggregate_state_record_validates_metric_bounds():
+        valid = compute_aggregate_state(
+            _make_universe(30, 300),
+            date(2024, 12, 31),
+        )
+        with pytest.raises(ValueError, match="advance_decline_ratio must be finite and in"):
+            replace(valid, advance_decline_ratio=1.5)
+        with pytest.raises(ValueError, match="median_realized_vol_20d must be a finite non-negative"):
+            replace(valid, median_realized_vol_20d=float("nan"))
