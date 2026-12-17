@@ -152,3 +152,19 @@ def test_walk_forward_does_not_convert_failed_split_into_zero_return(monkeypatch
             {},
             [start],
         )
+
+
+@pytest.mark.parametrize(
+    "bad_dates, error, message",
+    [
+        ([date(2026, 1, 2), date(2026, 1, 1)], ValueError, "strictly increasing"),
+        ([date(2026, 1, 1), date(2026, 1, 1)], ValueError, "strictly increasing"),
+        ([date(2026, 1, 1), "2026-01-02"], TypeError, "datetime.date"),
+    ],
+)
+def test_walk_forward_rejects_invalid_exchange_session_calendar(bad_dates, error, message):
+    validator = MultiFamilyWalkForwardValidator(
+        families=[MomentumFamily()], train_days=1, test_days=1, step_days=1,
+    )
+    with pytest.raises(error, match=message):
+        validator.run(adjusted_prices={}, universe=set(), all_dates=bad_dates)
