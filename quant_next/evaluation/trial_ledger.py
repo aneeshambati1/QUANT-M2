@@ -424,6 +424,17 @@ class SQLiteTrialLedger:
             ).fetchone()
         return int(row[0])
 
+    def content_fingerprint(self) -> str:
+        """Hash the fully verified, ordered ledger event history.
+
+        get_events() validates every event content hash and state transition
+        before this digest is computed. The fingerprint therefore changes when
+        any started, completed or failed trial event is appended.
+        """
+        events = self.get_events()
+        canonical = _canonical_json(events)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
     def statistics(self) -> dict[str, int]:
         trials = self.list_trials()
         counts = {state: 0 for state in (
