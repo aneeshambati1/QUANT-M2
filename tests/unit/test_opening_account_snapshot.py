@@ -420,9 +420,15 @@ def test_opening_snapshot_round_trip_reconciles_unsettled_payables_in_nav():
         + position.unsettled_receivables
         - position.unsettled_payables
     )
-    assert restored_cash.get_position(AS_OF).net_cash == snapshot.opening_cash
     assert (
-        restored_cash.get_position(AS_OF).net_cash
+        position.settled_cash
+        + position.unsettled_receivables
+        - position.unsettled_payables
+    ) == snapshot.opening_cash
+    assert (
+        position.settled_cash
+        + position.unsettled_receivables
+        - position.unsettled_payables
         + sum(
             (lot.remaining_quantity * snapshot.marks[lot.security_id]
              for lot in restored_lots._lots.values()),
