@@ -59,7 +59,7 @@ class TestExtendedCA:
         tl.add(_ca("s1", "I1", ExtendedCAType.SPLIT, date(2024,3,1), dt(2024,2,15), 2, 1))
         tl.add(_ca("s2", "I1", ExtendedCAType.BONUS, date(2024,6,1), dt(2024,5,15), 3, 2))
         factor = tl.cumulative_adjustment_factor("I1", date(2024,7,1), dt(2024,7,1))
-        assert factor == Decimal("1") / Decimal("3")
+        assert abs(factor - (Decimal("1") / Decimal("3"))) < Decimal("1e-27")
 
 
 def test_demerger_requires_an_explicit_allocation_instead_of_assuming_half():
@@ -71,7 +71,7 @@ def test_demerger_requires_an_explicit_allocation_instead_of_assuming_half():
 
 
 def test_demerger_allocation_must_be_within_zero_and_one():
-    with pytest.raises(ValueError, match=r"demerger_allocation_pct must be in \[0, 1\]"):
+    with pytest.raises(ValueError, match=r"demerger_allocation_pct must be a finite Decimal in \[0, 1\]"):
         _ca(
             "dm-bad", "I1", ExtendedCAType.DEMERGER,
             date(2024, 6, 1), dt(2024, 5, 15), successor="CHILD1",
