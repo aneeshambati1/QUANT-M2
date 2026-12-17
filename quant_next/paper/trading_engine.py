@@ -174,9 +174,10 @@ class PaperTradingEngine:
             self.portfolio._order_limit_prices[order_id] = created_event.price
 
         if event_dates:
-            self._current_date = max(
-                [self._current_date] if self._current_date is not None else [] + event_dates
-            ) if self._current_date is not None else max(event_dates)
+            candidates = list(event_dates)
+            if self._current_date is not None:
+                candidates.append(self._current_date)
+            self._current_date = max(candidates)
 
         # Market snapshots are independently immutable/checksummed. They are
         # the authoritative mark source for restart NAV, even when a session
