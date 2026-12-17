@@ -10,13 +10,21 @@ import argparse
 import json
 import os
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+import csv
+import re
 
 from quant_next.truth.canonical_pipeline import CanonicalHistoricalPipeline
-from quant_next.truth.coverage_report import PITCoverageReporter
+from quant_next.truth.coverage_report import CoverageGrade, PITCoverageReporter
 from quant_next.truth.exchange_calendar import ExchangeCalendar
+from quant_next.truth.historical_coverage import (
+    HistoricalCoverageAuditor,
+    HistoricalSourceEvidence,
+    InstrumentSessionEvidence,
+    InstrumentSessionStatus,
+)
 from quant_next.truth.identity_resolver import PITIdentityResolver
 from quant_next.truth.pit_security_master import PITSecurityMaster
 from quant_next.truth.pit_store import PersistentPITStore
@@ -115,6 +123,38 @@ def _parser() -> argparse.ArgumentParser:
     runs.add_argument("--store-dir", type=Path, required=True)
     runs.add_argument("--source-id")
 
+    audit = commands.add_parser(
+        "audit-coverage",
+        help="audit daily EOD rows against explicit, archived PIT calendar and universe files",
+    )
+    audit.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    audit.add_argument("--start-date", type=_iso_date, required=True)
+    audit.add_argument("--end-date", type=_iso_date, required=True)
+    audit.add_argument("--store-dir", type=Path, required=True)
+    audit.add_argument("--calendar-file", type=Path, required=True)
+    audit.add_argument("--calendar-source-id", required=True)
+    audit.add_argument("--calendar-public-available-at", type=_iso_datetime, required=True)
+    audit.add_argument("--calendar-grade", choices=tuple(x.value for x in CoverageGrade), default=CoverageGrade.UNVERIFIED.value)
+    audit.add_argument("--universe-file", type=Path, required=True)
+    audit.add_argument("--universe-source-id", required=True)
+    audit.add_argument("--universe-public-available-at", type=_iso_datetime, required=True)
+    audit.add_argument("--universe-grade", choices=tuple(x.value for x in CoverageGrade), default=CoverageGrade.UNVERIFIED.value)
+    audit.add_argument("--knowledge-cutoff", type=_iso_datetime, required=True)
+    audit.add_argument("--scope", required=True, help="precise universe definition and evidence scope")
+    audit.add_argument(
+        "--eod-source-grade",
+        action="append",
+        default=[],
+        metavar="SOURCE_ID=GRADE",
+        help="explicit data-quality grade for each EOD source observed in the PIT store; repeat per source",
+    )
+    audit.add_argument(
+        "--attest-delisted-history-complete",
+        action="store_true",
+        help="operator attestation that the submitted universe file includes historical delisted names",
+    )
+    audit.add_argument("--output", type=Path)
+
     return parser
 
 
@@ -185,6 +225,181 @@ def _register_source(args: argparse.Namespace) -> int:
             "legal_validation": "NOT_PERFORMED",
         })
         return 0
+    finally:
+        store.close()
+
+
+def _safe_source_id(value: str, label: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]+", value):
+        raise ValueError(f"{label} must contain only letters, digits, dot, underscore, colon or hyphen")
+    return value
+
+
+def _archive_audit_source(
+    store: PersistentPITStore,
+    *,
+    path: Path,
+    source_id: str,
+    public_available_at: datetime,
+    grade: CoverageGrade,
+) -> HistoricalSourceEvidence:
+    source_id = _safe_source_id(source_id, "source_id")
+    if not path.exists() or not path.is_file():
+        raise ValueError(f"evidence file does not exist: {path}")
+    data = path.read_bytes()
+    digest = store.store_raw_file(
+        data,
+        source_id,
+        path.name,
+        license_tag="OPERATOR_SUPPLIED_REQUIRES_REVIEW",
+        acquired_method="operator_supplied_local_evidence",
+    )
+    row = store.con.execute(
+        "SELECT ingested_at FROM fact_source_files WHERE file_hash=? AND source_id=?",
+        [digest, source_id],
+    ).fetchone()
+    if row is None or row[0] is None:
+        raise ValueError("archived source file lacks a recorded system-ingestion timestamp")
+    ingested = row[0]
+    if ingested.tzinfo is None or ingested.utcoffset() is None:
+        ingested = ingested.replace(tzinfo=timezone.utc)
+    return HistoricalSourceEvidence(
+        source_id=source_id,
+        file_sha256=digest,
+        public_available_at=public_available_at,
+        system_ingested_at=ingested,
+        grade=grade,
+    )
+
+
+def _read_calendar_sessions(path: Path) -> tuple[date, ...]:
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames:
+            raise ValueError("calendar CSV must have a header")
+        columns = {name.strip().lower(): name for name in reader.fieldnames}
+        column = columns.get("session_date")
+        if column is None:
+            raise ValueError("calendar CSV requires a session_date column")
+        sessions = []
+        for line, row in enumerate(reader, start=2):
+            value = (row.get(column) or "").strip()
+            try:
+                sessions.append(date.fromisoformat(value))
+            except ValueError as exc:
+                raise ValueError(f"invalid session_date at calendar CSV line {line}: {value!r}") from exc
+    if not sessions:
+        raise ValueError("calendar CSV contains no sessions")
+    if tuple(sorted(set(sessions))) != tuple(sessions):
+        raise ValueError("calendar sessions must be unique and strictly increasing")
+    return tuple(sessions)
+
+
+def _read_instrument_status(path: Path) -> tuple[InstrumentSessionEvidence, ...]:
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames:
+            raise ValueError("historical universe CSV must have a header")
+        columns = {name.strip().lower(): name for name in reader.fieldnames}
+        required = {"session_date", "instrument_id", "status"}
+        missing = sorted(required - set(columns))
+        if missing:
+            raise ValueError(
+                "historical universe CSV is missing columns: " + ", ".join(missing)
+            )
+        results = []
+        for line, row in enumerate(reader, start=2):
+            try:
+                session = date.fromisoformat((row.get(columns["session_date"]) or "").strip())
+                instrument = (row.get(columns["instrument_id"]) or "").strip()
+                status = InstrumentSessionStatus(
+                    (row.get(columns["status"]) or "").strip().lower()
+                )
+                series_column = columns.get("series")
+                series = (
+                    (row.get(series_column) or "").strip().upper()
+                    if series_column else None
+                )
+                results.append(InstrumentSessionEvidence(
+                    session_date=session,
+                    instrument_id=instrument,
+                    status=status,
+                    series=series or None,
+                ))
+            except (ValueError, TypeError) as exc:
+                raise ValueError(
+                    f"invalid historical universe evidence at CSV line {line}: {exc}"
+                ) from exc
+    if not results:
+        raise ValueError("historical universe CSV contains no instrument-session status records")
+    return tuple(results)
+
+
+def _audit_coverage(args: argparse.Namespace) -> int:
+    if args.end_date < args.start_date:
+        raise ValueError("--end-date must be on or after --start-date")
+    sessions = _read_calendar_sessions(args.calendar_file)
+    universe_rows = _read_instrument_status(args.universe_file)
+    store = PersistentPITStore(args.store_dir)
+    try:
+        calendar_evidence = _archive_audit_source(
+            store,
+            path=args.calendar_file,
+            source_id=args.calendar_source_id,
+            public_available_at=args.calendar_public_available_at,
+            grade=CoverageGrade(args.calendar_grade),
+        )
+        universe_evidence = _archive_audit_source(
+            store,
+            path=args.universe_file,
+            source_id=args.universe_source_id,
+            public_available_at=args.universe_public_available_at,
+            grade=CoverageGrade(args.universe_grade),
+        )
+        eod_source_grades = {}
+        for item in args.eod_source_grade:
+            if "=" not in item:
+                raise ValueError("--eod-source-grade must use SOURCE_ID=GRADE")
+            source_id, grade_value = item.split("=", 1)
+            source_id = _safe_source_id(source_id.strip(), "EOD source ID")
+            if source_id in eod_source_grades:
+                raise ValueError(f"duplicate --eod-source-grade for {source_id}")
+            eod_source_grades[source_id] = CoverageGrade(grade_value.strip())
+
+        report = HistoricalCoverageAuditor(
+            store, SourceRegistry(store)
+        ).audit(
+            exchange=args.exchange,
+            start_date=args.start_date,
+            end_date=args.end_date,
+            expected_sessions=sessions,
+            instrument_session_evidence=universe_rows,
+            calendar_source=calendar_evidence,
+            universe_source=universe_evidence,
+            knowledge_cutoff=args.knowledge_cutoff,
+            scope=args.scope,
+            delisted_history_attested_complete=args.attest_delisted_history_complete,
+            eod_source_grades=eod_source_grades,
+        )
+        payload = {
+            "schema_version": 1,
+            "operation": "historical_point_in_time_coverage_audit",
+            "operator_attestations": {
+                "calendar_grade": args.calendar_grade,
+                "universe_grade": args.universe_grade,
+                "eod_source_grades": {
+                    source_id: grade.value
+                    for source_id, grade in sorted(eod_source_grades.items())
+                },
+                "delisted_history_complete": args.attest_delisted_history_complete,
+                "legal_source_permission": "CHECKED_AGAINST_BITEMPORAL_SOURCE_REGISTRY",
+            },
+            "calendar_file_sha256": calendar_evidence.file_sha256,
+            "universe_file_sha256": universe_evidence.file_sha256,
+            "report": report.as_dict(),
+        }
+        _write_json(args.output, payload)
+        return 0 if report.status.value == "complete" else 2
     finally:
         store.close()
 
@@ -347,6 +562,8 @@ def main(argv: list[str] | None = None) -> int:
             return _register_source(args)
         if args.command == "ingest-local":
             return _ingest_local(args)
+        if args.command == "audit-coverage":
+            return _audit_coverage(args)
         return _read_store(args)
     except Exception as exc:
         print(f"quant-m2-data: {type(exc).__name__}: {exc}", file=sys.stderr)

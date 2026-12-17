@@ -12,6 +12,15 @@ from .source_registry import (
     SourcePermissionStatus, SourceUse, SourceRegistration,
     SourceAuthorization, SourceRegistryError, SourceRegistry,
 )
+from .historical_coverage import (
+    HistoricalCoverageAuditor,
+    HistoricalCoverageError,
+    HistoricalCoverageReport,
+    HistoricalCoverageStatus,
+    HistoricalSourceEvidence,
+    InstrumentSessionEvidence,
+    InstrumentSessionStatus,
+)
 from .feature_engineering import (
     PITAdjustedBar, PITFeatureEngineeringConfig, PITFeatureEngineeringPipeline,
     InsufficientPITHistory,
@@ -36,5 +45,9 @@ __all__ = [
     'PITFeatureEngineeringPipeline',
     'InsufficientPITHistory',
     'SourcePermissionStatus', 'SourceUse', 'SourceRegistration',
-    'SourceAuthorization', 'SourceRegistryError', 'SourceRegistry'
+    'SourceAuthorization', 'SourceRegistryError', 'SourceRegistry',
+    'HistoricalCoverageAuditor', 'HistoricalCoverageError',
+    'HistoricalCoverageReport', 'HistoricalCoverageStatus',
+    'HistoricalSourceEvidence', 'InstrumentSessionEvidence',
+    'InstrumentSessionStatus',
 ]
