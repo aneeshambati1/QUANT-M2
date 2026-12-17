@@ -456,32 +456,100 @@ class TaxLotLedger:
         self, snapshot: Dict[str, Dict[str, Any]]
     ) -> int:
         """Restore caller-persisted demerger dedup state after lots are restored."""
+        if not isinstance(snapshot, dict):
+            raise TypeError("demerger-action snapshot must be a dictionary")
         restored = 0
         with self._lock:
             for action_id, record in snapshot.items():
+                if not isinstance(action_id, str) or not action_id.strip():
+                    raise TaxLotError("restored demerger action ID must be non-empty")
+                if not isinstance(record, dict):
+                    raise TaxLotError(f"demerger record {action_id!r} must be a dictionary")
                 if action_id in self._applied_ca_actions:
                     raise TaxLotError(
                         f"corporate-action ID {action_id!r} is already registered as a split"
                     )
-                payload = (
-                    UUID(record["source_security_id"]),
-                    UUID(record["target_security_id"]),
-                    date.fromisoformat(record["effective_date"]),
-                    int(record["ratio_numerator"]),
-                    int(record["ratio_denominator"]),
-                    Decimal(record["child_cost_allocation_pct"]),
-                    date.fromisoformat(record["child_acquisition_date"]),
-                    bool(record["child_stt_paid"]),
-                    tuple(UUID(value) for value in record["eligible_lot_ids"]),
-                    record["source_id"],
-                    record["source_sha256"],
-                )
-                child_lot_ids = [UUID(value) for value in record.get("child_lot_ids", [])]
-                missing = [value for value in child_lot_ids if value not in self._lots]
-                if missing:
+
+                def required_uuid(name: str) -> UUID:
+                    raw = record.get(name)
+                    if not isinstance(raw, str):
+                        raise TaxLotError(f"restored demerger {name} must be a UUID string")
+                    try:
+                        return UUID(raw)
+                    except ValueError as exc:
+                        raise TaxLotError(f"restored demerger {name} is invalid") from exc
+
+                def required_date(name: str) -> date:
+                    raw = record.get(name)
+                    if not isinstance(raw, str):
+                        raise TaxLotError(f"restored demerger {name} must be an ISO date string")
+                    try:
+                        return date.fromisoformat(raw)
+                    except ValueError as exc:
+                        raise TaxLotError(f"restored demerger {name} is invalid") from exc
+
+                numerator = record.get("ratio_numerator")
+                denominator = record.get("ratio_denominator")
+                if any(
+                    isinstance(value, bool) or not isinstance(value, int) or value <= 0
+                    for value in (numerator, denominator)
+                ):
+                    raise TaxLotError("restored demerger ratios must be positive integers")
+                allocation_raw = record.get("child_cost_allocation_pct")
+                if not isinstance(allocation_raw, str):
+                    raise TaxLotError("restored demerger allocation percentage must be a Decimal string")
+                try:
+                    allocation_pct = Decimal(allocation_raw)
+                except Exception as exc:
+                    raise TaxLotError("restored demerger allocation percentage is invalid") from exc
+                if (
+                    not allocation_pct.is_finite()
+                    or not Decimal("0") <= allocation_pct <= Decimal("1")
+                ):
+                    raise TaxLotError("restored demerger allocation percentage must be finite and in [0, 1]")
+                child_stt_paid = record.get("child_stt_paid")
+                if not isinstance(child_stt_paid, bool):
+                    raise TaxLotError("restored demerger child_stt_paid must be a boolean")
+                source_id = record.get("source_id")
+                source_sha256 = record.get("source_sha256")
+                if not isinstance(source_id, str) or not source_id.strip():
+                    raise TaxLotError("restored demerger source_id must be non-empty")
+                if not isinstance(source_sha256, str) or not re.fullmatch(
+                    r"[0-9a-fA-F]{64}", source_sha256
+                ):
+                    raise TaxLotError("restored demerger source_sha256 must be a SHA-256 digest")
+                eligible_raw = record.get("eligible_lot_ids")
+                if not isinstance(eligible_raw, list) or any(not isinstance(item, str) for item in eligible_raw):
+                    raise TaxLotError("restored demerger eligible_lot_ids must be a list of UUID strings")
+                child_raw = record.get("child_lot_ids", [])
+                if not isinstance(child_raw, list) or any(not isinstance(item, str) for item in child_raw):
+                    raise TaxLotError("restored demerger child_lot_ids must be a list of UUID strings")
+                try:
+                    eligible_ids = tuple(UUID(value) for value in eligible_raw)
+                    child_lot_ids = [UUID(value) for value in child_raw]
+                except ValueError as exc:
+                    raise TaxLotError("restored demerger lot IDs contain an invalid UUID") from exc
+                if not eligible_ids or len(set(eligible_ids)) != len(eligible_ids):
+                    raise TaxLotError("restored demerger eligible lot IDs must be non-empty and unique")
+                if len(set(child_lot_ids)) != len(child_lot_ids):
+                    raise TaxLotError("restored demerger child lot IDs must be unique")
+                if any(value not in self._lots for value in eligible_ids + tuple(child_lot_ids)):
                     raise TaxLotError(
-                        f"cannot restore demerger {action_id!r}; successor lots are missing"
+                        f"cannot restore demerger {action_id!r}; referenced lots are missing"
                     )
+                payload = (
+                    required_uuid("source_security_id"),
+                    required_uuid("target_security_id"),
+                    required_date("effective_date"),
+                    numerator,
+                    denominator,
+                    allocation_pct,
+                    required_date("child_acquisition_date"),
+                    child_stt_paid,
+                    eligible_ids,
+                    source_id,
+                    source_sha256.lower(),
+                )
                 existing = self._demerger_refs.get(action_id)
                 if existing is not None and existing != (payload, child_lot_ids):
                     raise TaxLotError(
