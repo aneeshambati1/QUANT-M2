@@ -29,6 +29,16 @@ class TestPaperPortfolio:
 
         assert portfolio.current_nav == Decimal("11100")
 
+    def test_current_nav_never_falls_back_to_cash_when_valuation_fails(self, monkeypatch):
+        portfolio = PaperPortfolio(initial_cash=Decimal("10000"))
+
+        def fail_valuation(*args, **kwargs):
+            raise RuntimeError("synthetic valuation failure")
+
+        monkeypatch.setattr(portfolio.nav_calculator, "calculate_nav", fail_valuation)
+
+        assert portfolio.current_nav == Decimal("0")
+
     def test_initialization(self):
         """Test portfolio initialization."""
         portfolio = PaperPortfolio(initial_cash=Decimal('500000'))
