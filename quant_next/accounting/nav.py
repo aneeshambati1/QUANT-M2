@@ -156,6 +156,16 @@ class NAVCalculator:
         historical. Historical NAV is not validated performance evidence
         until the Batch 2B position-as-of repair.
         """
+        if type(as_of) is not date:
+            raise TypeError("as_of must be a datetime.date")
+        if not isinstance(security_prices, Mapping):
+            raise TypeError("security_prices must be a mapping")
+        for security_id, price in security_prices.items():
+            if not isinstance(security_id, UUID):
+                raise TypeError("security price keys must be canonical UUIDs")
+            if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+                raise ValueError("security prices must be positive finite Decimals")
+
         # D1: true point-in-time cash reconstruction (no future leakage).
         settled, receivables, payables, restricted = (
             self._cash_components_as_of(self.cash_ledger, as_of)
@@ -187,6 +197,11 @@ class NAVCalculator:
                     raise TypeError("position quantity keys must be canonical UUIDs")
                 if quantity < 0:
                     raise ValueError("position quantities cannot be negative")
+        for security_id, quantity in quantities.items():
+            if not isinstance(security_id, UUID):
+                raise TypeError("position quantity keys must be canonical UUIDs")
+            if not isinstance(quantity, Decimal) or not quantity.is_finite() or quantity < 0:
+                raise ValueError("position quantities must be finite non-negative Decimals")
         securities_with_positions = {
             security_id for security_id, quantity in quantities.items() if quantity > 0
         }
