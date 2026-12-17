@@ -18,6 +18,7 @@ dependencies = [
 quant-m2-paper = "quant_next.bot.cli:main"
 quant-m2-data = "quant_next.truth.cli:main"
 quant-m2-backtest = "quant_next.evaluation.backtest_cli:main"
+quant-m2-evaluate = "quant_next.evaluation.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=7.4,<9", "python-dotenv>=1.0,<2"]
