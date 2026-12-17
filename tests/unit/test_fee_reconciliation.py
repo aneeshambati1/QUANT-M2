@@ -150,3 +150,46 @@ def test_normalized_contract_note_csv_rejects_identity_disagreement_and_bad_sche
 
     with pytest.raises(FeeReconciliationError, match="missing required columns"):
         parse_normalized_contract_note_csv(b"reference,amount\nT1,1\n", source_id="broker:csv")
+
+
+def test_batch_reconciliation_keeps_missing_and_unexpected_notes_in_coverage():
+    from quant_next.accounting.fee_reconciliation import reconcile_fee_batch
+
+    expected = {
+        "TRADE-1": _expected(),
+        "TRADE-2": _expected(),
+    }
+    actual = (_note(),)
+    report = reconcile_fee_batch(expected, actual)
+
+    assert report.expected_trade_count == 2
+    assert report.actual_trade_count == 1
+    assert report.matched_trade_count == 1
+    assert report.missing_note_trade_references == ("TRADE-2",)
+    assert report.unexpected_note_trade_references == ()
+    assert report.fully_reconciled is False
+    assert report.match_rate == Decimal("0.5")
+
+
+def test_batch_reconciliation_reports_unexpected_notes_and_duplicate_trade_refs():
+    from quant_next.accounting.fee_reconciliation import reconcile_fee_batch
+
+    extra = BrokerContractNote(
+        broker_reference="BR-EXTRA",
+        trade_reference="UNEXPECTED",
+        trade_date=TRADE_DATE,
+        exchange="NSE",
+        side=FeeSide.BUY,
+        quantity=Decimal("10"),
+        price=Decimal("100"),
+        charges=_note().charges,
+        source_id="broker:contract-note",
+        source_sha256="b" * 64,
+    )
+    report = reconcile_fee_batch({"TRADE-1": _expected()}, (_note(), extra))
+    assert report.unexpected_note_trade_references == ("UNEXPECTED",)
+    assert report.fully_reconciled is False
+
+    with pytest.raises(FeeReconciliationError, match="duplicate broker contract note"):
+        reconcile_fee_batch({"TRADE-1": _expected()}, (_note(), _note()))
+
