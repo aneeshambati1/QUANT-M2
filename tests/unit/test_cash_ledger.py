@@ -270,6 +270,22 @@ class TestCashLedgerAsOf:
         assert pos.unsettled_payables == Decimal('0')
         assert pos.unsettled_receivables == Decimal('0')
 
+    def test_future_transaction_is_invisible_before_trade_date(self):
+        ledger = CashLedger(initial_balance=Decimal("100000"))
+        ledger.record_sale_proceeds(
+            amount=Decimal("50000"),
+            transaction_date=date(2020, 1, 5),
+            settlement_date=date(2020, 1, 7),
+        )
+
+        before_trade = ledger.get_position(as_of=date(2020, 1, 4))
+        assert before_trade.settled_cash == Decimal("100000")
+        assert before_trade.unsettled_receivables == Decimal("0")
+        assert before_trade.unsettled_payables == Decimal("0")
+
+        trade_date = ledger.get_position(as_of=date(2020, 1, 5))
+        assert trade_date.unsettled_receivables == Decimal("50000")
+
     def test_per_call_date_does_not_mutate_persistent_date(self):
         """A per-call as_of leaves the persistent clock untouched."""
         self.ledger.set_as_of(date(2020, 1, 2))
