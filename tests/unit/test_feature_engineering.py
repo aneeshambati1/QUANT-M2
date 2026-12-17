@@ -24,7 +24,9 @@ def _bars(instrument, *, n=260, public_delay_days=1, ingested_delay_days=2, basi
             instrument_id=instrument,
             session_date=session,
             adjusted_close=Decimal("100") + Decimal(index) / Decimal("10"),
+            traded_price=Decimal("100") + Decimal(index) / Decimal("10"),
             volume=10000 + index,
+            currency="INR",
             effective_at=session,
             public_available_at=session + timedelta(days=public_delay_days),
             system_ingested_at=session + timedelta(days=ingested_delay_days),
@@ -95,7 +97,8 @@ def test_feature_pipeline_requires_full_history_and_constant_adjustment_basis():
     mixed = _bars(instrument, n=12)
     mixed[-1] = PITAdjustedBar(
         instrument, mixed[-1].session_date, mixed[-1].adjusted_close,
-        mixed[-1].volume, mixed[-1].effective_at, mixed[-1].public_available_at,
+        mixed[-1].traded_price, mixed[-1].volume, mixed[-1].currency,
+        mixed[-1].effective_at, mixed[-1].public_available_at,
         mixed[-1].system_ingested_at, mixed[-1].source_id, mixed[-1].source_hash,
         "new-basis",
     )
@@ -119,7 +122,7 @@ def test_feature_pipeline_rejects_duplicate_and_invalid_source_hash():
     row = rows[-1]
     with pytest.raises(ValueError, match="SHA-256"):
         PITAdjustedBar(
-            row.instrument_id, row.session_date, row.adjusted_close, row.volume,
-            row.effective_at, row.public_available_at, row.system_ingested_at,
+            row.instrument_id, row.session_date, row.adjusted_close, row.traded_price,
+            row.volume, row.currency, row.effective_at, row.public_available_at, row.system_ingested_at,
             row.source_id, "not-a-hash", row.adjustment_basis_id,
         )

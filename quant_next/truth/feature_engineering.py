@@ -37,7 +37,9 @@ class PITAdjustedBar:
     instrument_id: UUID
     session_date: datetime
     adjusted_close: Decimal
+    traded_price: Decimal
     volume: int
+    currency: str
     effective_at: datetime
     public_available_at: Optional[datetime]
     system_ingested_at: datetime
@@ -63,6 +65,14 @@ class PITAdjustedBar:
             or self.adjusted_close <= 0
         ):
             raise ValueError("adjusted_close must be a positive finite Decimal")
+        if (
+            not isinstance(self.traded_price, Decimal)
+            or not self.traded_price.is_finite()
+            or self.traded_price <= 0
+        ):
+            raise ValueError("traded_price must be a positive finite Decimal")
+        if not isinstance(self.currency, str) or not re.fullmatch(r"[A-Z]{3}", self.currency):
+            raise ValueError("currency must be a three-letter uppercase ISO currency code")
         if isinstance(self.volume, bool) or not isinstance(self.volume, int) or self.volume < 0:
             raise ValueError("volume must be a non-negative integer")
         for name, value in (
@@ -144,7 +154,9 @@ class PITFeatureEngineeringPipeline:
                 "session_date": bar.session_date.isoformat(),
                 "effective_at": bar.effective_at.isoformat(),
                 "adjusted_close": str(bar.adjusted_close),
+                "traded_price": str(bar.traded_price),
                 "volume": bar.volume,
+                "currency": bar.currency,
                 "public_available_at": (
                     bar.public_available_at.isoformat() if bar.public_available_at else None
                 ),
@@ -234,8 +246,11 @@ class PITFeatureEngineeringPipeline:
                 )
                 realized_vol = Decimal(str(math.sqrt(sample_variance * 252.0)))
                 turnover_bars = required[-self.config.turnover_lookback_sessions:]
+                currencies = {bar.currency for bar in turnover_bars}
+                if len(currencies) != 1:
+                    raise ValueError("turnover feature requires a single consistent currency")
                 average_turnover = sum(
-                    (bar.adjusted_close * Decimal(bar.volume) for bar in turnover_bars),
+                    (bar.traded_price * Decimal(bar.volume) for bar in turnover_bars),
                     Decimal("0"),
                 ) / Decimal(len(turnover_bars))
                 trend_bars = required[-self.config.trend_lookback_sessions:]
@@ -265,7 +280,7 @@ class PITFeatureEngineeringPipeline:
                 ("momentum_12_1", momentum, "decimal_return"),
                 ("short_term_reversal_1m", reversal, "decimal_return"),
                 ("realized_volatility_63", realized_vol, "annualized_decimal_volatility"),
-                ("average_daily_turnover_20", average_turnover, "INR_per_session"),
+                ("average_daily_turnover_20", average_turnover, f"{turnover_bars[-1].currency}_per_session"),
                 ("price_vs_sma_50", price_vs_sma, "decimal_return"),
             )
             for name, value, unit in values:
