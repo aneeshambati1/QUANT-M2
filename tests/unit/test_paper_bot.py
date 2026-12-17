@@ -15,6 +15,7 @@ from quant_next.discovery.forecast import (
     QuantileEstimate,
 )
 from quant_next.paper.trading_engine import PaperTradingEngine
+from quant_next.market_state.axes import AxisEstimate, MarketStateAxes
 from quant_next.paper.market_restrictions import MarketExecutionRestrictions
 from quant_next.bot.paper_bot import (
     PaperBotConfig,
@@ -435,3 +436,57 @@ def test_operational_bot_requires_and_propagates_market_restriction_evidence():
     assert engine.broker.config.require_market_restrictions is True
     assert engine._security_market_restrictions[security_id].source_sha256 == "c" * 64
 
+
+
+
+def _market_axes(as_of, cutoff, snapshot_id):
+    def axis(value):
+        return AxisEstimate(
+            value=value,
+            uncertainty=Decimal("0.10"),
+            sample_count=100,
+            quality_flags=(),
+        )
+
+    return MarketStateAxes(
+        as_of=as_of,
+        knowledge_cutoff=cutoff,
+        version="market-state-axes-v1",
+        trend_breadth=axis(Decimal("0")),
+        vol_stress=axis(Decimal("1")),
+        dispersion_corr=axis(Decimal("1")),
+        liquidity_surveillance=axis(Decimal("1")),
+        input_snapshot_id=snapshot_id,
+    )
+
+
+def test_paper_bot_market_state_increases_optimizer_conservatism_without_relaxing_hard_limits():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+    baseline = bot._build_optimizer_from_risk_limits()
+    axes = _market_axes(as_of.date(), panel.cutoff_at, str(panel.snapshot_id))
+    adjusted = bot._build_optimizer_from_risk_limits(axes)
+
+    assert adjusted.risk_aversion == baseline.risk_aversion * Decimal("2")
+    assert adjusted.min_cash_reserve == baseline.min_cash_reserve + Decimal("0.05")
+    assert adjusted.max_position_weight == baseline.max_position_weight
+    assert adjusted.max_sector_weight == baseline.max_sector_weight
+
+
+def test_paper_bot_rejects_market_state_from_an_unmatched_pit_snapshot_before_mutation():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+    axes = _market_axes(as_of.date(), panel.cutoff_at, "different-pit-snapshot")
+
+    with pytest.raises(PaperBotCycleRejected, match="snapshot does not match"):
+        bot.run_cycle(
+            as_of=as_of,
+            quotes=(quote,),
+            forecasts=(forecast,),
+            return_panel=panel,
+            sector_by_security={security_id: "TECH"},
+            market_state_axes=axes,
+        )
+
+    assert engine._current_date is None
+    assert engine.portfolio.order_manager.get_active_orders() == []
