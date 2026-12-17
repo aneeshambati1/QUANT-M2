@@ -189,7 +189,7 @@ class SQLiteExecutionEventJournal:
                     self._db.execute("ROLLBACK")
                 raise
 
-    def load(self) -> List[Tuple[int, str, str, str]]:
+    def load(self) -> List[Tuple[int, str, str, str, int]]:
         with self._lock:
             integrity = self._db.execute("PRAGMA integrity_check").fetchone()
             if not integrity or integrity[0] != "ok":
