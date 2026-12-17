@@ -291,3 +291,38 @@ def test_non_uuid_security_id_is_rejected_before_order_creation():
             price=Decimal("10"),
         )
     assert portfolio.event_store.get_all_events() == []
+
+@pytest.mark.parametrize(
+    "fill_quantity,fill_price,fees",
+    [
+        (Decimal("NaN"), Decimal("10"), Decimal("0")),
+        (Decimal("1"), Decimal("Infinity"), Decimal("0")),
+        (Decimal("1"), Decimal("10"), Decimal("-1")),
+        (1.0, Decimal("10"), Decimal("0")),
+        (Decimal("1"), 10.0, Decimal("0")),
+        (Decimal("1"), Decimal("10"), Decimal("NaN")),
+    ],
+)
+def test_invalid_fill_facts_are_rejected_before_event_creation(
+    fill_quantity, fill_price, fees
+):
+    portfolio = PaperPortfolio()
+    order_id = portfolio.submit_order(
+        security_id=uuid4(),
+        side="buy",
+        quantity=Decimal("10"),
+        price=Decimal("10"),
+    )
+    assert order_id is not None
+    event_count = len(portfolio.event_store.get_all_events())
+
+    with pytest.raises(ValueError):
+        portfolio.record_fill(
+            order_id=order_id,
+            fill_quantity=fill_quantity,
+            fill_price=fill_price,
+            fees=fees,
+        )
+
+    assert len(portfolio.event_store.get_all_events()) == event_count
+    assert portfolio.order_manager.get_order(order_id).filled_quantity == Decimal("0")
