@@ -364,7 +364,9 @@ class EventStore:
                     or event.timestamp < previous
                 ):
                     raise ExecutionError(
-                        "Rejection timestamp cannot precede the latest order event"
+                        "Rejection timestamp "
+                        f"{event.timestamp.isoformat()} cannot precede latest order event "
+                        f"{previous.isoformat()}"
                     )
     
     def _assign_sequence(self, event: ExecutionEvent, seq: int) -> ExecutionEvent:
