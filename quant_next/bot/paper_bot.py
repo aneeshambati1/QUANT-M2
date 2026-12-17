@@ -24,6 +24,12 @@ from quant_next.portfolio.scenario_generation import (
     PITHistoricalReturnPanel,
     ScenarioGenerationRejected,
 )
+from quant_next.portfolio.forecast_conditioning import (
+    ScenarioConditioningRejected,
+    condition_joint_scenarios,
+)
+from quant_next.market_state.axes import MarketStateAxes
+from quant_next.market_state.policy import compute_market_state_policy_adjustment
 from quant_next.portfolio.scenario_optimizer import (
     PortfolioCandidate,
     ScenarioOptimizationRejected,
@@ -232,12 +238,15 @@ class PaperTradingBot:
         )
         self._last_cycle_date: Optional[date] = getattr(engine, "_current_date", None)
 
-    def _build_optimizer_from_risk_limits(self) -> ScenarioPortfolioOptimizer:
-        """Derive all concentration limits from independent active hard risk policy.
+    def _build_optimizer_from_risk_limits(
+        self,
+        market_state_axes: Optional[MarketStateAxes] = None,
+    ) -> ScenarioPortfolioOptimizer:
+        """Derive hard limits from RiskAuthority and optional PIT state adjustment.
 
-        No fixed stock count or bot-local position/sector caps are applied.
-        RiskAuthority is the only source of hard exposure boundaries. A 1%
-        buffer keeps discrete whole-share targets inside strict risk checks.
+        Market state changes only optimizer conservatism; it never relaxes
+        independent hard exposure boundaries. A 1% buffer keeps discrete
+        whole-share targets inside strict risk checks.
         """
         active_hard = [
             limit
@@ -274,9 +283,14 @@ class PaperTradingBot:
         max_position = min(position_caps)
         max_sector = min(sector_caps)
         min_cash = max(reserve_floors)
+        risk_aversion = self.config.risk_aversion
+        if market_state_axes is not None:
+            adjustment = compute_market_state_policy_adjustment(market_state_axes)
+            min_cash += adjustment.cash_reserve_addon
+            risk_aversion *= adjustment.risk_aversion_multiplier
         if max_position <= 0 or max_sector <= 0 or min_cash >= _ONE:
             raise PaperBotCycleRejected(
-                "active hard risk limits leave no feasible paper-trading allocation"
+                "active hard risk limits and market-state policy leave no feasible paper-trading allocation"
             )
 
         return ScenarioPortfolioOptimizer(
@@ -284,7 +298,7 @@ class PaperTradingBot:
             max_sector_weight=max_sector,
             max_position_weight=max_position,
             max_positions=None,
-            risk_aversion=self.config.risk_aversion,
+            risk_aversion=risk_aversion,
             cvar_level=self.config.cvar_level,
             minimum_calibration_samples=self.config.minimum_calibration_samples,
             maximum_ood_score=self.config.maximum_ood_score,
@@ -301,6 +315,7 @@ class PaperTradingBot:
         tax_cost_rate_on_sales: Optional[Mapping[UUID, Decimal]] = None,
         market_snapshot_id: Optional[str] = None,
         market_provenance_ref: Optional[str] = None,
+        market_state_axes: Optional[MarketStateAxes] = None,
     ) -> PaperBotCycleResult:
         """Mark the portfolio, settle prior orders, optimize, and submit orders.
 
@@ -341,6 +356,24 @@ class PaperTradingBot:
             ):
                 raise ValueError("tax_cost_rate_on_sales must map UUIDs to finite rates in [0, 1]")
         trade_date = as_of.date()
+        if market_state_axes is not None:
+            if not isinstance(market_state_axes, MarketStateAxes):
+                raise TypeError("market_state_axes must be MarketStateAxes or None")
+            if market_state_axes.as_of != trade_date:
+                raise PaperBotCycleRejected(
+                    "market-state axes date must match the paper decision session"
+                )
+            if market_state_axes.knowledge_cutoff > return_panel.cutoff_at:
+                raise PaperBotCycleRejected(
+                    "market-state axes knowledge cutoff is newer than the PIT return panel"
+                )
+            if (
+                market_state_axes.input_snapshot_id is not None
+                and market_state_axes.input_snapshot_id != str(return_panel.snapshot_id)
+            ):
+                raise PaperBotCycleRejected(
+                    "market-state axes snapshot does not match the PIT return panel"
+                )
         if self._last_cycle_date is not None and trade_date <= self._last_cycle_date:
             raise PaperBotCycleRejected(
                 f"duplicate or out-of-order paper cycle: {trade_date}"
@@ -390,11 +423,19 @@ class PaperTradingBot:
                     f"forecast for {forecast.instrument_id} is not allocation eligible: {reason}"
                 )
         try:
-            scenarios = self._generator.generate(
+            historical_scenarios = self._generator.generate(
                 return_panel, horizon_sessions=self.config.horizon_sessions
+            )
+            scenarios = condition_joint_scenarios(
+                historical_scenarios,
+                forecast_by_id,
+                minimum_calibration_samples=self.config.minimum_calibration_samples,
+                maximum_ood_score=self.config.maximum_ood_score,
             )
         except ScenarioGenerationRejected as exc:
             raise PaperBotCycleRejected(f"scenario generation rejected: {exc}") from exc
+        except ScenarioConditioningRejected as exc:
+            raise PaperBotCycleRejected(f"forecast scenario conditioning rejected: {exc}") from exc
 
         current_positions = self.engine.portfolio.get_positions()
         active_orders = self.engine.portfolio.order_manager.get_active_orders()
@@ -438,7 +479,7 @@ class PaperTradingBot:
         # Validate independent hard-risk policy before settling the session.
         # A missing or infeasible policy must not consume the one permitted
         # processing pass for this exchange date.
-        optimizer = self._build_optimizer_from_risk_limits()
+        optimizer = self._build_optimizer_from_risk_limits(market_state_axes)
 
         tick_sizes = {sid: quote.tick_size for sid, quote in quote_by_id.items()}
         bids = {sid: quote.bid for sid, quote in quote_by_id.items()}
