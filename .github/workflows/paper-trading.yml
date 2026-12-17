@@ -228,12 +228,6 @@ jobs:
                   raise SystemExit(f"{label} URL must be HTTPS without credentials or query parameters.")
           PY
 
-      - name: Initialize first paper account
-        if: ${{ steps.prior.outputs.prior_run_exists != 'true' }}
-        env:
-          INITIAL_CASH: ${{ inputs.initial_cash }}
-        run: python -m quant_next.bot init --state-dir state/paper --initial-cash "$INITIAL_CASH"
-
       - name: Download exchange holiday calendar
         env:
           CALENDAR_URL: ${{ vars.QUANT_EXCHANGE_HOLIDAY_CSV_URL }}
@@ -260,6 +254,12 @@ jobs:
           with open(path, "wb") as handle:
               handle.write(content)
           PY
+
+      - name: Initialize first paper account
+        if: ${{ steps.prior.outputs.prior_run_exists != 'true' }}
+        env:
+          INITIAL_CASH: ${{ inputs.initial_cash }}
+        run: python -m quant_next.bot init --state-dir state/paper --initial-cash "$INITIAL_CASH"
 
       - name: Run one risk-authorized paper session
         env:
