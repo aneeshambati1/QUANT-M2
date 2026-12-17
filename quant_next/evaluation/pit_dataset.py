@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
@@ -25,6 +25,8 @@ IST = ZoneInfo("Asia/Kolkata")
 @dataclass(frozen=True)
 class PITDatasetBuildReport:
     training_cutoff: date
+    training_knowledge_cutoff: datetime
+    session_cutoff_schedule_sha256: str
     horizon_sessions: int
     candidate_feature_snapshots: int
     accepted_examples: int
@@ -52,7 +54,9 @@ class PITTrainingDatasetBuilder:
         adjusted_bars: Iterable[PITAdjustedBar],
         *,
         expected_sessions: Sequence[date],
+        session_cutoffs: Mapping[date, datetime],
         training_cutoff: date,
+        training_knowledge_cutoff: datetime,
         horizon_sessions: int,
         required_features: Sequence[str],
         mode: TemporalMode = TemporalMode.HISTORICAL_PUBLIC,
@@ -60,6 +64,14 @@ class PITTrainingDatasetBuilder:
     ) -> tuple[tuple[PITTrainingExample, ...], PITDatasetBuildReport]:
         if type(training_cutoff) is not date:
             raise TypeError("training_cutoff must be a datetime.date")
+        if (
+            not isinstance(training_knowledge_cutoff, datetime)
+            or training_knowledge_cutoff.tzinfo is None
+            or training_knowledge_cutoff.utcoffset() is None
+        ):
+            raise ValueError("training_knowledge_cutoff must be timezone-aware")
+        if training_knowledge_cutoff.astimezone(IST).date() > training_cutoff:
+            raise ValueError("training_knowledge_cutoff cannot be after training_cutoff")
         if isinstance(horizon_sessions, bool) or not isinstance(horizon_sessions, int):
             raise TypeError("horizon_sessions must be an integer")
         if horizon_sessions not in (21, 63, 126, 189, 252, 378):
@@ -79,6 +91,27 @@ class PITTrainingDatasetBuilder:
             raise ValueError("expected_sessions must be a non-empty sequence of datetime.date values")
         if tuple(sorted(set(sessions))) != sessions:
             raise ValueError("expected_sessions must be unique and strictly increasing")
+        if not isinstance(session_cutoffs, Mapping) or set(session_cutoffs) != set(sessions):
+            raise ValueError("session_cutoffs must provide exactly one decision cutoff for every expected session")
+        previous_cutoff = None
+        cutoff_payload = []
+        for day in sessions:
+            cutoff = session_cutoffs[day]
+            if (
+                not isinstance(cutoff, datetime)
+                or cutoff.tzinfo is None
+                or cutoff.utcoffset() is None
+            ):
+                raise ValueError(f"decision cutoff for {day} must be timezone-aware")
+            if cutoff.astimezone(IST).date() != day:
+                raise ValueError(f"decision cutoff for {day} must fall on that exchange session in IST")
+            if previous_cutoff is not None and cutoff <= previous_cutoff:
+                raise ValueError("session decision cutoffs must be strictly increasing")
+            previous_cutoff = cutoff
+            cutoff_payload.append([day.isoformat(), cutoff.isoformat()])
+        session_cutoff_schedule_sha256 = hashlib.sha256(json.dumps(
+            cutoff_payload, separators=(",", ":"), ensure_ascii=True
+        ).encode("utf-8")).hexdigest()
         feature_names = tuple(required_features)
         if not feature_names or len(feature_names) != len(set(feature_names)):
             raise ValueError("required_features must be a non-empty unique sequence")
@@ -161,25 +194,27 @@ class PITTrainingDatasetBuilder:
             else:
                 raise TypeError("unsupported temporal mode")
 
-            # A feature vector becomes usable only after every required feature
-            # is knowable. Map that timestamp to the first supplied exchange
-            # session on/after its local date. The price-bar effective date and
-            # the feature decision date are deliberately retained separately.
-            availability_day = latest_available_at.astimezone(IST).date()
+            # Assign a feature vector to the first exchange session whose
+            # explicit decision cutoff is at or after every required feature's
+            # availability time. A timestamp after today's close must roll to
+            # a later session; a calendar-date-only mapping would leak it.
             decision_day = next(
-                (candidate for candidate in sessions if candidate >= availability_day),
+                (
+                    candidate for candidate in sessions
+                    if candidate >= effective_day
+                    and session_cutoffs[candidate] >= latest_available_at
+                ),
                 None,
             )
             if decision_day is None or decision_day >= training_cutoff:
                 counters["unavailable_features"] += 1
                 continue
-            decision_close = datetime.combine(
-                decision_day, time(23, 59, 59), tzinfo=IST
-            )
-            if first.effective_at > decision_close or first.effective_at.astimezone(IST).date() > decision_day:
-                counters["unavailable_features"] += 1
-                continue
-            if latest_available_at > decision_close:
+            decision_cutoff_at = session_cutoffs[decision_day]
+            if (
+                first.effective_at > decision_cutoff_at
+                or first.effective_at.astimezone(IST).date() > decision_day
+                or latest_available_at > decision_cutoff_at
+            ):
                 counters["unavailable_features"] += 1
                 continue
             decision_key = (instrument_id, decision_day)
@@ -234,20 +269,23 @@ class PITTrainingDatasetBuilder:
             if len(basis_ids) != 1:
                 counters["basis_changes"] += 1
                 continue
-            training_cutoff_at = datetime.combine(
-                training_cutoff, time(23, 59, 59), tzinfo=IST
-            )
+            if any(row.effective_at > training_knowledge_cutoff for row in typed_window):
+                counters["unmatured_labels"] += 1
+                continue
             if mode is TemporalMode.HISTORICAL_PUBLIC:
                 if any(
                     row.public_available_at is None
-                    or row.public_available_at > training_cutoff_at
+                    or row.public_available_at > training_knowledge_cutoff
                     or row.availability_uncertain
                     for row in typed_window
                 ):
                     counters["unmatured_labels"] += 1
                     continue
             else:
-                if any(row.system_ingested_at > training_cutoff_at for row in typed_window):
+                if any(
+                    row.system_ingested_at > training_knowledge_cutoff
+                    for row in typed_window
+                ):
                     counters["unmatured_labels"] += 1
                     continue
 
@@ -283,24 +321,34 @@ class PITTrainingDatasetBuilder:
             last_target_index[instrument_id] = target_index
             last_feature_index[instrument_id] = start_index
 
-        dataset_payload = [
-            {
-                "instrument_id": str(row.instrument_id),
-                "feature_as_of": row.feature_as_of.isoformat(),
-                "target_start": row.target_start.isoformat(),
-                "target_end": row.target_end.isoformat(),
-                "target_horizon_sessions": row.target_horizon_sessions,
-                "feature_snapshot_id": row.feature_snapshot_id,
-                "target_return": str(row.target_return),
-            }
-            for row in examples
-        ]
+        dataset_payload = {
+            "schema_version": 2,
+            "training_cutoff": training_cutoff.isoformat(),
+            "training_knowledge_cutoff": training_knowledge_cutoff.isoformat(),
+            "session_cutoff_schedule_sha256": session_cutoff_schedule_sha256,
+            "mode": mode.value,
+            "horizon_sessions": horizon_sessions,
+            "examples": [
+                {
+                    "instrument_id": str(row.instrument_id),
+                    "feature_as_of": row.feature_as_of.isoformat(),
+                    "target_start": row.target_start.isoformat(),
+                    "target_end": row.target_end.isoformat(),
+                    "target_horizon_sessions": row.target_horizon_sessions,
+                    "feature_snapshot_id": row.feature_snapshot_id,
+                    "target_return": str(row.target_return),
+                }
+                for row in examples
+            ],
+        }
         dataset_sha = hashlib.sha256(json.dumps(
             dataset_payload, sort_keys=True, separators=(",", ":"),
             ensure_ascii=False, allow_nan=False,
         ).encode("utf-8")).hexdigest()
         report = PITDatasetBuildReport(
             training_cutoff=training_cutoff,
+            training_knowledge_cutoff=training_knowledge_cutoff,
+            session_cutoff_schedule_sha256=session_cutoff_schedule_sha256,
             horizon_sessions=horizon_sessions,
             candidate_feature_snapshots=len(eligible_features),
             accepted_examples=len(examples),
