@@ -208,18 +208,23 @@ class Disposal:
             raise TypeError("disposal_date must be a datetime.date")
         if not isinstance(self.holding_period, HoldingPeriod):
             raise TypeError("holding_period must be a HoldingPeriod")
-        for name, value, strictly_positive in (
-            ("quantity", self.quantity, True),
-            ("proceeds_per_unit", self.proceeds_per_unit, False),
-            ("disposal_costs", self.disposal_costs, False),
-            ("realized_gain_loss", self.realized_gain_loss, False),
-            ("split_factor_at_disposal", self.split_factor_at_disposal, True),
+        for name, value in (
+            ("quantity", self.quantity),
+            ("proceeds_per_unit", self.proceeds_per_unit),
+            ("disposal_costs", self.disposal_costs),
+            ("realized_gain_loss", self.realized_gain_loss),
+            ("split_factor_at_disposal", self.split_factor_at_disposal),
         ):
             if not isinstance(value, Decimal) or not value.is_finite():
                 raise ValueError(f"{name} must be a finite Decimal")
-            if value < 0 or (strictly_positive and value == 0):
-                qualifier = "positive" if strictly_positive else "non-negative"
-                raise ValueError(f"{name} must be {qualifier}")
+        if self.quantity <= 0:
+            raise ValueError("quantity must be positive")
+        if self.proceeds_per_unit < 0:
+            raise ValueError("proceeds_per_unit must be non-negative")
+        if self.disposal_costs < 0:
+            raise ValueError("disposal_costs must be non-negative")
+        if self.split_factor_at_disposal <= 0:
+            raise ValueError("split_factor_at_disposal must be positive")
         if self.reference_id is not None and (
             not isinstance(self.reference_id, str) or not self.reference_id.strip()
         ):
