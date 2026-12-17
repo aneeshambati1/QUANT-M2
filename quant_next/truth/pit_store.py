@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS fact_eod_ohlcv_raw (
     source_id VARCHAR NOT NULL DEFAULT 'unknown',
     parser_version VARCHAR, public_available_at TIMESTAMP, system_ingested_at TIMESTAMP NOT NULL,
     availability_uncertain BOOLEAN NOT NULL DEFAULT TRUE,
+    availability_evidence_hash VARCHAR,
     row_fingerprint VARCHAR NOT NULL, UNIQUE(row_fingerprint)
 );
 CREATE TABLE IF NOT EXISTS fact_corporate_action_revisions (
@@ -196,6 +197,10 @@ class PersistentPITStore:
             "ALTER TABLE fact_eod_ohlcv_raw "
             "ADD COLUMN IF NOT EXISTS availability_uncertain BOOLEAN DEFAULT TRUE"
         )
+        self.con.execute(
+            "ALTER TABLE fact_eod_ohlcv_raw "
+            "ADD COLUMN IF NOT EXISTS availability_evidence_hash VARCHAR"
+        )
         ddl_hash = hashlib.sha256(_DDL.encode()).hexdigest()
         self.con.execute("INSERT OR IGNORE INTO fact_schema_versions VALUES (?,?,?,?)",
                          [SCHEMA_VERSION, _ts(datetime.now(timezone.utc)), ddl_hash,
@@ -284,7 +289,16 @@ class PersistentPITStore:
                                    entity_key, record_type)
 
     def insert_eod(self, row: Dict[str, Any]) -> bool:
-        fp = hashlib.sha256(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest()
+        # The ingest clock is metadata, not row identity. Re-importing the same
+        # archived source and evidence is idempotent; a correction to the public
+        # timestamp or evidence digest creates a distinct immutable revision.
+        fingerprint_payload = {
+            key: value for key, value in row.items()
+            if key != "system_ingested_at"
+        }
+        fp = hashlib.sha256(json.dumps(
+            fingerprint_payload, sort_keys=True, default=str
+        ).encode()).hexdigest()
         if self.con.execute("SELECT 1 FROM fact_eod_ohlcv_raw WHERE row_fingerprint=?",
                             [fp]).fetchone():
             return False
@@ -292,12 +306,14 @@ class PersistentPITStore:
                 "prev_close","open","high","low","close","last_price","volume","turnover",
                 "num_trades","deliverable_qty","delivery_pct","trading_status",
                 "identity_resolved","source_file_hash","source_id","parser_version",
-                "public_available_at","system_ingested_at","availability_uncertain"]
+                "public_available_at","system_ingested_at","availability_uncertain",
+                "availability_evidence_hash"]
         vals = [row.get(c) for c in cols]
         vals[21] = row.get("source_id") or "unknown"
         vals[23] = _ts(row.get("public_available_at"))
         vals[24] = _ts(row.get("system_ingested_at"))
         vals[25] = bool(row.get("availability_uncertain", True))
+        vals[26] = row.get("availability_evidence_hash")
         self.con.execute(
             f"INSERT INTO fact_eod_ohlcv_raw ({','.join(cols)}, row_fingerprint) "
             f"VALUES ({','.join(['?']*len(cols))}, ?)", vals + [fp])
