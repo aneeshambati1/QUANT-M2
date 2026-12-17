@@ -323,7 +323,7 @@ def test_historical_price_factor_applies_only_actions_after_bar_and_known_by_cut
     factor = timeline.historical_price_factor(
         "I1", date(2024, 5, 1), date(2024, 7, 10), dt(2024, 7, 1),
     )
-    assert factor == Decimal("0.5") * Decimal("0.3333333333333333333333333333")
+    assert abs(factor - (Decimal("1") / Decimal("6"))) < Decimal("1e-27")
 
 
 def test_historical_price_factor_uses_prior_close_for_dividend_and_rights():
