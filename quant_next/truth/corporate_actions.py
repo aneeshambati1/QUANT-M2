@@ -256,9 +256,9 @@ class CorporateActionProcessor:
             prev_ex_date = action.ex_date
             
             # Validate record date
-            if action.record_date >= action.ex_date:
+            if action.record_date < action.ex_date:
                 errors.append(
-                    f"Record date {action.record_date} must be before ex-date {action.ex_date}"
+                    f"Record date {action.record_date} must be on or after ex-date {action.ex_date}"
                 )
         
         return errors
