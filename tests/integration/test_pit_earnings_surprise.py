@@ -187,9 +187,8 @@ def test_price_scaled_sue_uses_median_latest_analyst_estimates_and_exact_t_minus
 def test_signal_identity_is_stable_on_repeated_scans(tmp_path):
     store, family, _event_day, decision_at, market_data = _fixture(tmp_path)
     try:
-        scan_date = decision_at.astimezone(IST).date()
-        first = family.scan(scan_date, [INSTRUMENT], market_data, {}, {})
-        second = family.scan(scan_date, [INSTRUMENT], market_data, {}, {})
+        first = _scan(family, decision_at, market_data).signals
+        second = _scan(family, decision_at, market_data).signals
         assert len(first) == len(second) == 1
         assert first[0].signal_id == second[0].signal_id
     finally:
