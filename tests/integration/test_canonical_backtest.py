@@ -1,0 +1,360 @@
+from dataclasses import replace
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+import pytest
+
+from quant_next.bot.paper_bot import PaperBotConfig, PaperMarketQuote
+from quant_next.discovery.forecast import (
+    CalibrationMetrics,
+    DistributionalForecast,
+    DurationDistribution,
+    ForecastDataGrade,
+    HorizonForecast,
+    QuantileEstimate,
+)
+from quant_next.evaluation.experiment_manifest import ExperimentManifest
+from quant_next.evaluation.trial_ledger import SQLiteTrialLedger
+from quant_next.paper.broker import PaperBrokerConfig
+from quant_next.portfolio.scenario_generation import (
+    HistoricalReturnObservation,
+    PITHistoricalReturnPanel,
+)
+from quant_next.evaluation.canonical_backtest import (
+    BacktestPreRegistration,
+    CanonicalBacktestRejected,
+    CanonicalEngineBacktester,
+    build_pit_return_panel,
+    pit_panel_decision_hash,
+)
+from quant_next.portfolio.scenario_generation import HistoricalReturnObservation
+
+
+def _row(day, available_at, value):
+    return HistoricalReturnObservation(
+        session_date=day,
+        cash_return=Decimal("0.0001"),
+        instrument_returns={UUID(int=1): Decimal(value)},
+        available_at=available_at,
+    )
+
+
+def test_future_files_and_late_corrections_do_not_change_pit_hash():
+    cutoff = datetime.fromisoformat("2026-01-10T16:00:00+05:30")
+    base = _row(date(2026, 1, 9), datetime.fromisoformat("2026-01-09T18:00:00+05:30"), "0.01")
+    late_correction = _row(date(2026, 1, 9), datetime.fromisoformat("2026-01-11T09:00:00+05:30"), "-0.20")
+    future_session = HistoricalReturnObservation(
+        session_date=date(2026, 1, 12),
+        cash_return=Decimal("0"),
+        instrument_returns={UUID(int=1): Decimal("0.40")},
+        available_at=None,
+    )
+    original = build_pit_return_panel(
+        cutoff_at=cutoff, provenance_ref="fixture://prices/v1",
+        instrument_ids=(UUID(int=1),), observations=(base,),
+    )
+    appended = build_pit_return_panel(
+        cutoff_at=cutoff, provenance_ref="fixture://prices/v1",
+        instrument_ids=(UUID(int=1),), observations=(base, late_correction, future_session),
+    )
+    assert pit_panel_decision_hash(original) == pit_panel_decision_hash(appended)
+
+
+def test_correction_changes_pit_hash_only_after_it_becomes_available():
+    cutoff_before = datetime.fromisoformat("2026-01-10T16:00:00+05:30")
+    cutoff_after = datetime.fromisoformat("2026-01-12T16:00:00+05:30")
+    base = _row(date(2026, 1, 9), datetime.fromisoformat("2026-01-09T18:00:00+05:30"), "0.01")
+    correction = _row(date(2026, 1, 9), datetime.fromisoformat("2026-01-11T09:00:00+05:30"), "-0.02")
+    before = build_pit_return_panel(
+        cutoff_at=cutoff_before, provenance_ref="fixture://prices/v1",
+        instrument_ids=(UUID(int=1),), observations=(base, correction),
+    )
+    after = build_pit_return_panel(
+        cutoff_at=cutoff_after, provenance_ref="fixture://prices/v1",
+        instrument_ids=(UUID(int=1),), observations=(base, correction),
+    )
+    assert pit_panel_decision_hash(before) != pit_panel_decision_hash(after)
+    assert after.observations[0].instrument_returns[UUID(int=1)] == Decimal("-0.02")
+
+
+def test_ambiguous_same_time_revision_fails_closed():
+    cutoff = datetime.fromisoformat("2026-01-10T16:00:00+05:30")
+    available = datetime.fromisoformat("2026-01-09T18:00:00+05:30")
+    with pytest.raises(CanonicalBacktestRejected, match="ambiguous"):
+        build_pit_return_panel(
+            cutoff_at=cutoff, provenance_ref="fixture://prices/v1",
+            instrument_ids=(UUID(int=1),),
+            observations=(
+                _row(date(2026, 1, 9), available, "0.01"),
+                _row(date(2026, 1, 9), available, "0.02"),
+            ),
+        )
+
+
+def test_unknown_availability_is_not_assumed_to_be_known():
+    cutoff = datetime.fromisoformat("2026-01-10T16:00:00+05:30")
+    row = HistoricalReturnObservation(
+        session_date=date(2026, 1, 9), cash_return=Decimal("0"),
+        instrument_returns={UUID(int=1): Decimal("0.01")}, available_at=None,
+    )
+    with pytest.raises(CanonicalBacktestRejected, match="availability timestamp"):
+        build_pit_return_panel(
+            cutoff_at=cutoff, provenance_ref="fixture://prices/v1",
+            instrument_ids=(UUID(int=1),), observations=(row,),
+        )
+
+
+def test_preregistration_rejects_a_vague_kill_rule():
+    with pytest.raises(ValueError):
+        BacktestPreRegistration(
+            minimum_net_excess_return=Decimal("0"),
+            maximum_drawdown=Decimal("0.2"),
+            trial_budget=10,
+            kill_rule="stop",
+        )
+    policy = BacktestPreRegistration(
+        minimum_net_excess_return=Decimal("0.02"),
+        maximum_drawdown=Decimal("0.20"),
+        trial_budget=30,
+        kill_rule="Stop if net excess return falls below 2% or drawdown exceeds 20%.",
+    )
+    assert policy.benchmark_id == "NIFTY_500_TRI"
+
+
+def test_decision_hash_ignores_archive_location_and_future_inventory_metadata():
+    cutoff = datetime.fromisoformat("2026-01-10T16:00:00+05:30")
+    row = _row(
+        date(2026, 1, 9),
+        datetime.fromisoformat("2026-01-09T18:00:00+05:30"),
+        "0.01",
+    )
+    first = build_pit_return_panel(
+        cutoff_at=cutoff,
+        provenance_ref="archive://snapshot-v1",
+        instrument_ids=(UUID(int=1),),
+        observations=(row,),
+    )
+    later_archive = build_pit_return_panel(
+        cutoff_at=cutoff,
+        provenance_ref="archive://snapshot-v2-with-future-files",
+        instrument_ids=(UUID(int=1),),
+        observations=(row,),
+    )
+    assert pit_panel_decision_hash(first) == pit_panel_decision_hash(later_archive)
+
+
+def test_cost_stress_scales_two_sided_quotes_without_changing_midpoint():
+    quote = PaperMarketQuote(
+        security_id=UUID(int=9),
+        symbol="TEST",
+        exchange="NSE",
+        timestamp=datetime.fromisoformat("2026-01-10T15:30:00+05:30"),
+        last_price=Decimal("100.00"),
+        bid=Decimal("99.95"),
+        ask=Decimal("100.05"),
+        volume=100_000,
+        volatility=Decimal("0.02"),
+        tick_size=Decimal("0.05"),
+        average_daily_volume=Decimal("150000"),
+    )
+    scaled = CanonicalEngineBacktester._scale_quote_spread(
+        quote, Decimal("2")
+    )
+    assert scaled.bid == Decimal("99.90")
+    assert scaled.ask == Decimal("100.10")
+    assert (scaled.bid + scaled.ask) / Decimal("2") == Decimal("100.00")
+
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _forecast_for_runner(security_id, cutoff):
+    horizon = HorizonForecast(
+        horizon_sessions=63,
+        expected_return=Decimal("0.08"),
+        median_return=Decimal("0.06"),
+        quantiles=(
+            QuantileEstimate(Decimal("0.05"), Decimal("-0.08")),
+            QuantileEstimate(Decimal("0.25"), Decimal("-0.02")),
+            QuantileEstimate(Decimal("0.50"), Decimal("0.06")),
+            QuantileEstimate(Decimal("0.75"), Decimal("0.10")),
+            QuantileEstimate(Decimal("0.95"), Decimal("0.16")),
+        ),
+        expected_shortfall_05=Decimal("-0.12"),
+        probability_positive=Decimal("0.65"),
+        duration=DurationDistribution(
+            expected_sessions=Decimal("63"),
+            q10_sessions=Decimal("21"),
+            q50_sessions=Decimal("63"),
+            q90_sessions=Decimal("126"),
+        ),
+        calibration=CalibrationMetrics(
+            sample_count=250,
+            calibrated=True,
+            method="chronological_oof_plus_conformal",
+            training_cutoff=date(2023, 12, 31),
+            evaluation_start=date(2024, 1, 1),
+            evaluation_end=date(2024, 12, 31),
+            horizon_sessions=63,
+            model_version="canonical-backtest-test-v1",
+            conformal_interval_coverage=Decimal("0.90"),
+            nominal_interval_coverage=Decimal("0.90"),
+            mean_absolute_calibration_error=Decimal("0.02"),
+        ),
+    )
+    return DistributionalForecast(
+        instrument_id=security_id,
+        cutoff_at=cutoff,
+        model_version="canonical-backtest-test-v1",
+        feature_version="canonical-backtest-fixtures-v1",
+        snapshot_id=uuid4(),
+        data_grade=ForecastDataGrade.VERIFIED_PIT,
+        out_of_distribution_score=Decimal("0.05"),
+        estimated_round_trip_cost=Decimal("0.002"),
+        horizons=(horizon,),
+    )
+
+
+def _runner_session(trade_day, security_id, *, has_prior_holding=False):
+    cutoff = datetime.combine(trade_day, time(15, 0), tzinfo=IST)
+    decision = datetime.combine(trade_day, time(15, 30), tzinfo=IST)
+    rows = []
+    for index in range(8):
+        session_day = trade_day - timedelta(days=7 - index)
+        rows.append(HistoricalReturnObservation(
+            session_date=session_day,
+            cash_return=Decimal("0.00005"),
+            instrument_returns={security_id: Decimal("0.001")},
+            available_at=datetime.combine(session_day, time(15, 0), tzinfo=IST),
+        ))
+    panel = PITHistoricalReturnPanel(
+        snapshot_id=uuid4(),
+        cutoff_at=cutoff,
+        provenance_ref=f"fixture:returns:{trade_day.isoformat()}",
+        instrument_ids=(security_id,),
+        observations=tuple(rows),
+    )
+    quote = PaperMarketQuote(
+        security_id=security_id,
+        symbol="TEST",
+        exchange="NSE",
+        timestamp=decision,
+        last_price=Decimal("100.00"),
+        bid=Decimal("99.95"),
+        ask=Decimal("100.05"),
+        volume=100_000,
+        volatility=Decimal("0.02"),
+        tick_size=Decimal("0.05"),
+        average_daily_volume=Decimal("100000"),
+    )
+    return CanonicalBacktestSession(
+        decision_at=decision,
+        quotes=(quote,),
+        forecasts=(_forecast_for_runner(security_id, cutoff - timedelta(minutes=5)),),
+        return_panel=panel,
+        sector_by_security={security_id: "INDUSTRIALS"},
+        tax_cost_rate_on_sales=(
+            {security_id: Decimal("0.001")} if has_prior_holding else {}
+        ),
+        tax_estimate_source_ref="fixture:tax-estimate-v1",
+        tax_policy_grade="UNVERIFIED_TEST_FIXTURE",
+        data_snapshot_id=f"fixture-data-{trade_day.isoformat()}",
+        market_snapshot_id=f"fixture-market-{trade_day.isoformat()}",
+        market_provenance_ref=f"fixture-market-source-{trade_day.isoformat()}",
+        coverage_grade="SYNTHETIC_FIXTURE",
+        delisted_security_count=0,
+        cash_return_label="synthetic cash return fixture",
+        nifty_500_tri_return=Decimal("0.005"),
+        nifty_500_tri_source_ref="fixture:nifty-500-tri",
+        investable_universe_return=Decimal("0.004"),
+        investable_universe_source_ref="fixture:investable-universe",
+    )
+
+
+def test_canonical_engine_backtester_runs_same_paper_stack_across_aum_and_cost_bands():
+    security_id = UUID(int=101)
+    sessions = (
+        _runner_session(date(2025, 1, 10), security_id),
+        _runner_session(date(2025, 1, 13), security_id, has_prior_holding=True),
+    )
+    ledger = SQLiteTrialLedger(":memory:")
+    manifest = ExperimentManifest(
+        experiment_name="canonical-paper-stack-smoke",
+        code_version="test-commit-123",
+        data_snapshot_id="synthetic-fixture-v1",
+        hypothesis="The paper decision stack replays deterministically on a synthetic PIT fixture.",
+    )
+    manifest.config_hash = manifest.compute_hash()
+    broker_config = PaperBrokerConfig(
+        market_fill_probability=Decimal("1"),
+        limit_fill_probability=Decimal("1"),
+        partial_fill_probability=Decimal("0"),
+        circuit_lock_probability=Decimal("0"),
+        random_seed=13,
+    )
+    bot_config = PaperBotConfig(
+        scenario_count=4,
+        block_length=2,
+        minimum_history_sessions=8,
+        max_quote_age=timedelta(minutes=2),
+        max_forecast_age=timedelta(days=1),
+        max_panel_age=timedelta(days=1),
+        minimum_order_value=Decimal("0"),
+        max_participation_rate=Decimal("0.01"),
+        scenario_seed=17,
+    )
+    pre_registration = BacktestPreRegistration(
+        minimum_net_excess_return=Decimal("-1"),
+        maximum_drawdown=Decimal("1"),
+        trial_budget=6,
+        kill_rule="Stop when net excess return falls below the preregistered floor or drawdown exceeds the preregistered maximum.",
+    )
+    try:
+        report = CanonicalEngineBacktester(
+            trial_ledger=ledger,
+            broker_config=broker_config,
+            bot_config=bot_config,
+        ).run_grid(
+            sessions,
+            aum_levels=(Decimal("1000000"), Decimal("2000000")),
+            cost_multipliers=(Decimal("1"), Decimal("2"), Decimal("3")),
+            manifest=manifest,
+            pre_registration=pre_registration,
+        )
+        assert report.trial_count == 6
+        assert len(report.results) == 6
+        assert report.failures == ()
+        assert all(not result.promotion_eligible for result in report.results)
+        assert all(result.sessions == 2 for result in report.results)
+        assert all(result.coverage_grades == ("SYNTHETIC_FIXTURE", "SYNTHETIC_FIXTURE") for result in report.results)
+        assert all(result.delisted_security_counts == (0, 0) for result in report.results)
+        assert all(result.fee_schedule_grade == "unverified_legacy_estimate" for result in report.results)
+        assert ledger.total_trials() == 6
+    finally:
+        ledger.close()
+
+
+def test_session_decision_hash_ignores_post_decision_archive_metadata():
+    session = _runner_session(date(2025, 1, 10), UUID(int=202))
+    later_archive_metadata = replace(
+        session,
+        data_snapshot_id="later-archive-release",
+        coverage_grade="EXPANDED_COVERAGE",
+        delisted_security_count=125,
+        tax_estimate_source_ref="later-tax-evidence-index",
+        tax_policy_grade="SOURCE_VERIFIED",
+        market_provenance_ref="later-archive-location",
+        market_snapshot_id="later-market-snapshot-label",
+    )
+    assert session.decision_input_hash() == later_archive_metadata.decision_input_hash()
+
+
+def test_session_decision_hash_changes_when_an_actual_quote_input_changes():
+    session = _runner_session(date(2025, 1, 10), UUID(int=203))
+    changed_quote = replace(
+        session.quotes[0],
+        ask=Decimal("100.10"),
+    )
+    changed = replace(session, quotes=(changed_quote,))
+    assert session.decision_input_hash() != changed.decision_input_hash()

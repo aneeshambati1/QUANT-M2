@@ -10,6 +10,7 @@ from .event_store import EventStore
 from .order_manager import OrderManager
 from .fill_processor import FillProcessor
 from .simulator import ExecutionSimulator, SimulatorConfig
+from .cost_model import ExecutionCostEstimate, ExecutionCostModel
 
 __all__ = [
     # Enums
@@ -37,5 +38,7 @@ __all__ = [
     
     # Simulation
     'ExecutionSimulator',
-    'SimulatorConfig'
+    'SimulatorConfig',
+    'ExecutionCostEstimate',
+    'ExecutionCostModel'
 ]

@@ -64,6 +64,7 @@ class PaperMarketQuote:
     volatility: Decimal
     tick_size: Decimal
     market_restrictions: Optional[MarketExecutionRestrictions] = None
+    average_daily_volume: Optional[Decimal] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.security_id, UUID):
@@ -107,6 +108,12 @@ class PaperMarketQuote:
             self.market_restrictions, MarketExecutionRestrictions
         ):
             raise TypeError("market_restrictions must be MarketExecutionRestrictions or None")
+        if self.average_daily_volume is not None and (
+            not isinstance(self.average_daily_volume, Decimal)
+            or not self.average_daily_volume.is_finite()
+            or self.average_daily_volume <= 0
+        ):
+            raise ValueError("average_daily_volume must be a positive finite Decimal or None")
         object.__setattr__(self, "symbol", self.symbol.strip().upper())
         object.__setattr__(self, "exchange", self.exchange.strip().upper())
 
@@ -130,10 +137,13 @@ class PaperBotConfig:
     minimum_order_value: Decimal = Decimal("1000")
     max_participation_rate: Decimal = Decimal("0.01")
     require_market_restrictions: bool = False
+    require_optimizer_capacity: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.require_market_restrictions, bool):
             raise TypeError("require_market_restrictions must be a boolean")
+        if not isinstance(self.require_optimizer_capacity, bool):
+            raise TypeError("require_optimizer_capacity must be a boolean")
         for name, value in (
             ("horizon_sessions", self.horizon_sessions),
             ("scenario_count", self.scenario_count),
@@ -309,6 +319,8 @@ class PaperTradingBot:
             cvar_level=self.config.cvar_level,
             minimum_calibration_samples=self.config.minimum_calibration_samples,
             maximum_ood_score=self.config.maximum_ood_score,
+            execution_cost_model=self.engine.broker.cost_model,
+            require_capacity_inputs=self.config.require_optimizer_capacity,
         )
 
     def run_cycle(
@@ -399,6 +411,12 @@ class PaperTradingBot:
         if set(quote_by_id) != panel_ids:
             raise PaperBotCycleRejected(
                 "fresh quote coverage must match the forecast/scenario universe exactly"
+            )
+        if self.config.require_optimizer_capacity and any(
+            quote.average_daily_volume is None for quote in quote_by_id.values()
+        ):
+            raise PaperBotCycleRejected(
+                "optimizer capacity mode requires source-backed ADV for every security"
             )
         if sector_by_security is None or set(sector_by_security) != panel_ids:
             raise PaperBotCycleRejected(
@@ -529,11 +547,19 @@ class PaperTradingBot:
                     sector=sector.strip().upper(),
                     current_weight=current_weight,
                     tax_cost_rate_on_sales=sale_tax.get(security_id, _ZERO),
+                    reference_price=quote.last_price,
+                    average_daily_volume=quote.average_daily_volume,
+                    volatility=quote.volatility,
+                    observed_spread_bps=(
+                        (quote.ask - quote.bid)
+                        / ((quote.ask + quote.bid) / Decimal("2"))
+                        * Decimal("10000")
+                    ),
                 )
             )
 
         try:
-            optimization = optimizer.optimize(tuple(candidates), scenarios)
+            optimization = optimizer.optimize(tuple(candidates), scenarios, portfolio_value=nav)
         except (ScenarioOptimizationRejected, ValueError) as exc:
             raise PaperBotCycleRejected(f"portfolio decision rejected: {exc}") from exc
 
