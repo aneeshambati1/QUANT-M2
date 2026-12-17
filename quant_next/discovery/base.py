@@ -169,12 +169,12 @@ class DiscoverySignal:
             raise TypeError("causal_source_type must be a CausalSourceType or None")
         if not isinstance(self.causal_entity_id, str):
             raise TypeError("causal_entity_id must be a string")
-        if self.causal_event_date is not None and (
-            not isinstance(self.causal_event_date, datetime)
-            or self.causal_event_date.tzinfo is None
-            or self.causal_event_date.utcoffset() is None
-        ):
-            raise ValueError("causal_event_date must be a timezone-aware datetime or None")
+        if self.causal_event_date is not None and not isinstance(self.causal_event_date, datetime):
+            raise TypeError("causal_event_date must be a datetime or None")
+        # Source filings sometimes publish a calendar date without a clock
+        # time or timezone. Preserve that source-native timestamp as naive;
+        # do not silently assign the host or exchange timezone. The discovery
+        # event's own recorded_at/discovered_at timestamp is timezone-aware.
         if not isinstance(self.raw_features, dict):
             raise TypeError("raw_features must be a dictionary")
         try:
