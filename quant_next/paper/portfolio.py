@@ -171,8 +171,18 @@ class PaperPortfolio:
         """
         as_of = self._valuation_date or date.today()
         try:
+            # This is the live paper book at its current simulated session.
+            # Pass an explicit session quantity snapshot rather than asking the
+            # generic NAV API to infer historical positions from mutable lots.
+            position_quantities = {
+                security_id: position["quantity"]
+                for security_id, position in self.get_positions().items()
+            }
             snapshot = self.nav_calculator.calculate_nav(
-                as_of, self._valuation_prices, allow_incomplete=False
+                as_of,
+                self._valuation_prices,
+                allow_incomplete=False,
+                position_quantities=position_quantities,
             )
         except Exception as exc:
             if self.get_positions():
