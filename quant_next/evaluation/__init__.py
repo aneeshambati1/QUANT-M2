@@ -16,6 +16,11 @@ from .daily_mtm import DailyMTMCalculator, DailyMTMRecord
 from .trial_ledger import (
     SQLiteTrialLedger, TrialLedgerError, TrialLedgerCorruptionError, TrialState,
 )
+from .pit_dataset import PITDatasetBuildReport, PITTrainingDatasetBuilder
+from .pit_linear_baseline import (
+    PITTrainingExample, PITLinearRidgeConfig, PITLinearRidgeBaseline,
+    PITLinearBaselinePrediction,
+)
 from .forecast_calibration import (
     ForecastCalibrationObservation, ForecastCalibrationReport,
     evaluate_forecast_calibration,
@@ -74,5 +79,8 @@ __all__ = [
     'hansen_spa_test',
     'ForecastCalibrationObservation',
     'ForecastCalibrationReport',
-    'evaluate_forecast_calibration'
+    'evaluate_forecast_calibration',
+    'PITDatasetBuildReport', 'PITTrainingDatasetBuilder',
+    'PITTrainingExample', 'PITLinearRidgeConfig',
+    'PITLinearRidgeBaseline', 'PITLinearBaselinePrediction',
 ]
