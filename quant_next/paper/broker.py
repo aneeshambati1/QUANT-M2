@@ -250,8 +250,10 @@ class PaperBroker:
         if self._rng.random() < float(self.config.partial_fill_probability):
             min_ratio = float(self.config.min_partial_fill_ratio)
             ratio = self._rng.uniform(min_ratio, 1.0)
-            fill_quantity = (quantity * Decimal(str(ratio))).quantize(Decimal('1'))
-        
+            fill_quantity = (eligible_quantity * Decimal(str(ratio))).quantize(Decimal('1'))
+        if fill_quantity <= 0:
+            return self._no_fill("Participation/partial-fill quantity is below one tradable share")
+
         # Calculate fill price
         fill_price = self._calculate_fill_price(
             side, order_type, limit_price, reference_price,
