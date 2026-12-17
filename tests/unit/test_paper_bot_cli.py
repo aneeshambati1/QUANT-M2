@@ -121,6 +121,8 @@ def test_bundle_loader_parses_source_attributed_market_restrictions():
         "sell_allowed": True,
         "source_ref": "exchange-circular:fixture",
         "source_sha256": "a" * 64,
+        "public_available_at": "2025-01-03T09:00:00+05:30",
+        "system_ingested_at": "2025-01-03T09:01:00+05:30",
         "lower_price_band": "90",
         "upper_price_band": "110",
         "auction_only": False,
