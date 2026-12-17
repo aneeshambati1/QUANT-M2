@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from typing import Mapping, Sequence
+from types import MappingProxyType
 from uuid import UUID
 
 import numpy as np
@@ -76,7 +77,7 @@ class PITTrainingExample:
             if not isinstance(value, Decimal) or not value.is_finite():
                 raise ValueError(f"feature {name!r} must be a finite Decimal")
             copied[name] = value
-        object.__setattr__(self, "features", copied)
+        object.__setattr__(self, "features", MappingProxyType(copied))
         if not isinstance(self.target_return, Decimal) or not self.target_return.is_finite():
             raise ValueError("target_return must be a finite Decimal")
         if self.target_return <= Decimal("-1"):
