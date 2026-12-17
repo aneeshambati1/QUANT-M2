@@ -376,6 +376,48 @@ class CanonicalHistoricalPipeline:
             )
         return tuple(results)
 
+    def ingest_corporate_actions(
+        self,
+        actions,
+        source_id: str,
+        *,
+        permission_cutoff: datetime,
+        use: SourceUse = SourceUse.RESEARCH,
+    ) -> tuple[str, ...]:
+        """Persist source-attributed CA revisions after a source permission check."""
+        from quant_next.truth.corporate_actions_v2 import ExtendedCorporateAction
+        if not isinstance(source_id, str) or not source_id.strip():
+            raise ValueError("source_id must be non-empty")
+        self.source_registry.authorize(
+            source_id, "corporate_actions", use,
+            knowledge_cutoff=permission_cutoff,
+            effective_at=permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        rows = tuple(actions)
+        if not rows:
+            raise ValueError("at least one corporate action is required")
+        persisted = []
+        for action in rows:
+            if not isinstance(action, ExtendedCorporateAction):
+                raise TypeError("actions must contain ExtendedCorporateAction values")
+            if action.source_id != source_id:
+                raise ValueError("each corporate action must carry the authorized source_id")
+            if not action.source_hash or not re.fullmatch(r"[0-9a-f]{64}", action.source_hash):
+                raise ValueError("each corporate action requires a lowercase SHA-256 source_hash")
+            if not action.source_url:
+                raise ValueError("each corporate action requires a source_url")
+            try:
+                UUID(action.instrument_id)
+            except ValueError as exc:
+                raise ValueError("corporate-action instrument_id must be a canonical UUID") from exc
+            persisted.append(self.store.append_corporate_action_revision(action))
+        return tuple(persisted)
+
+    def load_corporate_action_timeline(self, instrument_id: UUID | str | None = None):
+        key = self._instrument_key(instrument_id) if instrument_id is not None else None
+        return self.store.load_corporate_action_timeline(key)
+
     def raw_eod_history(
         self,
         instrument_id: UUID | str,
@@ -386,16 +428,23 @@ class CanonicalHistoricalPipeline:
         *,
         permission_cutoff: datetime,
         use: SourceUse,
+        mode: TemporalMode = TemporalMode.SYSTEM_REPLAY,
     ) -> list[PITRawEODRecord]:
-        """Select latest public+ingested EOD revision per session and series.
+        """Select one EOD revision per session using one explicit availability clock.
 
-        Future information is excluded independently by both
-        public_available_at and system_ingested_at. Corrections become visible
-        only once both clocks pass the requested cutoff.
+        HISTORICAL_PUBLIC follows verified publisher availability and excludes
+        uncertain timestamps. SYSTEM_REPLAY follows actual local ingestion time.
+        These modes are deliberately not combined: downloaded-later historical
+        archives can be replayed in public time without pretending the system
+        possessed them at the simulated date.
         """
         if end_date < start_date:
             raise ValueError("end_date must be on or after start_date")
-        if knowledge_cutoff.tzinfo is None or knowledge_cutoff.utcoffset() is None:
+        if (
+            not isinstance(knowledge_cutoff, datetime)
+            or knowledge_cutoff.tzinfo is None
+            or knowledge_cutoff.utcoffset() is None
+        ):
             raise ValueError("knowledge_cutoff must be timezone-aware")
         if (
             not isinstance(permission_cutoff, datetime)
@@ -405,9 +454,22 @@ class CanonicalHistoricalPipeline:
             raise ValueError("permission_cutoff must be timezone-aware")
         if not isinstance(use, SourceUse):
             raise TypeError("use must be a SourceUse")
+        if not isinstance(mode, TemporalMode):
+            raise TypeError("mode must be a TemporalMode")
+
         key = self._instrument_key(instrument_id)
         cutoff = to_utc(knowledge_cutoff).replace(tzinfo=None)
-        params: list[object] = [key, start_date, end_date, cutoff, cutoff]
+        if mode is TemporalMode.HISTORICAL_PUBLIC:
+            availability_clause = (
+                "public_available_at IS NOT NULL "
+                "AND public_available_at <= ? "
+                "AND availability_uncertain = FALSE"
+            )
+        else:
+            availability_clause = "system_ingested_at <= ?"
+        params: list[object] = [
+            key, start_date, end_date, knowledge_cutoff.date(), cutoff,
+        ]
         series_clause = ""
         if series is not None:
             allowed = tuple(sorted({item.strip().upper() for item in series if item.strip()}))
@@ -423,38 +485,36 @@ class CanonicalHistoricalPipeline:
                 SELECT instrument_id, exchange, symbol, trade_date, series, isin, issuer_id,
                        open, high, low, close, last_price, prev_close, volume, turnover,
                        num_trades, deliverable_qty, delivery_pct, source_file_hash,
-                       source_id, public_available_at, system_ingested_at, parser_version, identity_resolved,
+                       source_id, public_available_at, system_ingested_at, parser_version,
+                       identity_resolved, availability_uncertain,
                        ROW_NUMBER() OVER (
                            PARTITION BY trade_date, COALESCE(series, '')
-                           ORDER BY system_ingested_at DESC,
-                                    public_available_at DESC,
-                                    source_file_hash DESC,
-                                    row_fingerprint DESC
+                           ORDER BY
+                               CASE WHEN public_available_at IS NULL THEN 1 ELSE 0 END,
+                               public_available_at DESC,
+                               system_ingested_at DESC,
+                               source_file_hash DESC,
+                               row_fingerprint DESC
                        ) AS revision_rank
                 FROM fact_eod_ohlcv_raw
                 WHERE instrument_id=?
                   AND trade_date BETWEEN ? AND ?
                   AND trade_date <= CAST(? AS DATE)
-                  AND public_available_at IS NOT NULL
-                  AND public_available_at <= ?
-                  AND system_ingested_at <= ?
+                  AND {availability_clause}
                   {series_clause}
             )
             SELECT instrument_id, exchange, symbol, trade_date, series, isin, issuer_id,
                    open, high, low, close, last_price, prev_close, volume, turnover,
                    num_trades, deliverable_qty, delivery_pct, source_file_hash,
-                   source_id, public_available_at, system_ingested_at, parser_version, identity_resolved
+                   source_id, public_available_at, system_ingested_at, parser_version,
+                   identity_resolved, availability_uncertain
             FROM eligible
             WHERE revision_rank=1
             ORDER BY trade_date, series
             """,
-            # The first cutoff parameter is also used to prevent post-cutoff trade dates.
-            [key, start_date, end_date, knowledge_cutoff.date(), cutoff, cutoff, *params[5:]],
+            params,
         ).fetchall()
 
-        # A data query is authorized separately from the historical
-        # market-data cutoff: the operator must prove that the source is
-        # permitted for the actual research/backtest/paper/production use now.
         for authorized_source_id in sorted({str(row[19]) for row in rows}):
             self.source_registry.authorize(
                 authorized_source_id,
@@ -488,10 +548,11 @@ class CanonicalHistoricalPipeline:
                 delivery_pct=Decimal(row[17]) if row[17] is not None else None,
                 source_file_hash=row[18],
                 source_id=str(row[19]),
-                public_available_at=row[20].replace(tzinfo=timezone.utc),
+                public_available_at=row[20].replace(tzinfo=timezone.utc) if row[20] is not None else None,
                 system_ingested_at=row[21].replace(tzinfo=timezone.utc),
                 parser_version=row[22],
                 identity_resolved=bool(row[23]),
+                availability_uncertain=bool(row[24]),
             ))
         return result
 
@@ -505,12 +566,14 @@ class CanonicalHistoricalPipeline:
         *,
         permission_cutoff: datetime,
         use: SourceUse,
+        mode: TemporalMode = TemporalMode.SYSTEM_REPLAY,
     ) -> list[tuple[date, Decimal]]:
         """Return raw closes only; never silently apply unverified CA factors."""
         records = self.raw_eod_history(
             instrument_id, start_date, end_date, knowledge_cutoff, series,
             permission_cutoff=permission_cutoff,
             use=use,
+            mode=mode,
         )
         return [
             (record.trade_date, record.close)

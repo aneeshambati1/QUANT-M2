@@ -74,11 +74,21 @@ class NSEIngestionEngine:
         if self.pit_store is not None:
             self.pit_store.record_quality_issue(entity_key=f"{category}:{file_hash[:12]}:{row_number}",
                 severity=severity, category=category, detail=detail, source_file_hash=file_hash, raw_row=raw_row)
-    def ingest_file(self, file_path, requested_date, source_id="nse_bhavcopy", fmt=None):
+    def ingest_file(self, file_path, requested_date, source_id="nse_bhavcopy", fmt=None,
+                    public_available_at=None, availability_uncertain=True):
         raw = file_path.read_bytes(); file_hash = RawArchive.compute_hash(raw)
         if self._already_archived(file_hash, source_id):
             return IngestResult(file_hash=file_hash, requested_date=requested_date, internal_date=None,
                 observations=0, parse_errors=0, skipped_duplicate=True, date_mismatch=False, error_details=[])
+        if not isinstance(availability_uncertain, bool):
+            raise TypeError("availability_uncertain must be a boolean")
+        if public_available_at is not None:
+            if not isinstance(public_available_at, datetime) or public_available_at.tzinfo is None or public_available_at.utcoffset() is None:
+                raise ValueError("public_available_at override must be timezone-aware")
+            if public_available_at.date() < requested_date:
+                raise ValueError("public_available_at override cannot precede the trade date")
+        elif not availability_uncertain:
+            raise ValueError("verified availability requires an explicit public_available_at override")
         text = raw.decode("utf-8", errors="replace")
         internal_date = self._extract_internal_date(text, fmt)
         self._store_raw(raw, source_id, file_path.name, requested_date, internal_date)
@@ -103,20 +113,24 @@ class NSEIngestionEngine:
             for o in result.observations:
                 res = resolve_identity(o.exchange.value, o.isin, o.symbol)
                 self.identity_resolver.register(res, o.trade_date, source_file_hash=file_hash)
-                if self.pit_store.insert_eod(self._eod_row(o, res, file_hash, now, source_id)): rows_persisted += 1
+                row = self._eod_row(o, res, file_hash, now, source_id, availability_uncertain)
+                if public_available_at is not None:
+                    row["public_available_at"] = public_available_at
+                if self.pit_store.insert_eod(row): rows_persisted += 1
         return IngestResult(file_hash=file_hash, requested_date=requested_date, internal_date=internal_date,
             observations=len(result.observations), parse_errors=len(result.parse_errors),
             skipped_duplicate=False, date_mismatch=date_mismatch, error_details=[e.detail for e in result.parse_errors],
             rows_persisted=rows_persisted, quarantined=date_mismatch, identity_unresolved=unresolved)
     @staticmethod
-    def _eod_row(o, res, file_hash, now, source_id):
+    def _eod_row(o, res, file_hash, now, source_id, availability_uncertain=True):
         return {"instrument_id": res.instrument_id, "issuer_id": res.issuer_id, "isin": res.isin,
             "exchange": o.exchange.value, "symbol": o.symbol, "trade_date": o.trade_date, "series": o.series,
             "prev_close": o.prev_close, "open": o.open, "high": o.high, "low": o.low, "close": o.close,
             "last_price": o.last, "volume": o.volume, "turnover": o.turnover, "num_trades": o.trades,
             "deliverable_qty": o.delivery_qty, "delivery_pct": o.delivery_pct, "trading_status": None,
             "identity_resolved": res.identity_resolved, "source_file_hash": file_hash, "source_id": source_id, "parser_version": PARSER_VERSION,
-            "public_available_at": o.provenance.available_at if o.provenance else None, "system_ingested_at": now}
+            "public_available_at": o.provenance.available_at if o.provenance else None,
+            "system_ingested_at": now, "availability_uncertain": availability_uncertain}
     def ingest_directory(self, directory, start_date, end_date, source_id="nse_bhavcopy"):
         results = []
         run_id = uuid4().hex
