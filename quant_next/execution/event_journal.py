@@ -374,6 +374,19 @@ class SQLiteExecutionEventJournal:
             "recorded_at": row[4],
         }
 
+
+    def latest_market_snapshot(self) -> Dict[str, Any] | None:
+        """Load the newest immutable market snapshot and verify its checksum."""
+        with self._lock:
+            if self._db is None:
+                raise RuntimeError("execution journal is closed")
+            row = self._db.execute(
+                "SELECT session_date FROM paper_market_snapshots ORDER BY session_date DESC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return None
+        return self.get_market_snapshot(date.fromisoformat(row[0]))
+
     def checkpoint(self) -> None:
         """Checkpoint WAL so a copied paper state is self-contained."""
         with self._lock:
