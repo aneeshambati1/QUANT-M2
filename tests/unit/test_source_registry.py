@@ -85,7 +85,7 @@ def test_future_public_or_system_ingested_permission_is_not_visible_at_cutoff(re
     )
     registry.register(registration)
     cutoff = datetime(2026, 12, 17, 9, 30, tzinfo=UTC)
-    with pytest.raises(SourceRegistryError, match="not knowable"):
+    with pytest.raises(SourceRegistryError, match="no source permission revision"):
         registry.authorize(
             "vendor:market-data", "adjusted_prices", SourceUse.RESEARCH,
             knowledge_cutoff=cutoff,
