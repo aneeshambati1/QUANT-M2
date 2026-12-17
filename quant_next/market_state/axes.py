@@ -361,7 +361,9 @@ def compute_market_state_axes(
     dispersion_history: list[float] = []
     cross_dispersion = None
     if len(all_sessions) >= 21:
-        for end_idx in range(21, len(all_sessions) + 1, 5):
+        # Reference cross-sections must end strictly before the current
+        # decision session; never rank the current observation against itself.
+        for end_idx in range(21, len(all_sessions), 5):
             start_day = all_sessions[end_idx - 21]
             end_day = all_sessions[end_idx - 1]
             cross_returns = [
