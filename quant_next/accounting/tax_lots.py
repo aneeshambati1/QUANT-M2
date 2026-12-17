@@ -1068,12 +1068,15 @@ class TaxLotLedger:
 
         Dedup state is in-memory; see module PERSISTENCE documentation.
         """
-        if action_id is None or not str(action_id).strip():
+        if not isinstance(action_id, str) or not action_id.strip():
             raise TaxLotError(
-                "action_id is required for adjust_for_split(). Use "
-                "adjust_for_split_unchecked() only for deliberate low-level replay.")
-        return self._apply_split(security_id, ratio_numerator, ratio_denominator,
-                                 action_id=str(action_id))
+                "action_id must be a non-empty string for adjust_for_split(). Use "
+                "adjust_for_split_unchecked() only for deliberate low-level replay."
+            )
+        return self._apply_split(
+            security_id, ratio_numerator, ratio_denominator,
+            action_id=action_id.strip(),
+        )
 
     def adjust_for_split_unchecked(self, security_id: UUID,
                                    ratio_numerator: int,
@@ -1087,14 +1090,24 @@ class TaxLotLedger:
         logger.warning(
             "adjust_for_split_unchecked() applied %s:%s to %s WITHOUT idempotency "
             "protection; caller must guarantee exactly-once application",
-            ratio_numerator, ratio_denominator, security_id)
+            ratio_numerator, ratio_denominator, security_id,
+        )
         return self._apply_split(security_id, ratio_numerator, ratio_denominator, None)
 
     def _apply_split(self, security_id: UUID, ratio_numerator: int,
                      ratio_denominator: int, action_id: Optional[str]) -> int:
         """Internal split implementation. Applies to ALL lots including bonus."""
-        if ratio_denominator <= 0 or ratio_numerator <= 0:
-            raise TaxLotError("Split ratio numerator and denominator must be positive")
+        if not isinstance(security_id, UUID):
+            raise TypeError("security_id must be a UUID")
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value <= 0
+            for value in (ratio_numerator, ratio_denominator)
+        ):
+            raise TaxLotError("Split ratio numerator and denominator must be positive integers")
+        if action_id is not None and (
+            not isinstance(action_id, str) or not action_id.strip()
+        ):
+            raise TaxLotError("action_id must be a non-empty string or None")
 
         payload = (security_id, ratio_numerator, ratio_denominator)
 
@@ -1121,8 +1134,10 @@ class TaxLotLedger:
                     action_id)
 
             multiplier = Decimal(ratio_numerator) / Decimal(ratio_denominator)
-            adjusted = 0
+            planned_updates = []
 
+            # Validate every transformed lot before mutating the ledger. A
+            # failure in any later lot must not leave earlier lots split.
             for lot_id, lot in self._lots.items():
                 if lot.security_id != security_id:
                     continue
@@ -1132,17 +1147,28 @@ class TaxLotLedger:
                 new_price = lot.acquisition_price / multiplier
                 new_split_factor = lot.split_factor * multiplier
 
-                updated = replace(
-                    lot, quantity=new_qty, remaining_quantity=new_remaining,
-                    acquisition_price=new_price, split_factor=new_split_factor)
+                try:
+                    updated = replace(
+                        lot,
+                        quantity=new_qty,
+                        remaining_quantity=new_remaining,
+                        acquisition_price=new_price,
+                        split_factor=new_split_factor,
+                    )
+                except (ArithmeticError, ValueError) as exc:
+                    raise TaxLotError(
+                        f"Split produced invalid financial state for lot {lot_id}: {exc}"
+                    ) from exc
 
                 if updated.total_acquisition_cost != lot.total_acquisition_cost:
                     raise TaxLotError(f"Split broke cost invariant for lot {lot_id}")
                 if updated.disposed_cost_basis != lot.disposed_cost_basis:
                     raise TaxLotError(f"Split changed disposed_cost_basis for lot {lot_id}")
+                planned_updates.append((lot_id, updated))
 
+            for lot_id, updated in planned_updates:
                 self._lots[lot_id] = updated
-                adjusted += 1
+            adjusted = len(planned_updates)
 
             if action_id is not None:
                 self._applied_ca_actions[action_id] = (payload, adjusted)
