@@ -584,7 +584,10 @@ def test_bundle_loader_parses_pit_market_state_axes_with_bound_snapshot():
     ("mutate", "message"),
     [
         (
-            lambda axes: axes.update(as_of="2025-01-02"),
+            lambda axes: axes.update(
+                as_of="2025-01-02",
+                knowledge_cutoff="2025-01-02T15:00:00+05:30",
+            ),
             "market_state_axes.as_of must match",
         ),
         (
