@@ -106,7 +106,7 @@ def _insert_eod(
 ):
     if public_at is None and not unknown_availability:
         public_at = datetime.combine(day, time(13, 30), tzinfo=UTC)
-    if ingested_at is None and not unknown_availability:
+    if ingested_at is None:
         ingested_at = datetime.now(UTC)
     store.insert_eod({
         "instrument_id": instrument,
@@ -178,7 +178,7 @@ def _run(
         start_date=date(2025, 1, 2),
         end_date=date(2025, 1, 3),
         expected_sessions=(date(2025, 1, 2), date(2025, 1, 3)),
-        instrument_session_evidence=rows if rows is not None else _evidence_rows(),
+        instrument_session_evidence=rows,
         calendar_source=calendar,
         universe_source=universe,
         knowledge_cutoff=CUTOFF,
@@ -431,15 +431,9 @@ def test_conflicting_same_time_eod_revisions_are_unverifiable(audit_context):
     store, registry, calendar, universe, eod = audit_context
     day = date(2025, 1, 2)
     public_at = datetime(2025, 1, 2, 13, 30, tzinfo=UTC)
-    ingested_at = datetime.now(UTC)
-    _insert_eod(
-        store, instrument="INS-A", day=day,
-        source_hash=eod.file_sha256,
-        public_at=public_at, ingested_at=ingested_at,
-    )
     correction_bytes = (
-        b"trade_date,instrument_id,series,close\\n"
-        b"2025-01-02,INS-A,EQ,102\\n"
+        b"trade_date,instrument_id,series,close\n"
+        b"2025-01-02,INS-A,EQ,102\n"
     )
     correction_hash = store.store_raw_file(
         correction_bytes,
@@ -447,6 +441,13 @@ def test_conflicting_same_time_eod_revisions_are_unverifiable(audit_context):
         "same-time-correction.csv",
         license_tag="SYNTHETIC_TEST_FIXTURE",
         acquired_method="operator_supplied_test_fixture",
+    )
+    # Both raw files are archived before either row is system-ingested.
+    ingested_at = datetime.now(UTC)
+    _insert_eod(
+        store, instrument="INS-A", day=day,
+        source_hash=eod.file_sha256,
+        public_at=public_at, ingested_at=ingested_at,
     )
     _insert_eod(
         store, instrument="INS-A", day=day,

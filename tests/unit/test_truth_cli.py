@@ -267,7 +267,7 @@ def test_audit_coverage_cli_uses_archived_csv_and_reports_complete_synthetic_fix
 
     calendar_file = tmp_path / "calendar.csv"
     calendar_file.write_text(
-        "session_date\\n2025-01-02\\n",
+        "session_date\n2025-01-02\n",
         encoding="utf-8",
     )
     universe_file = tmp_path / "universe.csv"
