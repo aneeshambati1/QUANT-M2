@@ -189,7 +189,7 @@ class PortfolioCandidate:
     sector: str
     current_weight: Decimal = Decimal("0")
     max_weight: Decimal = Decimal("1")
-    tax_cost_rate_on_sales: Decimal = Decimal("0")
+    tax_cost_rate_on_sales: Optional[Decimal] = None
     annual_occupation_drag_rate: Decimal = Decimal("0")
 
     def __post_init__(self) -> None:
@@ -199,7 +199,19 @@ class PortfolioCandidate:
             raise ValueError("sector is required; use an explicit UNKNOWN label if needed")
         _require_decimal("current_weight", self.current_weight, minimum=Decimal("0"), maximum=Decimal("1"))
         _require_decimal("max_weight", self.max_weight, minimum=Decimal("0"), maximum=Decimal("1"), strict_minimum=True)
-        _require_decimal("tax_cost_rate_on_sales", self.tax_cost_rate_on_sales, minimum=Decimal("0"), maximum=Decimal("1"))
+        if self.tax_cost_rate_on_sales is None:
+            if self.current_weight > _ZERO:
+                raise ValueError(
+                    "an explicit tax-on-sale estimate is required for every incumbent holding"
+                )
+            object.__setattr__(self, "tax_cost_rate_on_sales", _ZERO)
+        else:
+            _require_decimal(
+                "tax_cost_rate_on_sales",
+                self.tax_cost_rate_on_sales,
+                minimum=Decimal("0"),
+                maximum=Decimal("1"),
+            )
         _require_decimal("annual_occupation_drag_rate", self.annual_occupation_drag_rate, minimum=Decimal("0"), maximum=Decimal("1"))
         object.__setattr__(self, "sector", self.sector.strip())
 
