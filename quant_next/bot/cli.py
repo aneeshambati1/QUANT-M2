@@ -417,7 +417,8 @@ def show_status(args: argparse.Namespace) -> int:
         "status": "NOT_RECONSTRUCTED",
         "reason": (
             "No checksummed market-mark snapshot matches the last completed session, "
-            "or the snapshot does not cover every open holding."
+            "or the snapshot does not cover every open holding; do not treat cash-only valuation "
+            "as portfolio NAV."
         ),
     }
     last_session_text = manifest.get("last_completed_session")

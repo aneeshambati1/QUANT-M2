@@ -3,6 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 import json
+import hashlib
 import math
 import re
 from pathlib import Path
