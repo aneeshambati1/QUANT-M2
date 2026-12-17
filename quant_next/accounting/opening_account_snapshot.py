@@ -193,7 +193,13 @@ def create_opening_account_snapshot(
         )
 
     cash_position = cash_ledger.get_position(as_of)
-    current_cash = cash_position.total_cash
+    # NAV cash is settled + receivables - payables; restrictions reduce buying
+    # power, not shareholder net worth.
+    current_cash = (
+        cash_position.settled_cash
+        + cash_position.unsettled_receivables
+        - cash_position.unsettled_payables
+    )
     current_positions: dict[UUID, Decimal] = {}
     for lot in tax_lot_ledger._lots.values():
         if lot.remaining_quantity > 0:
@@ -507,7 +513,13 @@ class OpeningAccountSnapshot:
             loss_pool_manager._by_year.setdefault(entry.originating_year, []).append(entry.entry_id)
             loss_pool_manager._by_character[entry.loss_character].append(entry.entry_id)
 
-        if cash_ledger.get_position(self.as_of).total_cash != self.opening_cash:
+        restored_cash_position = cash_ledger.get_position(self.as_of)
+        restored_cash = (
+            restored_cash_position.settled_cash
+            + restored_cash_position.unsettled_receivables
+            - restored_cash_position.unsettled_payables
+        )
+        if restored_cash != self.opening_cash:
             raise OpeningAccountSnapshotError("restored cash does not match opening_cash")
         held: dict[UUID, Decimal] = {}
         for lot in lots:
