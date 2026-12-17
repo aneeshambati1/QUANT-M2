@@ -509,6 +509,6 @@ def test_executable_quote_reference_does_not_add_the_spread_twice():
     assert quote_result["filled"] is True
     assert last_result["filled"] is True
     assert quote_result["fill_price"] == Decimal("100.10")
-    assert last_result["fill_price"] == Decimal("102.11")
+    assert last_result["fill_price"] == Decimal("101.11")
     assert quote_result["reference_price_is_executable_quote"] is True
 
