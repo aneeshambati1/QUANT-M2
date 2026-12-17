@@ -24,6 +24,7 @@ from quant_next.portfolio.scenario_generation import (
 from quant_next.evaluation.canonical_backtest import (
     BacktestPreRegistration,
     CanonicalBacktestRejected,
+    CanonicalBacktestSession,
     CanonicalEngineBacktester,
     build_pit_return_panel,
     pit_panel_decision_hash,

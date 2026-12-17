@@ -112,6 +112,7 @@ ALL_PRODUCTION_MODULES: List[str] = [
     "quant_next.execution.order_manager",
     "quant_next.execution.fill_processor",
     "quant_next.execution.simulator",
+    "quant_next.execution.cost_model",
     "quant_next.risk",
     "quant_next.risk.limits",
     "quant_next.risk.events",
@@ -125,6 +126,8 @@ ALL_PRODUCTION_MODULES: List[str] = [
     "quant_next.evaluation.experiment_manifest",
     "quant_next.evaluation.evidence_registry",
     "quant_next.evaluation.daily_mtm",
+    "quant_next.evaluation.canonical_backtest",
+    "quant_next.evaluation.purged_walk_forward",
     "quant_next.research",
     "quant_next.research.mechanism_spec",
     "quant_next.research.mechanism_registry",
@@ -139,7 +142,6 @@ ALL_PRODUCTION_MODULES: List[str] = [
     "quant_next.discovery.base",
     "quant_next.discovery.disclosure_flow",
     "quant_next.discovery.disclosure_evaluator",
-    "quant_next.discovery.test_fixtures",
 ]
 
 
