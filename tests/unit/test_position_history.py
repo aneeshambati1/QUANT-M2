@@ -282,3 +282,39 @@ def test_event_store_naive_fill_requires_broker_trade_date_override():
     )
     assert mapped.positions_as_of(date(2024, 1, 3)).quantity(security) == Decimal("5")
 
+
+def test_position_fill_rejects_non_decimal_non_finite_and_invalid_identity():
+    security = uuid4()
+    with pytest.raises(ValueError, match="positive finite Decimal"):
+        PositionFill(uuid4(), security, START, PositionSide.BUY, Decimal("NaN"), 1)
+    with pytest.raises(ValueError, match="positive finite Decimal"):
+        PositionFill(uuid4(), security, START, PositionSide.BUY, 1.0, 1)
+    with pytest.raises(TypeError, match="canonical UUIDs"):
+        PositionFill(uuid4(), "RELIANCE", START, PositionSide.BUY, Decimal("1"), 1)
+    with pytest.raises(ValueError, match="non-negative integer"):
+        PositionFill(uuid4(), security, START, PositionSide.BUY, Decimal("1"), True)
+
+
+def test_corporate_action_rejects_non_finite_ratio_and_non_boolean_retention():
+    security = uuid4()
+    with pytest.raises(ValueError, match="positive finite Decimal"):
+        PositionCorporateAction(
+            "bad-ratio", START, security, security, Decimal("Infinity"),
+            True, "source",
+        )
+    with pytest.raises(TypeError, match="retain_source"):
+        PositionCorporateAction(
+            "bad-retention", START, security, security, Decimal("2"),
+            1, "source",
+        )
+
+
+def test_position_history_rejects_untyped_coverage_attestation():
+    with pytest.raises(TypeError, match="coverage_verified must be a boolean"):
+        PositionHistory(
+            fills=(),
+            corporate_actions=(),
+            coverage_start=START,
+            coverage_end=END,
+            coverage_verified="yes",
+        )
