@@ -34,7 +34,7 @@ def _training_knowledge_cutoff(day):
 def _build(*args, session_cutoffs=None, training_knowledge_cutoff=None, **kwargs):
     sessions = kwargs["expected_sessions"]
     cutoff = kwargs["training_cutoff"]
-    return _build(
+    return PITTrainingDatasetBuilder().build(
         *args,
         session_cutoffs=session_cutoffs or _session_cutoffs(sessions),
         training_knowledge_cutoff=(
