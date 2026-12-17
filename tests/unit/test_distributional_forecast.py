@@ -115,7 +115,7 @@ def test_forecast_contract_rejects_invalid_ids_and_mutable_or_malformed_collecti
         replace(valid, forecast_id="not-a-uuid")
     with pytest.raises(ValueError, match="non-empty tuple"):
         replace(valid, horizons=list(valid.horizons))
-    with pytest.raises(TypeError, match="non-empty strings"):
+    with pytest.raises(ValueError, match="non-empty strings"):
         replace(valid, invalidation_triggers=("valid", 7))
 
 
