@@ -128,3 +128,51 @@ def test_restriction_validator_checks_session_and_side():
         reference_price=Decimal("100"),
     )
     assert reason == "market restriction date does not match the execution session"
+
+
+def test_normalized_market_restriction_csv_builds_hashed_per_instrument_snapshots():
+    from hashlib import sha256
+    from quant_next.paper.market_restrictions import parse_normalized_market_restrictions_csv
+
+    instrument = uuid4()
+    payload = (
+        "instrument_id,trade_date,market_status,buy_allowed,sell_allowed,source_ref,"
+        "public_available_at,system_ingested_at,lower_price_band,upper_price_band,"
+        "auction_only,surveillance_code\n"
+        f"{instrument},2026-12-17,OPEN,true,true,exchange:circular-1,"
+        "2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30,90,110,false,NONE\n"
+    ).encode("utf-8")
+    restrictions, digest = parse_normalized_market_restrictions_csv(payload)
+
+    assert digest == sha256(payload).hexdigest()
+    assert set(restrictions) == {instrument}
+    assert restrictions[instrument].market_status == "OPEN"
+    assert restrictions[instrument].buy_allowed is True
+    assert restrictions[instrument].upper_price_band == Decimal("110")
+    assert restrictions[instrument].public_available_at.isoformat() == "2026-12-17T09:00:00+05:30"
+
+
+def test_normalized_market_restriction_csv_rejects_bad_permissions_duplicate_rows_and_naive_times():
+    from quant_next.paper.market_restrictions import parse_normalized_market_restrictions_csv
+
+    instrument = uuid4()
+    header = (
+        "instrument_id,trade_date,market_status,buy_allowed,sell_allowed,source_ref,"
+        "public_available_at,system_ingested_at,lower_price_band,upper_price_band,"
+        "auction_only,surveillance_code\n"
+    )
+    good = (
+        f"{instrument},2026-12-17,OPEN,true,true,exchange:circular-1,"
+        "2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30,,,false,NONE\n"
+    )
+    with pytest.raises(ValueError, match="must be true or false"):
+        parse_normalized_market_restrictions_csv(
+            (header + good.replace(",true,true,", ",yes,true,")).encode()
+        )
+    with pytest.raises(ValueError, match="timezone offset"):
+        parse_normalized_market_restrictions_csv(
+            (header + good.replace("2026-12-17T09:00:00+05:30", "2026-12-17T09:00:00")).encode()
+        )
+    with pytest.raises(ValueError, match="duplicate market restriction"):
+        parse_normalized_market_restrictions_csv((header + good + good).encode())
+
