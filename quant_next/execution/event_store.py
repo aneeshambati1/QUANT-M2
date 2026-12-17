@@ -281,10 +281,29 @@ class EventStore:
             order_state = self._order_states[event.order_id]
             
             if event.event_type == EventType.FILL_RECEIVED:
-                if not order_state.is_active:
+                if order_state.status not in {
+                    OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED
+                }:
                     raise ExecutionError(
-                        f"Cannot fill terminal order {event.order_id} "
-                        f"(status: {order_state.status.value})"
+                        f"Cannot fill order before submission or in terminal status "
+                        f"{order_state.status.value}"
+                    )
+                state_timestamp = order_state.updated_at
+                state_aware = (
+                    state_timestamp.tzinfo is not None
+                    and state_timestamp.utcoffset() is not None
+                )
+                event_aware = (
+                    event.timestamp.tzinfo is not None
+                    and event.timestamp.utcoffset() is not None
+                )
+                if state_aware != event_aware:
+                    raise ExecutionError(
+                        "Fill timestamp timezone awareness must match the order lifecycle"
+                    )
+                if event.timestamp < state_timestamp:
+                    raise ExecutionError(
+                        "Fill timestamp cannot precede the order's latest lifecycle event"
                     )
             
             elif event.event_type == EventType.ORDER_CANCELLED:
