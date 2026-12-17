@@ -310,51 +310,119 @@ class TaxPolicy:
 
     @classmethod
     def from_payload(cls, payload: dict) -> "TaxPolicy":
-        """Reconstruct and revalidate a stored policy payload."""
+        """Reconstruct and revalidate a stored policy payload without coercion."""
+        if not isinstance(payload, dict):
+            raise TypeError("tax policy payload must be a dictionary")
+
+        def required_string(name: str) -> str:
+            value = payload.get(name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"stored tax policy {name} must be a non-empty string")
+            return value
+
+        def parse_date(name: str, *, optional: bool = False):
+            raw = payload.get(name)
+            if optional and raw is None:
+                return None
+            if not isinstance(raw, str):
+                raise ValueError(f"stored tax policy {name} must be an ISO date string")
+            try:
+                return date.fromisoformat(raw)
+            except ValueError as exc:
+                raise ValueError(f"stored tax policy {name} is not a valid ISO date") from exc
+
+        def parse_datetime(name: str) -> datetime:
+            raw = payload.get(name)
+            if not isinstance(raw, str):
+                raise ValueError(f"stored tax policy {name} must be an ISO timestamp string")
+            try:
+                return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError(f"stored tax policy {name} is not a valid ISO timestamp") from exc
+
+        revision = payload.get("revision_number")
+        if isinstance(revision, bool) or not isinstance(revision, int):
+            raise ValueError("stored tax policy revision_number must be an integer")
+
         decimal_fields = cls.RATE_FIELDS + cls.AMOUNT_FIELDS
-        values = {
-            name: (
-                Decimal(payload[name])
-                if payload.get(name) is not None else None
-            )
-            for name in decimal_fields
-        }
+        values = {}
+        for name in decimal_fields:
+            raw = payload.get(name)
+            if raw is None:
+                values[name] = None
+                continue
+            if not isinstance(raw, str):
+                raise ValueError(f"stored tax policy {name} must be a decimal string")
+            try:
+                values[name] = Decimal(raw)
+            except Exception as exc:
+                raise ValueError(f"stored tax policy {name} is not a valid Decimal") from exc
+
+        for name in ("long_term_holding_months", "loss_carry_forward_years"):
+            raw = payload.get(name)
+            if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
+                raise ValueError(f"stored tax policy {name} must be an integer or None")
+        for name in (
+            "stcl_offsets_stcg", "stcl_offsets_ltcg",
+            "ltcl_offsets_ltcg", "ltcl_offsets_stcg",
+        ):
+            raw = payload.get(name)
+            if raw is not None and not isinstance(raw, bool):
+                raise ValueError(f"stored tax policy {name} must be a boolean or None")
+
+        raw_sources = payload.get("sources", ())
+        if not isinstance(raw_sources, (list, tuple)):
+            raise TypeError("stored tax policy sources must be a list or tuple")
+        source_records = []
+        for index, item in enumerate(raw_sources):
+            if not isinstance(item, dict):
+                raise TypeError(f"stored tax policy sources[{index}] must be a dictionary")
+            source_records.append(TaxPolicySource(
+                field_name=item.get("field_name"),
+                source_id=item.get("source_id"),
+                locator=item.get("locator"),
+                kind=item.get("kind"),
+                content_sha256=item.get("content_sha256"),
+                publication_date=(
+                    parse_date_value
+                    if False else None
+                ),
+            ))
+        # Parse source dates separately so missing publication dates remain None.
         source_records = tuple(
             TaxPolicySource(
-                field_name=item["field_name"],
-                source_id=item["source_id"],
-                locator=item["locator"],
-                kind=TaxPolicySourceKind(item["kind"]),
+                field_name=item.get("field_name"),
+                source_id=item.get("source_id"),
+                locator=item.get("locator"),
+                kind=item.get("kind"),
                 content_sha256=item.get("content_sha256"),
                 publication_date=(
                     date.fromisoformat(item["publication_date"])
-                    if item.get("publication_date") else None
+                    if isinstance(item.get("publication_date"), str)
+                    else None if item.get("publication_date") is None
+                    else (_ for _ in ()).throw(ValueError(
+                        f"stored tax policy sources[{index}].publication_date must be an ISO date string or None"
+                    ))
                 ),
             )
-            for item in payload.get("sources", ())
+            for index, item in enumerate(raw_sources)
         )
         return cls(
-            policy_id=payload["policy_id"],
-            family_id=payload["family_id"],
-            revision_number=int(payload["revision_number"]),
-            jurisdiction=payload["jurisdiction"],
-            asset_class=payload["asset_class"],
-            policy_scope=payload["policy_scope"],
-            effective_from=date.fromisoformat(payload["effective_from"]),
-            effective_to=(
-                date.fromisoformat(payload["effective_to"])
-                if payload.get("effective_to") else None
-            ),
-            public_available_at=datetime.fromisoformat(payload["public_available_at"]),
-            system_ingested_at=datetime.fromisoformat(payload["system_ingested_at"]),
-            grade=TaxPolicyGrade(payload["grade"]),
+            policy_id=required_string("policy_id"),
+            family_id=required_string("family_id"),
+            revision_number=revision,
+            jurisdiction=required_string("jurisdiction"),
+            asset_class=required_string("asset_class"),
+            policy_scope=required_string("policy_scope"),
+            effective_from=parse_date("effective_from"),
+            effective_to=parse_date("effective_to", optional=True),
+            public_available_at=parse_datetime("public_available_at"),
+            system_ingested_at=parse_datetime("system_ingested_at"),
+            grade=payload.get("grade"),
             sources=source_records,
             professional_review_ref=payload.get("professional_review_ref"),
             **values,
-            **{
-                name: payload.get(name)
-                for name in cls.OTHER_FIELDS
-            },
+            **{name: payload.get(name) for name in cls.OTHER_FIELDS},
         )
 
 
