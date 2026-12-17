@@ -678,3 +678,69 @@ def test_fit_pit_forecaster_cli_rejects_tampered_dataset_bundle(tmp_path, capsys
     ])
     assert rc == 2
     assert "dataset bundle integrity check failed" in capsys.readouterr().err
+
+
+def test_walk_forward_pit_forecaster_cli_fits_sequential_disjoint_folds(tmp_path):
+    dataset = tmp_path / "dataset.json"
+    _write_forecaster_fixture_bundle(dataset)
+    manifest = tmp_path / "folds.json"
+    manifest.write_text(json.dumps([
+        {
+            "training_cutoff": "2021-01-01",
+            "evaluation_start": "2022-01-01",
+            "evaluation_cutoff": "2023-01-01",
+        },
+        {
+            "training_cutoff": "2022-01-01",
+            "evaluation_start": "2023-01-01",
+            "evaluation_cutoff": "2024-01-01",
+        },
+    ]), encoding="utf-8")
+    output_dir = tmp_path / "fold-artifacts"
+    report_path = tmp_path / "walk-forward.json"
+    rc = main([
+        "walk-forward-pit-forecaster",
+        "--dataset-json", str(dataset),
+        "--split-manifest-json", str(manifest),
+        "--model-output-dir", str(output_dir),
+        "--report-output", str(report_path),
+        "--minimum-training-samples", "30",
+        "--minimum-residual-samples", "30",
+        "--minimum-evaluation-samples", "30",
+    ])
+    assert rc == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["fold_count"] == 2
+    assert report["total_oos_observations"] >= 60
+    assert report["allocation_eligible"] is False
+    assert (output_dir / "fold-01-model.json").exists()
+    assert (output_dir / "fold-02-model.json").exists()
+    assert all(fold["approval_required"] for fold in report["folds"])
+    assert all(not fold["allocation_eligible"] for fold in report["folds"])
+
+
+def test_walk_forward_pit_forecaster_cli_rejects_overlapping_oos_windows(tmp_path, capsys):
+    dataset = tmp_path / "dataset.json"
+    _write_forecaster_fixture_bundle(dataset)
+    manifest = tmp_path / "folds.json"
+    manifest.write_text(json.dumps([
+        {
+            "training_cutoff": "2021-01-01",
+            "evaluation_start": "2022-01-01",
+            "evaluation_cutoff": "2023-01-01",
+        },
+        {
+            "training_cutoff": "2022-01-01",
+            "evaluation_start": "2022-12-01",
+            "evaluation_cutoff": "2024-01-01",
+        },
+    ]), encoding="utf-8")
+    rc = main([
+        "walk-forward-pit-forecaster",
+        "--dataset-json", str(dataset),
+        "--split-manifest-json", str(manifest),
+        "--model-output-dir", str(tmp_path / "models"),
+        "--report-output", str(tmp_path / "report.json"),
+    ])
+    assert rc == 2
+    assert "OOS evaluation windows must not overlap" in capsys.readouterr().err
