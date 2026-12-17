@@ -17,6 +17,7 @@ import logging
 
 from quant_next.discovery.base import (
     DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid,
+    deterministic_signal_id,
 )
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismStatus, MechanismHorizon,
