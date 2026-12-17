@@ -21,6 +21,20 @@ The bot stops on stale or incomplete inputs, uncalibrated/out-of-distribution
 forecasts, missing incumbent tax-on-sale estimates, duplicate sessions or
 accounting reconciliation failures. Active orders are not duplicated.
 
+The paper cycle now conditions historical joint scenario ranks on supplied
+calibrated forecast quantiles and expected-shortfall tails. This is a
+rank-copula approximation: it preserves empirical ordering/dependence but is
+not a fitted multivariate model, and currently produces terminal scenarios
+rather than pathwise risk scenarios. Optional PIT market-state axes can add a
+bounded conservative cash/risk-aversion adjustment; independent RiskAuthority
+limits remain the only hard exposure boundaries.
+
+A callable PITDistributionalForecaster provides a research baseline with
+separate matured training, residual-calibration and later evaluation windows.
+It generates distributional forecasts but leaves them allocation-ineligible
+until a reviewer attests to the exact frozen evaluation report. It is not an
+automatic vendor-data training service and is not yet invoked by the paper CLI.
+
 ## Install
 
 ~~~bash
@@ -85,9 +99,11 @@ risk/operating parameters are in `configs/paper_bot.yaml`.
 
 The runner does not fabricate data or forecasts. The operator must provide
 licensed NSE/BSE quotes, a complete survivorship-safe PIT return panel,
-calibrated distributional forecasts, sector classifications and tax-on-sale
-estimates for incumbents. Forecast production and live exchange market-data
-connectivity are not yet wired into this CLI.
+reviewed distributional forecasts, sector classifications and tax-on-sale
+estimates for incumbents. The repository contains a callable research
+forecaster, but it does not ingest vendor data or produce session forecasts
+automatically in this CLI. Licensed live exchange market-data connectivity is
+also external.
 
 The default paper broker uses a simplified, unverified fee estimate unless
 a reconciled effective-dated fee schedule is configured. Daily-bar paper fills
