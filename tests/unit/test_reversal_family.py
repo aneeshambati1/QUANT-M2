@@ -108,8 +108,8 @@ class TestReversalSignalStructure:
         assert s.thesis != ""
         assert s.bear_case != ""
         assert s.expected_horizon == MechanismHorizon.SHORT_TERM
-        assert s.confidence_score is not None
-        assert 0 <= s.confidence_score <= 1.01
+        assert s.confidence_score is None
+        assert 0.0 <= s.raw_features["percentile"] <= 1.0
 
     def test_confidence_inversely_related_to_rank(self):
         spreads = {}
@@ -124,7 +124,24 @@ class TestReversalSignalStructure:
         md = {"adjusted_prices": spreads, "universe": set(spreads.keys())}
         sigs = ReversalFamily().scan(_with_test_instrument_ids(md), {}, AS_OF_DATE)
         if len(sigs) >= 2:
-            confidences = [s.confidence_score for s in sigs]
+            percentiles = [s.raw_features["percentile"] for s in sigs]
             scores = [s.raw_features["reversal_score"] for s in sigs]
             worst_idx = scores.index(min(scores))
-            assert confidences[worst_idx] == max(confidences)
+            assert percentiles[worst_idx] == min(percentiles)
+            assert all(s.confidence_score is None for s in sigs)
+
+
+    def test_signal_identity_is_stable_across_repeated_scans(self):
+        prices = _calendar_series(self.as_of, 30, trend="down")
+        md = _with_test_instrument_ids({
+            "adjusted_prices": {"X": prices},
+            "universe": {"X"},
+        })
+        first = self.family.scan(md, {}, self.as_of)
+        second = self.family.scan(md, {}, self.as_of)
+        assert first
+        assert [signal.signal_id for signal in first] == [
+            signal.signal_id for signal in second
+        ]
+        assert all(signal.estimated_edge is None for signal in first)
+        assert all(signal.confidence_score is None for signal in first)
