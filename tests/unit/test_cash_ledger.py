@@ -4,7 +4,9 @@ import pytest
 from datetime import date
 from decimal import Decimal
 
-from quant_next.accounting.cash_ledger import (\n    CashLedger, CashTransactionType, CashTransaction, CashRestrictionEvent,\n)
+from quant_next.accounting.cash_ledger import (
+    CashLedger, CashTransactionType, CashTransaction, CashRestrictionEvent,
+)
 from quant_next.core.exceptions import InsufficientFundsError
 
 
