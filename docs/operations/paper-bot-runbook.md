@@ -88,7 +88,6 @@ independent RiskAuthority. The session report records the axis version,
 snapshot/cutoff provenance, stress and uncertainty scores, multiplier, reserve
 add-on and missingness notes. Omitting the optional object leaves this
 additional adjustment inactive.
-~~~
 
 Each `return_panel.observations` row requires `session_date`, `cash_return`, and `instrument_returns`. If a row's session date equals the calendar date of `cutoff_at`, it must also include `available_at`: a timezone-aware timestamp proving the return was available no later than the cutoff. A same-session row without this timestamp, or with availability after the cutoff, is rejected. For earlier sessions, `available_at` is optional but, when supplied, must still be no later than the cutoff. The availability timestamp is included in the return-panel fingerprint.
 
