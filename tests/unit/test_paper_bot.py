@@ -40,6 +40,8 @@ def _panel(security_id, *, positive=True, cutoff_date=date(2025, 1, 3)):
             instrument_returns={
                 security_id: Decimal("0.001") if positive else Decimal("-0.002")
             },
+            available_at=datetime.combine(day, datetime.min.time(), tzinfo=IST)
+                + timedelta(hours=15),
         ))
     return PITHistoricalReturnPanel(
         snapshot_id=uuid4(),
