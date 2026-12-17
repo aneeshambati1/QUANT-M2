@@ -83,14 +83,29 @@ def _assemble_session(root: Path, raw: Any, index: int) -> dict:
         raise BacktestAssemblyError(
             f"{label}.forecast_result must be the schema_version 1 pit_forecast_session output"
         )
+    if forecast_doc.get("approval_required") is not True:
+        raise BacktestAssemblyError(f"{label} forecast output must declare approval_required=true")
+    if forecast_doc.get("approval_supplied") is not True:
+        raise BacktestAssemblyError(f"{label} forecast output has no independent reviewer approval")
+    _sha256(forecast_doc.get("model_artifact_sha256"), f"{label}.forecast_result.model_artifact_sha256")
+    _sha256(forecast_doc.get("request_sha256"), f"{label}.forecast_result.request_sha256")
+    for field in ("model_id", "model_version"):
+        if not isinstance(forecast_doc.get(field), str) or not forecast_doc[field].strip():
+            raise BacktestAssemblyError(f"{label}.forecast_result.{field} is required")
     paper_cycle = _object(market.get("paper_cycle"), f"{label}.market_input.paper_cycle")
     metadata = _object(market.get("backtest_metadata"), f"{label}.market_input.backtest_metadata")
+    raw_as_of = paper_cycle.get("as_of")
+    if not isinstance(raw_as_of, str):
+        raise BacktestAssemblyError(f"{label}.market_input.paper_cycle.as_of is required")
+    from datetime import datetime
     try:
-        market_cycle = parse_paper_cycle_bundle(paper_cycle)
-    except PaperBundleError as exc:
-        raise BacktestAssemblyError(f"{label}.market_input.paper_cycle: {exc}") from exc
+        market_as_of = datetime.fromisoformat(raw_as_of.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise BacktestAssemblyError(f"{label}.market_input.paper_cycle.as_of must be ISO-8601") from exc
+    if market_as_of.tzinfo is None or market_as_of.utcoffset() is None:
+        raise BacktestAssemblyError(f"{label}.market_input.paper_cycle.as_of must include a timezone")
 
-    session_date = market_cycle.as_of.date()
+    session_date = market_as_of.date()
     if forecast_doc.get("feature_as_of") != session_date.isoformat():
         raise BacktestAssemblyError(
             f"{label} forecast feature_as_of does not match market-input decision session"
@@ -141,6 +156,10 @@ def _assemble_session(root: Path, raw: Any, index: int) -> dict:
             _sha256(value, f"{label} forecast source_hashes[{source_index}]")
         if forecast.get("cutoff_at") != forecast_cutoff:
             raise BacktestAssemblyError(f"{label} forecast row cutoff does not match result cutoff")
+        if forecast.get("model_version") != forecast_doc["model_version"]:
+            raise BacktestAssemblyError(f"{label} forecast row model_version does not match result model_version")
+        if forecast.get("data_grade") != "verified_pit":
+            raise BacktestAssemblyError(f"{label} forecast must carry verified_pit data grade for allocation")
         if forecast.get("instrument_id") in seen_ids:
             raise BacktestAssemblyError(f"{label} contains duplicate forecasts for an instrument")
         seen_ids.add(forecast.get("instrument_id"))
@@ -229,7 +248,11 @@ def assemble_prepared_backtest_bundle(manifest_path: str | Path, output_path: st
         "aum_levels": manifest.get("aum_levels"),
         "cost_multipliers": manifest.get("cost_multipliers"),
         "sessions": [
-            {"paper_cycle": session["paper_cycle"], "backtest_metadata": session["backtest_metadata"]}
+            {
+                "paper_cycle": session["paper_cycle"],
+                "backtest_metadata": session["backtest_metadata"],
+                "assembly_provenance": session["assembly_provenance"],
+            }
             for session in sessions
         ],
     }
