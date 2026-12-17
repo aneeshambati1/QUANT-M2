@@ -360,8 +360,35 @@ def _pin_paper_configuration(
         raise ValueError(
             "paper configuration path differs from the path pinned to this account"
         )
+    # Hard RiskAuthority limits are generated from DefaultLimits rather than
+    # the YAML optimiser config. Pin their semantic fields separately so a
+    # code-side hard-limit change cannot silently mix into the same paper run.
+    from quant_next.risk.limits import DefaultLimits
+
+    risk_limits = []
+    for limit in DefaultLimits().to_risk_limits():
+        payload = limit.to_dict()
+        for generated_field in ("limit_id", "effective_from", "approved_at"):
+            payload.pop(generated_field, None)
+        risk_limits.append(payload)
+    risk_limits.sort(
+        key=lambda item: (
+            item["limit_type"], item["scope"], item.get("scope_identifier") or ""
+        )
+    )
+    risk_digest = hashlib.sha256(json.dumps(
+        risk_limits, sort_keys=True, separators=(",", ":"),
+        ensure_ascii=False, allow_nan=False,
+    ).encode("utf-8")).hexdigest()
+    existing_risk_digest = manifest.get("risk_policy_sha256")
+    if existing_risk_digest is not None and existing_risk_digest != risk_digest:
+        raise ValueError(
+            "hard RiskAuthority policy differs from the version pinned to this account; "
+            "do not continue the same paper track with changed hard risk limits"
+        )
     manifest.setdefault("paper_config_sha256", digest)
     manifest.setdefault("paper_config_path", str(config_path))
+    manifest.setdefault("risk_policy_sha256", risk_digest)
     manifest.setdefault(
         "paper_config_pinned_at",
         datetime.now(timezone.utc).isoformat(),
