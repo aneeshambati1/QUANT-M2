@@ -149,16 +149,22 @@ def _fixture(
     return store, family, event_day, decision_at, market_data
 
 
+
+def _scan(family, decision_at, market_data, universe=(INSTRUMENT,)):
+    """Call the discovery contract with files in fundamental_data."""
+    return family.scan_with_diagnostics(
+        decision_at.astimezone(IST).date(),
+        tuple(universe),
+        {"decision_at": decision_at},
+        {"pit_earnings_files": market_data["pit_earnings_files"]},
+        {},
+    )
+
+
 def test_price_scaled_sue_uses_median_latest_analyst_estimates_and_exact_t_minus_5(tmp_path):
     store, family, event_day, decision_at, market_data = _fixture(tmp_path)
     try:
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(),
-            [INSTRUMENT],
-            market_data,
-            {},
-            {},
-        )
+        result = _scan(family, decision_at, market_data)
         assert len(result.signals) == 1
         signal = result.signals[0]
         # median(1.00, 1.10, 1.20) = 1.10; (1.80 - 1.10) / 100 = 0.007
@@ -196,9 +202,7 @@ def test_does_not_emit_before_announcement_is_public(tmp_path):
         before = decision_at - timedelta(hours=1)
         market_data = dict(market_data)
         market_data["decision_at"] = before
-        result = family.scan_with_diagnostics(
-            before.astimezone(IST).date(), [INSTRUMENT], market_data, {}, {}
-        )
+        result = _scan(family, before, market_data)
         assert result.signals == ()
         assert any("input_unverifiable" in reason for reason, _ in result.report.rejection_counts)
     finally:
@@ -217,9 +221,7 @@ def test_stale_and_post_announcement_estimates_are_not_used(tmp_path):
         tmp_path, estimate_rows=rows
     )
     try:
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(), [INSTRUMENT], market_data, {}, {}
-        )
+        result = _scan(family, decision_at, market_data)
         assert result.signals == ()
         assert any("insufficient eligible analyst estimates" in reason for reason, _ in result.report.rejection_counts)
     finally:
@@ -231,9 +233,7 @@ def test_wrong_preannouncement_session_or_unadjusted_price_fails_closed(tmp_path
         tmp_path, price_date_delta=1
     )
     try:
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(), [INSTRUMENT], market_data, {}, {}
-        )
+        result = _scan(family, decision_at, market_data)
         assert result.signals == ()
         assert any("exactly five sessions" in reason for reason, _ in result.report.rejection_counts)
     finally:
@@ -243,9 +243,7 @@ def test_wrong_preannouncement_session_or_unadjusted_price_fails_closed(tmp_path
         tmp_path / "unadjusted", split_adjusted="false"
     )
     try:
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(), [INSTRUMENT], market_data, {}, {}
-        )
+        result = _scan(family, decision_at, market_data)
         assert result.signals == ()
         assert any("exactly five sessions" in reason for reason, _ in result.report.rejection_counts)
     finally:
@@ -257,9 +255,7 @@ def test_source_must_have_backtest_permission_not_merely_research_permission(tmp
         tmp_path, estimate_permission=False
     )
     try:
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(), [INSTRUMENT], market_data, {}, {}
-        )
+        result = _scan(family, decision_at, market_data)
         assert result.signals == ()
         assert result.report.rejected_events >= 1
     finally:
@@ -282,9 +278,7 @@ def test_unarchived_or_mismatched_source_hash_is_rejected(tmp_path):
             ),
             prices=bundle.prices,
         )
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(), [INSTRUMENT], market_data, {}, {}
-        )
+        result = _scan(family, decision_at, market_data)
         assert result.signals == ()
         assert any("input_unverifiable" in reason for reason, _ in result.report.rejection_counts)
     finally:
@@ -305,9 +299,7 @@ def test_conflicting_latest_estimate_for_an_analyst_is_rejected(tmp_path):
         tmp_path, estimate_rows=rows
     )
     try:
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(), [INSTRUMENT], market_data, {}, {}
-        )
+        result = _scan(family, decision_at, market_data)
         assert result.signals == ()
         assert any("conflicting latest consensus estimates" in reason for reason, _ in result.report.rejection_counts)
     finally:
@@ -330,9 +322,7 @@ def test_caller_cannot_claim_verified_exchange_grade_for_vendor_estimates(tmp_pa
             ),
             prices=bundle.prices,
         )
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(), [INSTRUMENT], market_data, {}, {}
-        )
+        result = _scan(family, decision_at, market_data)
         assert result.signals == ()
         assert any("input_unverifiable" in reason for reason, _ in result.report.rejection_counts)
     finally:
@@ -350,9 +340,7 @@ def test_insufficient_analyst_coverage_and_zero_price_scaled_surprise_are_not_si
         tmp_path, estimate_rows=rows
     )
     try:
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(), [INSTRUMENT], market_data, {}, {}
-        )
+        result = _scan(family, decision_at, market_data)
         assert result.signals == ()
     finally:
         store.close()
@@ -361,9 +349,7 @@ def test_insufficient_analyst_coverage_and_zero_price_scaled_surprise_are_not_si
         tmp_path / "no-surprise", actual_eps="1.10"
     )
     try:
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(), [INSTRUMENT], market_data, {}, {}
-        )
+        result = _scan(family, decision_at, market_data)
         assert result.signals == ()
         assert any("below_positive_surprise_threshold" in reason for reason, _ in result.report.rejection_counts)
     finally:
@@ -373,10 +359,11 @@ def test_insufficient_analyst_coverage_and_zero_price_scaled_surprise_are_not_si
 def test_rejects_unresolved_noncanonical_instrument_identity(tmp_path):
     store, family, _event_day, decision_at, market_data = _fixture(tmp_path)
     try:
-        result = family.scan(
-            decision_at.astimezone(IST).date(), ["NOT-A-UUID"], market_data, {}, {}
-        )
-        assert result == []
+        with pytest.raises(TypeError, match="canonical instrument UUIDs"):
+            family.scan(
+                decision_at.astimezone(IST).date(),
+                ["NOT-A-UUID"], market_data, {}, {},
+            )
     finally:
         store.close()
 
@@ -390,9 +377,7 @@ def test_raw_archive_ingested_after_announcement_cannot_backfill_a_prior_estimat
             "UPDATE fact_source_files SET ingested_at=? WHERE file_hash=? AND source_id=?",
             [event_at + timedelta(minutes=1), estimate.file_sha256, estimate.source_id],
         )
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(), [INSTRUMENT], market_data, {}, {}
-        )
+        result = _scan(family, decision_at, market_data)
         assert result.signals == ()
         assert any("not ingested by the announcement" in reason for reason, _ in result.report.rejection_counts)
     finally:
@@ -404,13 +389,7 @@ def test_after_close_announcement_uses_next_tradable_session_for_p_minus_5(tmp_p
         tmp_path, announcement_hour=16
     )
     try:
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(),
-            [INSTRUMENT],
-            market_data,
-            {},
-            {},
-        )
+        result = _scan(family, decision_at, market_data)
         assert len(result.signals) == 1
         signal = result.signals[0]
         assert signal.raw_features["announcement_session_date"] == (
@@ -440,13 +419,7 @@ def test_actual_source_file_published_after_announcement_is_not_backfilled(tmp_p
             estimates=bundle.estimates,
             prices=bundle.prices,
         )
-        result = family.scan_with_diagnostics(
-            decision_at.astimezone(IST).date(),
-            [INSTRUMENT],
-            market_data,
-            {},
-            {},
-        )
+        result = _scan(family, decision_at, market_data)
         assert result.signals == ()
         assert any(
             "actual_source_file_was_not_public_by_announcement" in reason
