@@ -189,6 +189,45 @@ jobs:
             args+=(--cancel-active-orders)
           fi
           python -m quant_next.bot "${args[@]}"
+      - name: Preflight first paper account before creating state
+        if: ${{ steps.prior.outputs.prior_run_exists != 'true' }}
+        env:
+          MARKET_DATA_API_KEY: ${{ secrets.QUANT_MARKET_DATA_API_KEY }}
+          MARKET_DATA_BUNDLE_URL: ${{ vars.QUANT_MARKET_DATA_BUNDLE_URL }}
+          HOLIDAY_CALENDAR_URL: ${{ vars.QUANT_EXCHANGE_HOLIDAY_CSV_URL }}
+          CALENDAR_ATTESTED: ${{ inputs.attest_official_calendar }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: |
+          set -euo pipefail
+          test -n "$MARKET_DATA_API_KEY" || {
+            echo "::error::Add QUANT_MARKET_DATA_API_KEY as a repository Actions secret before initializing a paper account."
+            exit 1
+          }
+          test -n "$MARKET_DATA_BUNDLE_URL" || {
+            echo "::error::Add QUANT_MARKET_DATA_BUNDLE_URL as a repository Actions variable."
+            exit 1
+          }
+          test -n "$HOLIDAY_CALENDAR_URL" || {
+            echo "::error::Add QUANT_EXCHANGE_HOLIDAY_CSV_URL as a repository Actions variable."
+            exit 1
+          }
+          test "$CALENDAR_ATTESTED" == "true" || {
+            echo "::error::Explicit official-calendar attestation is required before initializing a paper account."
+            exit 1
+          }
+          test -f "$CONFIG_PATH" || {
+            echo "::error::Paper bot configuration file does not exist: $CONFIG_PATH"
+            exit 1
+          }
+          python - "$MARKET_DATA_BUNDLE_URL" "$HOLIDAY_CALENDAR_URL" <<'PY'
+          import sys
+          from urllib.parse import urlsplit
+          for label, value in (("market-data bundle", sys.argv[1]), ("holiday calendar", sys.argv[2])):
+              parsed = urlsplit(value)
+              if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query:
+                  raise SystemExit(f"{label} URL must be HTTPS without credentials or query parameters.")
+          PY
+
       - name: Initialize first paper account
         if: ${{ steps.prior.outputs.prior_run_exists != 'true' }}
         env:
