@@ -311,6 +311,29 @@ class PITTrainingDatasetBuilder:
                 snapshot_payload, sort_keys=True, separators=(",", ":"),
                 ensure_ascii=False, allow_nan=False,
             ).encode("utf-8")).hexdigest()
+            label_payload = [
+                {
+                    "session_date": row.session_date.isoformat(),
+                    "adjusted_close": str(row.adjusted_close),
+                    "traded_price": str(row.traded_price),
+                    "volume": row.volume,
+                    "currency": row.currency,
+                    "effective_at": row.effective_at.isoformat(),
+                    "public_available_at": (
+                        row.public_available_at.isoformat() if row.public_available_at else None
+                    ),
+                    "system_ingested_at": row.system_ingested_at.isoformat(),
+                    "source_id": row.source_id,
+                    "source_hash": row.source_hash,
+                    "adjustment_basis_id": row.adjustment_basis_id,
+                    "availability_uncertain": row.availability_uncertain,
+                }
+                for row in typed_window
+            ]
+            label_snapshot_id = hashlib.sha256(json.dumps(
+                label_payload, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False, allow_nan=False,
+            ).encode("utf-8")).hexdigest()
             forward_return = target_bar.adjusted_close / start_bar.adjusted_close - Decimal("1")
             if not forward_return.is_finite() or forward_return <= Decimal("-1"):
                 raise ValueError("computed simple return is invalid")
@@ -324,6 +347,7 @@ class PITTrainingDatasetBuilder:
                 feature_version=selected[feature_names[0]].feature_version,
                 features=feature_values,
                 target_return=forward_return,
+                label_snapshot_id=label_snapshot_id,
             ))
             last_target_index[instrument_id] = target_index
             last_feature_index[instrument_id] = start_index
@@ -344,6 +368,7 @@ class PITTrainingDatasetBuilder:
                     "target_horizon_sessions": row.target_horizon_sessions,
                     "feature_snapshot_id": row.feature_snapshot_id,
                     "target_return": str(row.target_return),
+                    "label_snapshot_id": row.label_snapshot_id,
                 }
                 for row in examples
             ],

@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
-from typing import Mapping, Sequence
+from typing import Mapping, Sequence, Optional
 from types import MappingProxyType
 from uuid import UUID
 
@@ -46,6 +46,7 @@ class PITTrainingExample:
     feature_version: str
     features: Mapping[str, Decimal]
     target_return: Decimal
+    label_snapshot_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.instrument_id, UUID):
@@ -85,6 +86,8 @@ class PITTrainingExample:
             raise ValueError("target_return must be a finite Decimal")
         if self.target_return <= Decimal("-1"):
             raise ValueError("simple target return must be greater than -100%")
+        if self.label_snapshot_id is not None and not _SHA256.fullmatch(self.label_snapshot_id):
+            raise ValueError("label_snapshot_id must be a lowercase SHA-256 digest or None")
 
 
 @dataclass(frozen=True)
@@ -256,6 +259,7 @@ class PITLinearRidgeBaseline:
                     "target_end": row.target_end.isoformat(),
                     "target_return": str(row.target_return),
                     "feature_snapshot_id": row.feature_snapshot_id,
+                    "label_snapshot_id": row.label_snapshot_id,
                     "features": {name: str(row.features[name]) for name in feature_names},
                 }
                 for row in matured

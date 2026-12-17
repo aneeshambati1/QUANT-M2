@@ -125,6 +125,7 @@ def test_builder_joins_features_to_only_matured_non_overlapping_labels():
     assert examples[1].target_end == sessions[42]
     assert report.accepted_examples == 2
     assert report.skipped_overlapping_windows == 1
+    assert all(row.label_snapshot_id and len(row.label_snapshot_id) == 64 for row in examples)
     assert len(report.dataset_sha256) == 64
 
 
@@ -401,3 +402,31 @@ def test_future_label_session_timestamp_is_rejected_when_other_clocks_are_backda
 
     assert examples == ()
     assert report.rejected_unmatured_labels == 1
+
+
+def test_label_source_revision_changes_dataset_identity_even_if_return_is_unchanged():
+    from dataclasses import replace
+
+    sessions = _sessions()
+    bars = list(_bars(sessions, delayed_days=1))
+    first_examples, first_report = _build(
+        _features(sessions, indexes=(0,)),
+        bars,
+        expected_sessions=sessions,
+        training_cutoff=sessions[45] + timedelta(days=1),
+        horizon_sessions=21,
+        required_features=FEATURE_NAMES,
+    )
+    changed = list(bars)
+    changed[10] = replace(changed[10], source_hash=sha256(b"corrected-source").hexdigest())
+    second_examples, second_report = _build(
+        _features(sessions, indexes=(0,)),
+        changed,
+        expected_sessions=sessions,
+        training_cutoff=sessions[45] + timedelta(days=1),
+        horizon_sessions=21,
+        required_features=FEATURE_NAMES,
+    )
+    assert first_examples[0].target_return == second_examples[0].target_return
+    assert first_examples[0].label_snapshot_id != second_examples[0].label_snapshot_id
+    assert first_report.dataset_sha256 != second_report.dataset_sha256

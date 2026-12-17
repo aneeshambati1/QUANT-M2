@@ -69,6 +69,7 @@ def _example_payload(row: PITTrainingExample) -> dict:
         "feature_version": row.feature_version,
         "features": {key: str(value) for key, value in sorted(row.features.items())},
         "target_return": str(row.target_return),
+        "label_snapshot_id": row.label_snapshot_id,
     }
 
 
