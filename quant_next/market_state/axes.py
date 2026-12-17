@@ -187,7 +187,11 @@ def compute_market_state_axes(
     """
     if type(as_of) is not date:
         raise TypeError("as_of must be a datetime.date")
-    if knowledge_cutoff.tzinfo is None or knowledge_cutoff.utcoffset() is None:
+    if (
+        not isinstance(knowledge_cutoff, datetime)
+        or knowledge_cutoff.tzinfo is None
+        or knowledge_cutoff.utcoffset() is None
+    ):
         raise ValueError("knowledge_cutoff must be timezone-aware")
     if knowledge_cutoff.date() > as_of:
         raise ValueError("knowledge_cutoff cannot be after as_of")
