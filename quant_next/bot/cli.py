@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import hashlib
 import logging
 import os
 import sys
@@ -337,6 +338,37 @@ def _assert_session_attempt_reconciled(manifest: dict[str, Any]) -> None:
         )
 
 
+def _pin_paper_configuration(
+    manifest: dict[str, Any],
+    config_path: Path,
+) -> str:
+    """Pin exact operating YAML bytes to the paper-account manifest."""
+    config_path = Path(config_path)
+    try:
+        content = config_path.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"cannot read paper configuration {config_path}: {exc}") from exc
+    digest = hashlib.sha256(content).hexdigest()
+    existing_digest = manifest.get("paper_config_sha256")
+    existing_path = manifest.get("paper_config_path")
+    if existing_digest is not None and existing_digest != digest:
+        raise ValueError(
+            "paper configuration differs from the version pinned to this account; "
+            "do not continue the same paper track with changed risk/optimizer settings"
+        )
+    if existing_path is not None and existing_path != str(config_path):
+        raise ValueError(
+            "paper configuration path differs from the path pinned to this account"
+        )
+    manifest.setdefault("paper_config_sha256", digest)
+    manifest.setdefault("paper_config_path", str(config_path))
+    manifest.setdefault(
+        "paper_config_pinned_at",
+        datetime.now(timezone.utc).isoformat(),
+    )
+    return digest
+
+
 def run_paper_session(args: argparse.Namespace) -> int:
     if args.bundle is not None:
         bundle = load_paper_cycle_bundle(args.bundle)
@@ -362,6 +394,7 @@ def run_paper_session(args: argparse.Namespace) -> int:
     state_dir.mkdir(parents=True, exist_ok=True)
     journal_path, manifest_path = _manifest_paths(state_dir)
     manifest = _read_manifest(manifest_path, args.initial_cash)
+    config_sha256 = _pin_paper_configuration(manifest, args.config)
     opening_snapshot = _load_opening_snapshot(state_dir, manifest, args.initial_cash)
     engine_initial_cash = Decimal("0") if opening_snapshot is not None else args.initial_cash
     _assert_session_attempt_reconciled(manifest)
@@ -418,6 +451,11 @@ def run_paper_session(args: argparse.Namespace) -> int:
             )
 
         report = _cycle_report(result)
+        report["runtime_configuration"] = {
+            "config_path": str(args.config),
+            "config_sha256": config_sha256,
+            "config_change_policy": "blocked_without_new_paper_account",
+        }
         report["market_data"] = {
             "exchange": bundle.exchange,
             "calendar_operator_attestation": True,
