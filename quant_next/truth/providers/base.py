@@ -92,6 +92,8 @@ class CorporateActionEvent:
             raise TypeError("corporate-action ex_date must be a datetime.date")
         if self.record_date is not None and type(self.record_date) is not date:
             raise TypeError("corporate-action record_date must be a datetime.date or None")
+        if self.record_date is not None and self.record_date < self.ex_date:
+            raise ValueError("corporate-action record_date must be on or after ex_date")
         if self.announcement_date is not None and type(self.announcement_date) is not date:
             raise TypeError("corporate-action announcement_date must be a datetime.date or None")
         if (
