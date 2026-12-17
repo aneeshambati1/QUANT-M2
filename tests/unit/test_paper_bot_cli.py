@@ -204,6 +204,7 @@ def test_paper_runtime_pins_exact_configuration_bytes_and_blocks_drift(tmp_path)
 
     assert len(first_hash) == 64
     assert manifest["paper_config_sha256"] == first_hash
+    assert len(manifest["risk_policy_sha256"]) == 64
     assert manifest["paper_config_path"] == str(config)
     assert _pin_paper_configuration(manifest, config) == first_hash
 
