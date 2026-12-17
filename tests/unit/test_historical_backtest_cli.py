@@ -368,3 +368,127 @@ def test_paper_config_preflight_rejects_insufficient_history(tmp_path):
     config = PaperBotConfig(minimum_history_sessions=9)
     with pytest.raises(HistoricalBacktestBundleError, match="required by the paper scenario engine"):
         _validate_sessions_for_bot_config(bundle["sessions"], config)
+
+
+def _write_assembly_inputs(root, *, eligible=True, feature_day_offset=0):
+    from copy import deepcopy
+
+    from quant_next.evaluation.backtest_bundle_assembler import (
+        assemble_prepared_backtest_bundle,
+    )
+
+    data = _document()
+    entries = []
+    for index, session in enumerate(data["sessions"]):
+        day = datetime.fromisoformat(session["paper_cycle"]["as_of"]).date()
+        market = {
+            "schema_version": 1,
+            "operation": "paper_session_market_inputs",
+            "paper_cycle": deepcopy(session["paper_cycle"]),
+            "backtest_metadata": deepcopy(session["backtest_metadata"]),
+        }
+        forecast = market["paper_cycle"]["forecasts"][0]
+        feature_day = day + timedelta(days=feature_day_offset)
+        forecast_cutoff = forecast["cutoff_at"]
+        forecast_result = {
+            "schema_version": 1,
+            "operation": "pit_forecast_session",
+            "temporal_mode": "historical_public",
+            "feature_as_of": feature_day.isoformat(),
+            "cutoff_at": forecast_cutoff,
+            "model_id": "fixture-model",
+            "model_version": "fixture-v1",
+            "model_artifact_sha256": "a" * 64,
+            "request_sha256": "b" * 64,
+            "approval_required": True,
+            "approval_supplied": True,
+            "promotion": "NOT_PERFORMED",
+            "real_money_execution": "NOT_PERFORMED",
+            "forecasts": [{
+                "forecast": forecast,
+                "provenance": {
+                    "input_snapshot_id": "c" * 64,
+                    "feature_revision_ids": [f"revision-{index}"],
+                    "source_ids": ["reviewed-feature-source"],
+                    "source_hashes": ["d" * 64],
+                    "allocation_eligible": eligible,
+                    "allocation_eligibility_reason": "fixture-approved",
+                },
+            }],
+        }
+        market_path = root / f"market-{index}.json"
+        forecast_path = root / f"forecast-{index}.json"
+        market_path.write_text(json.dumps(market), encoding="utf-8")
+        forecast_path.write_text(json.dumps(forecast_result), encoding="utf-8")
+        entries.append({
+            "market_input": market_path.name,
+            "forecast_result": forecast_path.name,
+        })
+    manifest = {
+        "schema_version": 1,
+        "operation": "historical_backtest_assembly",
+        "experiment": deepcopy(data["experiment"]),
+        "pre_registration": deepcopy(data["pre_registration"]),
+        "exchange_calendar": deepcopy(data["exchange_calendar"]),
+        "aum_levels": deepcopy(data["aum_levels"]),
+        "cost_multipliers": deepcopy(data["cost_multipliers"]),
+        "sessions": entries,
+    }
+    manifest_path = root / "assembly.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return manifest_path, assemble_prepared_backtest_bundle
+
+
+def test_bundle_assembler_joins_forecasts_and_revalidates_canonical_input(tmp_path):
+    from quant_next.evaluation.backtest_cli import load_historical_backtest_bundle
+
+    manifest, assemble = _write_assembly_inputs(tmp_path)
+    output = tmp_path / "assembled" / "historical.json"
+    result = assemble(manifest, output)
+    bundle, digest = load_historical_backtest_bundle(output)
+    assert result["status"] == "assembled"
+    assert result["session_count"] == 2
+    assert result["forecast_count"] == 2
+    assert len(result["output_sha256"]) == 64
+    assert len(digest) == 64
+    assert len(bundle["sessions"]) == 2
+    assert bundle["manifest"].parameters["assembly_manifest_sha256"] == result["manifest_sha256"]
+    assert len(bundle["sessions"][0].forecasts) == 1
+
+
+def test_bundle_assembler_rejects_unapproved_or_ineligible_forecast(tmp_path):
+    from quant_next.evaluation.backtest_bundle_assembler import (
+        BacktestAssemblyError,
+        assemble_prepared_backtest_bundle,
+    )
+
+    manifest, _ = _write_assembly_inputs(tmp_path, eligible=False)
+    with pytest.raises(BacktestAssemblyError, match="not allocation eligible"):
+        assemble_prepared_backtest_bundle(manifest, tmp_path / "out.json")
+    assert not (tmp_path / "out.json").exists()
+
+
+def test_bundle_assembler_rejects_forecast_for_different_session(tmp_path):
+    from quant_next.evaluation.backtest_bundle_assembler import (
+        BacktestAssemblyError,
+        assemble_prepared_backtest_bundle,
+    )
+
+    manifest, _ = _write_assembly_inputs(tmp_path, feature_day_offset=1)
+    with pytest.raises(BacktestAssemblyError, match="does not match market-input decision session"):
+        assemble_prepared_backtest_bundle(manifest, tmp_path / "out.json")
+    assert not (tmp_path / "out.json").exists()
+
+
+def test_bundle_assembler_rejects_source_path_escape(tmp_path):
+    from quant_next.evaluation.backtest_bundle_assembler import (
+        BacktestAssemblyError,
+        assemble_prepared_backtest_bundle,
+    )
+
+    manifest, _ = _write_assembly_inputs(tmp_path)
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["sessions"][0]["market_input"] = "../outside.json"
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(BacktestAssemblyError, match="escapes"):
+        assemble_prepared_backtest_bundle(manifest, tmp_path / "out.json")
