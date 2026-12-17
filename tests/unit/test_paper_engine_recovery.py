@@ -103,3 +103,33 @@ def test_submitted_order_runtime_is_restored_and_fills_after_restart(tmp_path):
     assert recovered_again._total_fills == 1
     assert recovered_again.portfolio.order_manager.get_active_orders() == []
     assert recovered_again.portfolio.reconcile_accounting() == []
+
+
+def test_save_state_writes_atomic_checksummed_status_not_restorable_account_snapshot(tmp_path):
+    import hashlib
+    import json
+
+    engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+    target = tmp_path / "nested" / "paper-status.json"
+    engine.save_state(str(target))
+
+    record = json.loads(target.read_text(encoding="utf-8"))
+    payload = record["payload"]
+    canonical = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+        default=str,
+    )
+    assert record["sha256"] == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    assert payload["artifact_type"] == "operator_status_report"
+    assert payload["restorable_account_state"] is False
+    assert any("not a complete account backup" in item for item in payload["limitations"])
+
+
+def test_save_state_rejects_empty_path():
+    engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+    with pytest.raises(ValueError, match="filepath must be a non-empty string"):
+        engine.save_state("")
