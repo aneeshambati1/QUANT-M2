@@ -23,6 +23,31 @@ on:
         required: true
         type: string
         default: "configs/paper_bot.yaml"
+      resolve_previous_failed_session:
+        description: Acknowledge and skip a previously failed session after manual reconciliation
+        required: true
+        type: boolean
+        default: false
+      resolution_session_date:
+        description: Date of the unresolved paper session (YYYY-MM-DD)
+        required: false
+        type: string
+        default: ""
+      resolution_reason:
+        description: Brief record of the manual journal and partial-effect review
+        required: false
+        type: string
+        default: ""
+      confirm_journal_reconciled:
+        description: Confirm the journal and partial session effects were manually reviewed
+        required: true
+        type: boolean
+        default: false
+      cancel_active_orders:
+        description: Explicitly cancel any remaining active paper orders during recovery
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -125,6 +150,45 @@ jobs:
             exit 1
           }
 
+      - name: Resolve a failed paper session without replay
+        if: ${{ inputs.resolve_previous_failed_session }}
+        env:
+          PRIOR_RUN_EXISTS: ${{ steps.prior.outputs.prior_run_exists }}
+          CONFIRM_RECONCILED: ${{ inputs.confirm_journal_reconciled }}
+          CANCEL_ACTIVE_ORDERS: ${{ inputs.cancel_active_orders }}
+          RESOLUTION_DATE: ${{ inputs.resolution_session_date }}
+          RESOLUTION_REASON: ${{ inputs.resolution_reason }}
+          INITIAL_CASH: ${{ inputs.initial_cash }}
+        run: |
+          set -euo pipefail
+          if [[ "$PRIOR_RUN_EXISTS" != "true" ]]; then
+            echo "::error::There is no restored prior paper account to resolve."
+            exit 1
+          fi
+          if [[ "$CONFIRM_RECONCILED" != "true" ]]; then
+            echo "::error::Manual journal-reconciliation confirmation is required."
+            exit 1
+          fi
+          if [[ ! "$RESOLUTION_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "::error::Provide resolution_session_date as YYYY-MM-DD."
+            exit 1
+          fi
+          if [[ -z "${RESOLUTION_REASON//[[:space:]]/}" || ${#RESOLUTION_REASON} -gt 500 ]]; then
+            echo "::error::Provide a non-empty resolution reason of at most 500 characters."
+            exit 1
+          fi
+          args=(
+            resolve-session-attempt
+            --state-dir state/paper
+            --initial-cash "$INITIAL_CASH"
+            --session-date "$RESOLUTION_DATE"
+            --reason "$RESOLUTION_REASON"
+            --confirm-journal-reconciled
+          )
+          if [[ "$CANCEL_ACTIVE_ORDERS" == "true" ]]; then
+            args+=(--cancel-active-orders)
+          fi
+          python -m quant_next.bot "${args[@]}"
       - name: Initialize first paper account
         if: ${{ steps.prior.outputs.prior_run_exists != 'true' }}
         env:
