@@ -260,6 +260,7 @@ def test_dividend_and_rights_price_factors_require_reference_close():
         effective_date=None,
         rights_ratio="1:4",
         rights_subscription_price=Decimal("80"),
+        availability_uncertain=False,
     )
     assert rights.price_adjustment_factor_for_reference(
         Decimal("100")
@@ -336,6 +337,7 @@ def test_historical_price_factor_uses_prior_close_for_dividend_and_rights():
         system_ingested_at=dt(2024, 5, 1), ex_date=date(2024, 6, 1),
         record_date=date(2024, 6, 1), effective_date=None,
         cash_amount_per_share=Decimal("5"),
+        availability_uncertain=False,
     )
     timeline.add(dividend)
     factor = timeline.historical_price_factor(
