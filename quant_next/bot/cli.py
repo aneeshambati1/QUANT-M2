@@ -362,6 +362,8 @@ def run_paper_session(args: argparse.Namespace) -> int:
     state_dir.mkdir(parents=True, exist_ok=True)
     journal_path, manifest_path = _manifest_paths(state_dir)
     manifest = _read_manifest(manifest_path, args.initial_cash)
+    opening_snapshot = _load_opening_snapshot(state_dir, manifest, args.initial_cash)
+    engine_initial_cash = Decimal("0") if opening_snapshot is not None else args.initial_cash
     _assert_session_attempt_reconciled(manifest)
     previous_session = manifest.get("last_completed_session")
     if previous_session and bundle.as_of.date() <= date.fromisoformat(previous_session):
@@ -384,8 +386,9 @@ def run_paper_session(args: argparse.Namespace) -> int:
     engine = None
     try:
         engine = PaperTradingEngine(
-            initial_cash=args.initial_cash,
+            initial_cash=engine_initial_cash,
             execution_journal_path=str(journal_path),
+            opening_account_snapshot=opening_snapshot,
         )
         reconciliation = engine.portfolio.reconcile_accounting()
         if reconciliation:
@@ -482,9 +485,11 @@ def show_status(args: argparse.Namespace) -> int:
     if not journal_path.exists():
         raise ValueError(f"no paper execution journal at {journal_path}")
     manifest = _read_manifest(manifest_path, args.initial_cash)
+    opening_snapshot = _load_opening_snapshot(state_dir, manifest, args.initial_cash)
     engine = PaperTradingEngine(
-        initial_cash=args.initial_cash,
+        initial_cash=Decimal("0") if opening_snapshot is not None else args.initial_cash,
         execution_journal_path=str(journal_path),
+        opening_account_snapshot=opening_snapshot,
     )
     positions = engine.portfolio.get_positions()
     cash = engine.portfolio.cash_ledger.get_position()
@@ -603,6 +608,7 @@ def resolve_session_attempt(args: argparse.Namespace) -> int:
     if not manifest_path.exists() or not journal_path.exists():
         raise ValueError("paper account manifest and execution journal are both required")
     manifest = _read_manifest(manifest_path, args.initial_cash)
+    opening_snapshot = _load_opening_snapshot(args.state_dir, manifest, args.initial_cash)
     attempt = manifest.get("session_attempt")
     if not isinstance(attempt, dict) or attempt.get("state") not in {"running", "failed"}:
         raise ValueError("there is no unresolved running or failed paper session attempt")
@@ -615,8 +621,9 @@ def resolve_session_attempt(args: argparse.Namespace) -> int:
         raise ValueError("explicit journal-reconciliation confirmation is required")
 
     engine = PaperTradingEngine(
-        initial_cash=args.initial_cash,
+        initial_cash=Decimal("0") if opening_snapshot is not None else args.initial_cash,
         execution_journal_path=str(journal_path),
+        opening_account_snapshot=opening_snapshot,
     )
     try:
         active_orders = engine.portfolio.order_manager.get_active_orders()
