@@ -29,6 +29,7 @@ def _register_source(store_dir, source_id):
         "--reviewed-by", "fixture:reviewer",
         "--reviewed-at", "2026-12-16T08:04:00+00:00",
         "--revision-reason", "test source permission",
+        "--output", str(store_dir / "source-registration.json"),
     ])
     assert rc == 0
 
@@ -67,7 +68,7 @@ def test_local_nse_ingestion_archives_and_reports_unverified_grade(tmp_path, cap
     assert payload["files_seen"] == 1
     assert payload["rows_persisted"] == 1
     assert payload["status"] == "INGESTED"
-    assert payload["license_validation"] == "NOT_PERFORMED"
+    assert payload["license_validation"] == "NOT_INDEPENDENTLY_PERFORMED"
     assert payload["network_access"] == "NOT_USED"
     assert payload["operator_authorized_use_attested"] is True
 
