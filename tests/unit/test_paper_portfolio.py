@@ -11,6 +11,24 @@ from quant_next.paper.portfolio import PaperPortfolio
 class TestPaperPortfolio:
     """Test suite for PaperPortfolio."""
     
+    def test_current_paper_nav_passes_explicit_session_position_quantities(self):
+        portfolio = PaperPortfolio(initial_cash=Decimal("10000"))
+        security_id = uuid4()
+        today = date.today()
+        portfolio.tax_lots.acquire(
+            security_id=security_id,
+            acquisition_date=today,
+            price=Decimal("100"),
+            quantity=Decimal("10"),
+            reference_id="current-paper-nav-fixture",
+        )
+        portfolio.update_market_prices(
+            {security_id: Decimal("110")},
+            valuation_date=today,
+        )
+
+        assert portfolio.current_nav == Decimal("11100")
+
     def test_initialization(self):
         """Test portfolio initialization."""
         portfolio = PaperPortfolio(initial_cash=Decimal('500000'))
