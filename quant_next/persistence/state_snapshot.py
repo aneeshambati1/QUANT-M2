@@ -158,6 +158,8 @@ class StateSnapshotter:
             "cash_balance": payload.get("cash_balance"),
             "journal_sequence": payload.get("journal_sequence"),
         }
+        if set(metadata) != set(expected_meta) | {"checksum", "valid"}:
+            raise ValueError("snapshot metadata has missing or unexpected fields")
         for key, value in expected_meta.items():
             if metadata.get(key) != value:
                 raise ValueError(f"snapshot metadata mismatch for {key}")
@@ -180,13 +182,17 @@ class StateSnapshotter:
             value = payload.get(key)
             if not isinstance(value, str):
                 raise ValueError(f"snapshot {key} must be a decimal string")
-            number = Decimal(value)
+            try:
+                number = Decimal(value)
+            except Exception as exc:
+                raise ValueError(f"snapshot {key} is not a valid Decimal string") from exc
             if not number.is_finite() or (key == "nav" and number < 0):
                 raise ValueError(f"snapshot {key} is not a valid finite amount")
         positions = payload.get("positions")
         if not isinstance(positions, dict):
             raise ValueError("snapshot positions must be an object")
-        if payload.get("n_positions") != len(positions):
+        count = payload.get("n_positions")
+        if isinstance(count, bool) or not isinstance(count, int) or count != len(positions):
             raise ValueError("snapshot position count does not match payload")
         sequence = payload.get("journal_sequence")
         if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
