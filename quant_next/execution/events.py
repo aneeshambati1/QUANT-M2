@@ -4,10 +4,11 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional, Dict, Any
 from uuid import UUID, uuid4
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import Enum
 import hashlib
 import json
+import math
 
 
 class EventType(Enum):
@@ -80,19 +81,51 @@ class ExecutionEvent:
     metadata: Dict[str, Any] = field(default_factory=dict)
     
     def compute_hash(self) -> str:
-        """Compute deterministic hash for deduplication."""
+        """Hash every event field using a stable, finite JSON representation.
+
+        Sequence is normalized to zero so an event hashes identically before
+        and after EventStore assigns its monotonic journal sequence. Subclass
+        fields (fill quantity, price, fees, broker references, etc.) are part
+        of the digest; the former base-only digest did not protect them.
+        """
+        def canonical(value):
+            if value is None or isinstance(value, (str, int, bool)):
+                return value
+            if isinstance(value, float):
+                if not math.isfinite(value):
+                    raise ValueError("execution event contains a non-finite float")
+                return value
+            if isinstance(value, UUID):
+                return str(value)
+            if isinstance(value, datetime):
+                return value.isoformat()
+            if isinstance(value, date):
+                return value.isoformat()
+            if isinstance(value, Decimal):
+                if not value.is_finite():
+                    raise ValueError("execution event contains a non-finite Decimal")
+                return str(value)
+            if isinstance(value, Enum):
+                return value.value
+            if isinstance(value, dict):
+                if any(not isinstance(key, str) for key in value):
+                    raise TypeError("execution event mapping keys must be strings")
+                return {key: canonical(item) for key, item in value.items()}
+            if isinstance(value, (list, tuple)):
+                return [canonical(item) for item in value]
+            raise TypeError(
+                f"unsupported execution event hash value: {type(value).__name__}"
+            )
+
         data = {
-            'event_id': str(self.event_id),
-            'event_type': self.event_type.value,
-            'timestamp': self.timestamp.isoformat(),
-            'order_id': str(self.order_id),
-            'security_id': str(self.security_id),
-            'sequence_number': self.sequence_number,
-            'metadata': self.metadata
+            item.name: canonical(getattr(self, item.name))
+            for item in fields(self)
         }
-        return hashlib.sha256(
-            json.dumps(data, sort_keys=True).encode()
-        ).hexdigest()
+        data["sequence_number"] = 0
+        serialized = json.dumps(
+            data, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
     
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to dictionary."""
