@@ -236,6 +236,14 @@ class OrderManager:
             event_timestamp = fill_timestamp
         else:
             event_timestamp = datetime.now(timezone.utc)
+        if (
+            state.updated_at.tzinfo is None
+            or state.updated_at.utcoffset() is None
+            or event_timestamp < state.updated_at
+        ):
+            raise ExecutionError(
+                "fill_timestamp cannot precede the order's latest lifecycle event"
+            )
         is_partial = fill_quantity < state.remaining_quantity
 
         event = FillReceivedEvent(
