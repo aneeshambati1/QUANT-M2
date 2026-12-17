@@ -4,7 +4,7 @@ Last reviewed: 2026-12-17
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `1ba4490f9e5382126d8c61cd0743fb515048915b`
+Latest code-tested head: `821b10bd2c56c925f4f5bb75a511d0350889c069`
 
 ## Evidence policy
 
@@ -20,9 +20,12 @@ Latest code-tested head: `1ba4490f9e5382126d8c61cd0743fb515048915b`
 
 <badge color="success">Full suite passed</badge>
 
-At code head `1ba4490f9e5382126d8c61cd0743fb515048915b`, both GitHub Actions push run [`49996142414`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49996142414) and pull-request run [`49996147052`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/49996147052) completed successfully:
+At code head `821b10bd2c56c925f4f5bb75a511d0350889c069`, both GitHub Actions push run [`50003425213`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50003425213) and pull-request run [`50003415482`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50003415482) completed successfully:
 
-- Full regression suite: **1,379 passed, 1 skipped**.
+- Full regression suite: **1,399 passed, 1 skipped**.
+- Critical risk/execution regression job: **61 passed**.
+
+The earlier `1ba4490` evidence below is retained as historical CI evidence only.
 - Critical risk/execution regression job: **61 passed**.
 - Unknown opportunity capacity is represented as `None` and serializes as JSON `null`; zero is no longer used as a sentinel.
 - The synthetic end-to-end order/fill test uses a test-only 10% per-name hard limit to exercise the paper execution path. Production `DefaultLimits` remain unchanged at 5%.
@@ -65,12 +68,16 @@ Test counts describe synthetic/unit/integration validation only. They do not est
 | Duplicate mechanism and deterministic allocation | Overlapping mechanisms produce at most one proposed allocation per economic instrument. Suppressed rows remain visible as SKIP records; ranking ties use stable instrument/family/signal identifiers rather than set/input order. Non-finite heuristic scores fail closed. | Tests cover duplicate-signal suppression and input-order-independent output. This prevents duplicate buy proposals; it does not establish production portfolio optimality. |
 | Mechanism and opportunity provenance | Concrete discovery families now register complete mechanism specifications with baseline comparisons. Opportunity records reference the actual mechanism spec ID/version/content hash, UTC-aware discovery time and PIT decision cutoff; unknown capacity is explicit rather than a fabricated rupee estimate. Known causal events are linked through the causal deduplicator. | Tests verify all four initial family specs are complete and registered, opportunity records point to the mechanism rather than their signal ID, and unknown capacity provenance is explicit. Registry remains in-memory; durable experiment/opportunity storage is outstanding. |
 
-| Operational paper bot | `quant-m2-paper run/status` validates a versioned JSON input bundle, checks an operator-attested exchange holiday CSV hash, runs the PIT scenario/optimizer paper cycle, writes a session report and maintains a local SQLite order/fill journal plus runtime manifest. Status reports reconciliation, integrity, critical delivery failures, halt reason and last report | Paper-only, no market-data or forecast producer, no live broker, no authenticating holiday service; broker fee estimate remains explicitly unverified. A current NAV is not reconstructed from the event journal because complete price marks are not persisted. |
+| Operational paper bot | `quant-m2-paper run/status` validates a versioned JSON input bundle, accepts a provider-normalized HTTPS bundle endpoint with a secret sent only in a request header, checks an operator-attested exchange holiday CSV hash, runs the PIT scenario/optimizer paper cycle, and maintains a local SQLite order/fill journal plus runtime manifest. Session attempts are durable; an interrupted/failed session cannot be replayed until an operator reconciles the journal. Recovery refuses active orders unless explicit cancellation is requested, and a persisted risk halt is not cleared by recovery. | Paper-only, no licensed market-data or forecast producer configured, no live broker, no official holiday service configured; broker fee estimate remains explicitly unverified. The Actions workflow persists state as a 90-day artifact, not long-term production storage. A current NAV is not reconstructed from the event journal because complete price marks are not persisted. |
 | Local EOD ingestion CLI | `quant-m2-data ingest-local/coverage/runs` imports local NSE/BSE files through canonical parsers, raw archive, identity resolver and PIT store; emits JSON file/hash/date/parse/unresolved/coverage diagnostics | Operator attestation is not a legal or source validation; no network downloads, data licence clearance, full session proof, or automatic forecast eligibility. |
 | Market feed validation boundary | `ProductionFeedAdapter` rejects stale/future/naive, invalid, duplicate and out-of-order ticks, tracks monotonic heartbeat, applies tick-rate limits and bounded reconnect attempts | Guard only; no licensed NSE/BSE quote-grade feed is configured. NSE RSS is explicitly research-only and timestamps local receipt, not exchange event time. |
 | AI provider transport | Gemini key is sent in `x-goog-api-key` header; bounded retry/circuit breaker/response size/cache; invalid or out-of-range sentiment rejected | No source verification, model/training provenance, token-cost budget or QUANT_ONLY fallback yet. |
 | Paper optimizer constraints | No fixed default stock-count cap; paper optimizer derives position, sector, gross-exposure/cash constraints from active independent RiskAuthority hard limits and fails closed if required policy is missing | Research solver remains bounded coordinate search; default risk policy is a placeholder requiring separate review/approval, not permission for real-money use. |
 | CI and hygiene | Separate safety and full-suite GitHub Actions jobs; repaired reported committed indentation artifact; zero-trade runner and ResourceWarning regression tests corrected | Reviewed CI green. Further package/config/legacy cleanup remains. |
+
+
+| Session-recovery safety | Manifest records running/completed/failed/acknowledged attempt state; duplicate replay is blocked after an interrupted attempt; operator acknowledgement checks journal reconciliation and event-delivery failures; active paper orders require explicit cancellation; persistent risk halt remains independent; cancellation events use timezone-aware UTC timestamps | Tests cover unresolved attempt blocking, no-replay acknowledgement, active-order cancellation and halt preservation. Operator must manually review partial session effects; this does not create a complete portfolio snapshot. |
+| Research selection-bias diagnostics | Existing PSR/DSR and CSCV PBO interfaces are preserved; Hansen SPA added with Newey-West long-run variance, consistent recentering and stationary-bootstrap resampling shared across strategies | Synthetic deterministic tests pass. These functions are not yet wired to an experiment-promotion gate or populated from a locked full trial ledger; they do not replace chronological walk-forward/sealed holdout or prospective results. |
 
 ## Known limitations and unproven claims
 
@@ -84,7 +91,7 @@ Test counts describe synthetic/unit/integration validation only. They do not est
 - **Data licences and operational sources are not cleared.** `quant-m2-data ingest-local` archives and imports operator-supplied NSE/BSE EOD files into the canonical PIT store, with date quarantine, provenance/coverage reports and unresolved-identity retention. It does not download data, validate licence terms, install an official holiday file, promote source grades, or provide live quotes. There is no licensed production feed, official holiday feed, complete delivery/surveillance feed, filing capture, constituent history, or PIT fundamental-vintage feed in production.
 - **Legacy historical data paths remain.** The old symbol-keyed/BiTemporal pipeline is marked compatibility-only, but callers are not fully migrated or retired.
 - **Market-state integration is incomplete.** The continuous axes are not yet connected to forecasts/orchestration; missing inputs correctly remain unavailable.
-- **Research laboratory is incomplete.** No canonical nested-selection backtester, trial ledger, DSR/PBO/SPA, sealed unseen holdout, or Ex-Top-k attribution evidence is delivered.
+- **Research laboratory is incomplete.** Walk-forward/purging, an append-only local SQLite trial ledger, PSR/DSR, CSCV PBO and Hansen SPA diagnostics are implemented, but the full experiment/promotion workflow does not yet enforce the complete trial universe or frozen selection protocol. Canonical nested selection, sealed unseen holdout, Ex-Top-k attribution and empirical validation remain open.
 - **AI hardening is partial.** Gemini credentials are now sent in the `x-goog-api-key` header rather than the URL; providers have bounded transient retries, per-provider circuit breakers, bounded response parsing/cache, and strict sentiment-range validation. Prompt/model/training provenance, source/quote verification, provider usage/cost budgets, and explicit `QUANT_ONLY` fallback remain incomplete.
 - **No prospective paper period has been run.** CI simulation is not paper-trading evidence.
 - **No live broker adapter is present or enabled.** The paper runtime uses supplied inputs and a simplified daily-bar fill proxy. Real-money execution is out of scope until every release gate and operational authorization is separately satisfied.
