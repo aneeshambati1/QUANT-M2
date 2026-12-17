@@ -222,7 +222,7 @@ def _parse_forecast(raw: Any, index: int) -> DistributionalForecast:
     label = f"forecasts[{index}]"
     obj = _mapping(raw, label)
     try:
-        grade = ForecastDataGrade(str(_required(obj, "data_grade", label)))
+        grade = ForecastDataGrade(_string(_required(obj, "data_grade", label), f"{label}.data_grade"))
     except ValueError as exc:
         raise PaperBundleError(
             f"{label}.data_grade must be one of {[item.value for item in ForecastDataGrade]}"
