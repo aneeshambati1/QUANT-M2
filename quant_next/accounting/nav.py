@@ -187,12 +187,18 @@ class NAVCalculator:
         # the current book is treated as today's state; it cannot be projected
         # backward or forward as if it were a historical position snapshot.
         valuation_clock = self.cash_ledger.as_of or date.today()
-        if position_quantities is None and as_of != valuation_clock:
+        has_lot_history = bool(self.tax_lot_ledger._lots)
+        if (
+            position_quantities is None
+            and as_of != valuation_clock
+            and has_lot_history
+        ):
             from quant_next.accounting.position_history import PositionHistoryIncompleteError
             raise PositionHistoryIncompleteError(
                 "NAV requires verified point-in-time position quantities when "
-                "as_of differs from the ledger valuation date; supply "
-                "position_quantities or use calculate_nav_from_position_history"
+                "as_of differs from the ledger valuation date and tax-lot history "
+                "exists; supply position_quantities or use "
+                "calculate_nav_from_position_history"
             )
         if position_quantities is None:
             quantities = {
