@@ -188,8 +188,12 @@ class DiscoverySignal:
         """Convert signal to opportunity registry record."""
         if not isinstance(mechanism_spec_id, UUID):
             raise TypeError("mechanism_spec_id must be a UUID")
-        if not isinstance(estimated_capacity, Decimal) or not estimated_capacity.is_finite() or estimated_capacity <= 0:
-            raise ValueError("estimated_capacity must be a positive finite Decimal")
+        if estimated_capacity is not None and (
+            not isinstance(estimated_capacity, Decimal)
+            or not estimated_capacity.is_finite()
+            or estimated_capacity <= 0
+        ):
+            raise ValueError("estimated_capacity must be a positive finite Decimal or None")
         return OpportunityRecord(
             opportunity_id=self.signal_id,
             security_id=self.security_id,
