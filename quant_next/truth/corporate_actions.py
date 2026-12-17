@@ -182,8 +182,11 @@ class CorporateActionProcessor:
     def adjust_historical_prices(self, security_id: UUID,
                                 prices: List[Dict[str, Any]],
                                 as_of: date) -> List[Dict[str, Any]]:
-        """Adjust historical prices for corporate actions.
-        
+        """Adjust historical closes for split/bonus actions only.
+
+        Dividend and rights total-return adjustments require a reference close
+        and are deliberately not inferred by this legacy compatibility method.
+
         Args:
             security_id: Security identifier
             prices: List of price dictionaries with 'date' and 'close' keys
