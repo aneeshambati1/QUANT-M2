@@ -288,3 +288,18 @@ def test_reference_price_adjustment_rejects_invalid_close_and_invalid_rights_rat
             rights_ratio="four for one",
             rights_subscription_price=Decimal("80"),
         )
+
+def test_record_date_must_not_precede_ex_date():
+    with pytest.raises(ValueError, match="record_date must be on or after ex_date"):
+        ExtendedCorporateAction(
+            action_id="bad-record-date",
+            instrument_id="I1",
+            issuer_id=None,
+            action_type=ExtendedCAType.DIVIDEND,
+            announced_at=dt(2024, 5, 15),
+            public_available_at=dt(2024, 5, 15),
+            system_ingested_at=dt(2024, 5, 15),
+            ex_date=date(2024, 6, 1),
+            record_date=date(2024, 5, 31),
+            effective_date=None,
+        )
