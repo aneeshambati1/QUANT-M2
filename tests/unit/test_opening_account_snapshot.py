@@ -378,3 +378,54 @@ def test_restore_rejects_future_dated_cash_restriction_and_lot_history_even_with
             tax_lot_ledger=TaxLotLedger(),
             loss_pool_manager=LossPoolManager(),
         )
+
+def test_opening_snapshot_round_trip_reconciles_unsettled_payables_in_nav():
+    cash, tax_lots, loss_pools, security = _ledgers()
+    cash.record_purchase(
+        Decimal("1000"),
+        AS_OF,
+        date(2026, 12, 19),
+        description="unsettled opening purchase",
+        reference_id="opening-unsettled-purchase",
+    )
+    payload = create_opening_account_snapshot(
+        account_id="ACCOUNT-UNSETTLED",
+        as_of=AS_OF,
+        source_id="broker-and-bank:reconciled-export",
+        source_sha256=_source_hash(),
+        source_grade="BROKER_RECONCILED",
+        reconciliation_reference="reconciliation:unsettled-001",
+        reconciled_by="reviewer:finance",
+        reconciled_at=datetime(2026, 12, 17, 16, 0, tzinfo=timezone.utc),
+        cash_ledger=cash,
+        tax_lot_ledger=tax_lots,
+        loss_pool_manager=loss_pools,
+        marks={security: Decimal("95")},
+    )
+    snapshot = OpeningAccountSnapshot(payload)
+    restored_cash = CashLedger(initial_balance=Decimal("0"))
+    restored_lots = TaxLotLedger()
+    restored_pools = LossPoolManager()
+
+    snapshot.restore(
+        cash_ledger=restored_cash,
+        tax_lot_ledger=restored_lots,
+        loss_pool_manager=restored_pools,
+    )
+
+    position = restored_cash.get_position(AS_OF)
+    assert position.unsettled_payables == Decimal("1000")
+    assert snapshot.opening_cash == (
+        position.settled_cash
+        + position.unsettled_receivables
+        - position.unsettled_payables
+    )
+    assert restored_cash.get_position(AS_OF).net_cash == snapshot.opening_cash
+    assert (
+        restored_cash.get_position(AS_OF).net_cash
+        + sum(
+            (lot.remaining_quantity * snapshot.marks[lot.security_id]
+             for lot in restored_lots._lots.values()),
+            Decimal("0"),
+        )
+    ) == snapshot.opening_nav
