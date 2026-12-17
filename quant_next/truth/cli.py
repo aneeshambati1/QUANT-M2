@@ -11,6 +11,7 @@ import json
 import os
 import sys
 from datetime import date, datetime, timezone, time as dt_time
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 import csv
