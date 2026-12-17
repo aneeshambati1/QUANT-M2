@@ -582,10 +582,19 @@ class PaperTradingBot:
                 raise PaperBotCycleRejected(
                     f"source-attributed market restrictions are required for {quote.symbol}"
                 )
-            if quote.market_restrictions is not None and quote.market_restrictions.trade_date != as_of.date():
-                raise PaperBotCycleRejected(
-                    f"market restriction date does not match the quote session for {quote.symbol}"
-                )
+            if quote.market_restrictions is not None:
+                restriction = quote.market_restrictions
+                if restriction.trade_date != as_of.date():
+                    raise PaperBotCycleRejected(
+                        f"market restriction date does not match the quote session for {quote.symbol}"
+                    )
+                if (
+                    restriction.public_available_at > as_of
+                    or restriction.system_ingested_at > as_of
+                ):
+                    raise PaperBotCycleRejected(
+                        f"market restriction evidence for {quote.symbol} was not knowable at the decision cutoff"
+                    )
             age = as_of - quote.timestamp
             if age < timedelta(0) or age > self.config.max_quote_age:
                 raise PaperBotCycleRejected(
