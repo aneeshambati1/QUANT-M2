@@ -25,26 +25,77 @@ class InstrumentState:
     symbol: str
     as_of: date
     regime: InstrumentRegime
-    realized_vol_20d: float
-    trend_strength_60d: float
-    autocorrelation_5d: float
-    distance_from_50dma: float
+    realized_vol_20d: Optional[float]
+    trend_strength_60d: Optional[float]
+    autocorrelation_5d: Optional[float]
+    distance_from_50dma: Optional[float]
     n_observations: int
     data_quality_flag: str
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.symbol, str) or not self.symbol.strip():
+            raise ValueError("instrument symbol must be non-empty")
+        if type(self.as_of) is not date:
+            raise TypeError("as_of must be a datetime.date")
+        if not isinstance(self.regime, InstrumentRegime):
+            raise TypeError("regime must be an InstrumentRegime")
+        if isinstance(self.n_observations, bool) or not isinstance(self.n_observations, int) or self.n_observations < 0:
+            raise ValueError("n_observations must be a non-negative integer")
+        if not isinstance(self.data_quality_flag, str) or not self.data_quality_flag.strip():
+            raise ValueError("data_quality_flag must be non-empty")
+        for name, value in (
+            ("realized_vol_20d", self.realized_vol_20d),
+            ("trend_strength_60d", self.trend_strength_60d),
+            ("autocorrelation_5d", self.autocorrelation_5d),
+            ("distance_from_50dma", self.distance_from_50dma),
+        ):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                raise ValueError(f"{name} must be finite or None")
+        if self.realized_vol_20d is not None and self.realized_vol_20d < 0:
+            raise ValueError("realized_vol_20d cannot be negative")
+        if self.autocorrelation_5d is not None and not -1.0 <= self.autocorrelation_5d <= 1.0:
+            raise ValueError("autocorrelation_5d must be in [-1, 1] or None")
 
-def compute_instrument_state(symbol, price_series, as_of, min_obs=60):
-    avail = [(d, p) for d, p in price_series if d <= as_of]
+
+def compute_instrument_state(symbol, price_series, as_of, min_obs=61):
+    if not isinstance(symbol, str) or not symbol.strip():
+        raise ValueError("symbol must be a non-empty string")
+    if type(as_of) is not date:
+        raise TypeError("as_of must be a datetime.date")
+    if isinstance(min_obs, bool) or not isinstance(min_obs, int) or min_obs < 61:
+        raise ValueError("min_obs must be an integer of at least 61 for a 60-session return")
+    if not isinstance(price_series, (tuple, list)):
+        raise TypeError("price_series must be a tuple or list of (date, Decimal) pairs")
+    avail = []
+    previous_date = None
+    for observation in price_series:
+        if not isinstance(observation, (tuple, list)) or len(observation) != 2:
+            raise ValueError("price_series must contain (date, Decimal) pairs")
+        session_date, price = observation
+        if type(session_date) is not date:
+            raise TypeError("price_series dates must be datetime.date values")
+        if previous_date is not None and session_date <= previous_date:
+            raise ValueError("price_series dates must be strictly increasing and unique")
+        previous_date = session_date
+        if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+            raise ValueError("price_series prices must be positive finite Decimals")
+        if session_date <= as_of:
+            avail.append((session_date, price))
     n = len(avail)
     if n < min_obs:
         return InstrumentState(
             symbol=symbol, as_of=as_of,
             regime=InstrumentRegime.INSUFFICIENT_DATA,
-            realized_vol_20d=0.0, trend_strength_60d=0.0,
-            autocorrelation_5d=0.0, distance_from_50dma=0.0,
+            realized_vol_20d=None, trend_strength_60d=None,
+            autocorrelation_5d=None, distance_from_50dma=None,
             n_observations=n, data_quality_flag="insufficient",
         )
-    closes = [float(p) for _, p in avail]
+    closes = [float(price) for _, price in avail]
+    if any(not math.isfinite(value) or value <= 0 for value in closes):
+        raise ValueError("price_series values are outside finite numeric range")
     daily_rets = [(closes[i] - closes[i-1]) / closes[i-1]
                   for i in range(max(1, n-20), n) if closes[i-1] > 0]
     mean_r = sum(daily_rets) / max(len(daily_rets), 1)
@@ -55,6 +106,8 @@ def compute_instrument_state(symbol, price_series, as_of, min_obs=60):
     ac5 = _autocorr(daily_rets, lag=5) if len(daily_rets) >= 10 else 0.0
     ma50 = sum(closes[-50:]) / 50 if n >= 50 else closes[-1]
     dist_ma = (closes[-1] - ma50) / ma50 if ma50 > 0 else 0.0
+    if not all(math.isfinite(value) for value in (vol, trend_str, ac5, dist_ma)):
+        raise ValueError("instrument state metrics must be finite")
     regime = _classify_instrument(vol, trend_str, ac5, dist_ma)
     return InstrumentState(
         symbol=symbol, as_of=as_of, regime=regime,
