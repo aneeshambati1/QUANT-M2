@@ -332,3 +332,26 @@ def test_create_order_rejects_noncanonical_security_id():
             quantity=Decimal("1"),
         )
     assert manager.event_store.get_all_events() == []
+
+def test_market_order_rejects_limit_price_and_invalid_submit_metadata():
+    manager = OrderManager(EventStore())
+    with pytest.raises(OrderError, match="cannot carry a limit price"):
+        manager.create_order(
+            security_id=uuid4(),
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("1"),
+            price=Decimal("10"),
+        )
+    order_id = manager.create_order(
+        security_id=uuid4(),
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("1"),
+        price=Decimal("10"),
+    )
+    with pytest.raises(OrderError, match="submitted_at"):
+        manager.submit_order(order_id, submitted_at="2026-12-17T10:00:00")
+    with pytest.raises(OrderError, match="broker_order_id"):
+        manager.submit_order(order_id, broker_order_id=" ")
+    assert len(manager.event_store.get_all_events()) == 1
