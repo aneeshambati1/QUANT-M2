@@ -22,6 +22,9 @@ from quant_next.bot.paper_bot import (
     PaperBotConfig, PaperBotCycleRejected, PaperTradingBot,
 )
 from quant_next.paper.trading_engine import PaperTradingEngine
+from quant_next.accounting.opening_account_snapshot import (
+    OpeningAccountSnapshot, OpeningAccountSnapshotError,
+)
 from quant_next.truth.exchange_calendar import CalendarGrade, ExchangeCalendar
 
 logger = logging.getLogger("quant_next.bot")
@@ -152,6 +155,38 @@ def _read_manifest(path: Path, initial_cash: Decimal) -> dict[str, Any]:
     }
 
 
+def _load_opening_snapshot(
+    state_dir: Path,
+    manifest: dict[str, Any],
+    expected_opening_cash: Decimal,
+) -> OpeningAccountSnapshot | None:
+    """Load and verify the immutable opening snapshot referenced by the manifest."""
+    snapshot_name = manifest.get("opening_snapshot_file")
+    snapshot_hash = manifest.get("opening_snapshot_sha256")
+    canonical_path = state_dir / "opening-account-snapshot.json"
+    if snapshot_name is None and snapshot_hash is None:
+        if canonical_path.exists():
+            raise ValueError(
+                "opening account snapshot file exists but the runtime manifest does not reference it"
+            )
+        return None
+    if snapshot_name != canonical_path.name or not isinstance(snapshot_hash, str):
+        raise ValueError("runtime manifest opening snapshot reference is invalid")
+    if not canonical_path.exists():
+        raise ValueError("runtime manifest references a missing opening account snapshot")
+    snapshot = OpeningAccountSnapshot.from_file(canonical_path)
+    if snapshot.snapshot_sha256 != snapshot_hash:
+        raise ValueError("opening account snapshot checksum does not match runtime manifest")
+    if snapshot.opening_cash != expected_opening_cash:
+        raise ValueError(
+            "initial_cash does not match the verified opening snapshot cash balance"
+        )
+    last_completed = manifest.get("last_completed_session")
+    if last_completed is None or date.fromisoformat(last_completed) < snapshot.as_of:
+        raise ValueError("runtime manifest last_completed_session predates the opening snapshot")
+    return snapshot
+
+
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_suffix(path.suffix + ".tmp")
@@ -164,7 +199,7 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
 
 
 def init_paper_account(args: argparse.Namespace) -> int:
-    """Create a new, empty paper account and durable execution journal."""
+    """Create a new paper account, optionally seeded from a reconciled opening snapshot."""
     state_dir = args.state_dir
     state_dir.mkdir(parents=True, exist_ok=True)
     journal_path, manifest_path = _manifest_paths(state_dir)
@@ -174,18 +209,52 @@ def init_paper_account(args: argparse.Namespace) -> int:
         raise ValueError(
             "a non-empty execution journal already exists without a manifest; manual recovery is required"
         )
-    engine = PaperTradingEngine(initial_cash=args.initial_cash, execution_journal_path=str(journal_path))
+
+    source_snapshot_path = getattr(args, "opening_account_snapshot", None)
+    opening_snapshot = None
+    engine_initial_cash = args.initial_cash
+    last_completed_session = None
+    snapshot_file = None
+    snapshot_hash = None
+    account_id = str(uuid4())
+    if source_snapshot_path is not None:
+        opening_snapshot = OpeningAccountSnapshot.from_file(source_snapshot_path)
+        if opening_snapshot.opening_cash != args.initial_cash:
+            raise ValueError(
+                "--initial-cash must equal the cash balance in the verified opening snapshot"
+            )
+        snapshot_file = state_dir / "opening-account-snapshot.json"
+        opening_snapshot.write(snapshot_file)
+        snapshot_hash = opening_snapshot.snapshot_sha256
+        engine_initial_cash = Decimal("0")
+        last_completed_session = opening_snapshot.as_of.isoformat()
+        account_id = opening_snapshot.account_id
+
+    engine = PaperTradingEngine(
+        initial_cash=engine_initial_cash,
+        execution_journal_path=str(journal_path),
+        opening_account_snapshot=opening_snapshot,
+    )
     engine.close()
     manifest = {
         "schema_version": 1,
-        "account_id": str(uuid4()),
+        "account_id": account_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "initial_cash": str(args.initial_cash),
-        "last_completed_session": None,
+        "last_completed_session": last_completed_session,
         "last_report": None,
         "risk_halted": False,
         "risk_halt_reason": "",
         "execution_journal": str(journal_path),
+        "opening_snapshot_file": snapshot_file.name if snapshot_file else None,
+        "opening_snapshot_sha256": snapshot_hash,
+        "opening_snapshot_as_of": opening_snapshot.as_of.isoformat() if opening_snapshot else None,
+        "opening_snapshot_source_id": (
+            opening_snapshot.source.get("source_id") if opening_snapshot else None
+        ),
+        "opening_snapshot_source_grade": (
+            opening_snapshot.source.get("source_grade") if opening_snapshot else None
+        ),
     }
     _write_json_atomic(manifest_path, manifest)
     print(json.dumps({
@@ -193,6 +262,8 @@ def init_paper_account(args: argparse.Namespace) -> int:
         "account_initialized": True,
         "account_id": manifest["account_id"],
         "initial_cash_inr": str(args.initial_cash),
+        "opening_snapshot_sha256": snapshot_hash,
+        "opening_snapshot_as_of": manifest["opening_snapshot_as_of"],
         "state_dir": str(state_dir),
     }, indent=2))
     return 0
