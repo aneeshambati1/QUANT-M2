@@ -8,7 +8,9 @@ from uuid import uuid4
 import pytest
 
 from quant_next.bot.cli import _load_config, _validate_calendar, build_parser
-from quant_next.bot.input_bundle import PaperBundleError, load_paper_cycle_bundle
+from quant_next.bot.input_bundle import (
+    PaperBundleError, load_paper_cycle_bundle, parse_paper_cycle_bundle,
+)
 from quant_next.portfolio.scenario_generation import (
     HistoricalReturnObservation,
     PITHistoricalReturnPanel,
@@ -124,7 +126,7 @@ def test_bundle_loader_parses_source_attributed_market_restrictions():
         "auction_only": False,
         "surveillance_code": "NONE",
     }
-    bundle = load_paper_cycle_bundle(payload)
+    bundle = parse_paper_cycle_bundle(payload)
     restriction = bundle.quotes[0].market_restrictions
     assert restriction is not None
     assert restriction.trade_date == date(2025, 1, 3)
