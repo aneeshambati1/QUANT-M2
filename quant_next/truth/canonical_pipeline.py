@@ -51,7 +51,7 @@ class PITRawEODRecord:
     delivery_pct: Optional[Decimal]
     source_file_hash: str
     source_id: str
-    public_available_at: datetime
+    public_available_at: Optional[datetime]
     system_ingested_at: datetime
     parser_version: Optional[str]
     identity_resolved: bool

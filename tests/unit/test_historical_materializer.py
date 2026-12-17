@@ -67,6 +67,7 @@ def _row(instrument, day, value, *, resolved=True, uncertain=False):
         parser_version="fixture",
         identity_resolved=resolved,
         availability_uncertain=uncertain,
+        availability_evidence_hash="b" * 64,
     )
 
 

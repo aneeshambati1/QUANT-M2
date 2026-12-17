@@ -159,7 +159,9 @@ class CanonicalHistoricalFeatureMaterializer:
         by_date = {}
         for row in raw:
             if mode is TemporalMode.HISTORICAL_PUBLIC and (
-                row.public_available_at is None or row.availability_uncertain
+                row.public_available_at is None
+                or row.availability_uncertain
+                or not _SHA256.fullmatch(row.availability_evidence_hash or "")
             ):
                 raise HistoricalMaterializationError(
                     f"public availability is missing or uncertain for {instrument_id} on {row.trade_date}"

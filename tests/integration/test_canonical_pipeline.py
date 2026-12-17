@@ -62,7 +62,7 @@ def pipeline(tmp_path):
         store.close()
 
 
-def insert_eod(store, instrument_id, trade_date, close, public_at, ingested_at, series="EQ", availability_uncertain=True):
+def insert_eod(store, instrument_id, trade_date, close, public_at, ingested_at, series="EQ", availability_uncertain=True, availability_evidence_hash=None):
     store.insert_eod({
         "instrument_id": instrument_id.hex,
         "exchange": "NSE",
@@ -83,6 +83,7 @@ def insert_eod(store, instrument_id, trade_date, close, public_at, ingested_at, 
         "public_available_at": public_at,
         "system_ingested_at": ingested_at,
         "availability_uncertain": availability_uncertain,
+        "availability_evidence_hash": availability_evidence_hash,
     })
 
 
@@ -189,6 +190,7 @@ def test_historical_public_mode_uses_publisher_clock_and_rejects_uncertain_rows(
     insert_eod(
         store, instrument_id, trade_day, 100, public_at, downloaded_later,
         availability_uncertain=False,
+        availability_evidence_hash=sha256(b"fixture publication evidence").hexdigest(),
     )
     insert_eod(
         store, instrument_id, trade_day, 110,
