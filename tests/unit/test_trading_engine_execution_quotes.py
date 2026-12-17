@@ -117,3 +117,19 @@ def test_engine_keeps_legacy_last_price_reference_when_no_bid_ask_supplied(monke
     engine.process_day()
     assert captured["reference_price"] == Decimal("100")
     engine.close()
+
+def test_invalid_bid_ask_update_does_not_mutate_engine_or_portfolio():
+    engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+    security = uuid4()
+    with pytest.raises(ValueError, match="crossed quote"):
+        engine.update_market_data(
+            date(2026, 12, 16),
+            {security: Decimal("100")},
+            bids={security: Decimal("101")},
+            asks={security: Decimal("100")},
+        )
+    assert engine._current_date is None
+    assert engine._security_prices == {}
+    assert engine.portfolio.current_nav == Decimal("1000000")
+    engine.close()
+
