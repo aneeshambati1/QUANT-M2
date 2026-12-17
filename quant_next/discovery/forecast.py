@@ -241,8 +241,23 @@ class DistributionalForecast:
         sessions: int,
         minimum_calibration_samples: int = 100,
         maximum_ood_score: Decimal = Decimal("0.20"),
+        maximum_coverage_error: Decimal = Decimal("0.05"),
+        maximum_mean_absolute_calibration_error: Decimal = Decimal("0.10"),
     ) -> Tuple[bool, str]:
-        """Fail-closed eligibility check; it does not imply an attractive trade."""
+        """Fail-closed calibration/data gate; it does not imply an attractive trade."""
+        if (
+            isinstance(minimum_calibration_samples, bool)
+            or not isinstance(minimum_calibration_samples, int)
+            or minimum_calibration_samples < 1
+        ):
+            raise ValueError("minimum_calibration_samples must be a positive integer")
+        for name, value in (
+            ("maximum_ood_score", maximum_ood_score),
+            ("maximum_coverage_error", maximum_coverage_error),
+            ("maximum_mean_absolute_calibration_error", maximum_mean_absolute_calibration_error),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite() or not Decimal("0") <= value <= Decimal("1"):
+                raise ValueError(f"{name} must be a finite Decimal in [0, 1]")
         if self.data_grade is ForecastDataGrade.UNVERIFIED:
             return False, "data grade is unverified"
         if self.out_of_distribution_score > maximum_ood_score:
@@ -259,4 +274,14 @@ class DistributionalForecast:
             return False, "conformal interval coverage is not reported"
         if calibration.nominal_interval_coverage is None:
             return False, "nominal interval coverage is not reported"
+        coverage_error = abs(
+            calibration.conformal_interval_coverage
+            - calibration.nominal_interval_coverage
+        )
+        if coverage_error > maximum_coverage_error:
+            return False, "observed conformal coverage is outside the configured nominal-coverage tolerance"
+        if calibration.mean_absolute_calibration_error is None:
+            return False, "quantile mean absolute calibration error is not reported"
+        if calibration.mean_absolute_calibration_error > maximum_mean_absolute_calibration_error:
+            return False, "quantile mean absolute calibration error exceeds the configured tolerance"
         return True, "calibration and data gates passed; portfolio/risk gates still apply"
