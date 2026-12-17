@@ -210,3 +210,20 @@ def test_unclocked_cash_ledger_requires_explicit_positions_for_noncurrent_nav(of
             as_of=today + timedelta(days=offset),
             security_prices={security: Decimal("20")},
         )
+
+
+
+def test_empty_tax_lot_ledger_does_not_prove_historical_flat_position():
+    calculator = NAVCalculator(
+        CashLedger(initial_balance=Decimal("1000"), as_of=date(2024, 6, 1)),
+        TaxLotLedger(),
+    )
+
+    with pytest.raises(
+        PositionHistoryIncompleteError,
+        match="point-in-time position quantities",
+    ):
+        calculator.calculate_nav(
+            as_of=date(2024, 3, 1),
+            security_prices={},
+        )
