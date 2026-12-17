@@ -10,7 +10,7 @@ import argparse
 import json
 import os
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ from quant_next.truth.exchange_calendar import ExchangeCalendar
 from quant_next.truth.identity_resolver import PITIdentityResolver
 from quant_next.truth.pit_security_master import PITSecurityMaster
 from quant_next.truth.pit_store import PersistentPITStore
+from quant_next.truth.source_registry import SourcePermissionStatus, SourceRegistration, SourceRegistry, SourceUse
 from quant_next.truth.providers.bse_bhav import BSEBhavcopyProvider
 from quant_next.truth.providers.nse_bhav import NSEBhavcopyProvider
 from quant_next.truth.providers.nse_ingestion import NSEIngestionEngine
@@ -33,12 +34,48 @@ def _iso_date(value: str) -> date:
         raise argparse.ArgumentTypeError("date must use YYYY-MM-DD") from exc
 
 
+def _iso_datetime(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("datetime must be ISO-8601") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise argparse.ArgumentTypeError("datetime must include a timezone offset")
+    return parsed
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="quant-m2-data",
         description="Ingest operator-supplied NSE/BSE EOD files into the QUANT-M2 PIT store.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+
+    register = commands.add_parser(
+        "register-source",
+        help="append a reviewed source-permission revision to the PIT store",
+    )
+    register.add_argument("--store-dir", type=Path, required=True)
+    register.add_argument("--source-id", required=True)
+    register.add_argument("--provider-name", required=True)
+    register.add_argument("--source-type", required=True)
+    register.add_argument("--data-types", required=True, help="comma-separated values, including eod_ohlcv")
+    register.add_argument("--permission-status", choices=tuple(x.value for x in SourcePermissionStatus), required=True)
+    register.add_argument("--allowed-uses", default="", help="comma-separated research,backtest,paper,production")
+    register.add_argument("--effective-from", type=_iso_datetime, required=True)
+    register.add_argument("--public-available-at", type=_iso_datetime, required=True)
+    register.add_argument("--system-ingested-at", type=_iso_datetime, required=True)
+    register.add_argument("--revision-recorded-at", type=_iso_datetime, required=True)
+    register.add_argument("--source-timezone", default="Asia/Kolkata")
+    register.add_argument("--timestamp-semantics", default="exchange_event_time")
+    register.add_argument("--terms-reference")
+    register.add_argument("--licence-document-sha256")
+    register.add_argument("--review-reference")
+    register.add_argument("--reviewed-by")
+    register.add_argument("--reviewed-at", type=_iso_datetime)
+    register.add_argument("--effective-to", type=_iso_datetime)
+    register.add_argument("--supersedes-revision-id")
+    register.add_argument("--revision-reason", default="source permission registration")
 
     ingest = commands.add_parser(
         "ingest-local",
@@ -59,6 +96,8 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="attest that you are entitled to use the supplied source files; this is not verified by the CLI",
     )
+    ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse), required=True)
     ingest.add_argument("--output", type=Path)
 
     coverage = commands.add_parser(
@@ -107,6 +146,48 @@ def _unresolved_count(store: PersistentPITStore, file_hash: str) -> int:
     return int(row[0]) if row else 0
 
 
+def _register_source(args: argparse.Namespace) -> int:
+    data_types = tuple(item.strip() for item in args.data_types.split(",") if item.strip())
+    allowed_uses = tuple(SourceUse(item.strip()) for item in args.allowed_uses.split(",") if item.strip())
+    store = PersistentPITStore(args.store_dir)
+    try:
+        registration = SourceRegistration(
+            source_id=args.source_id,
+            provider_name=args.provider_name,
+            source_type=args.source_type,
+            data_types=data_types,
+            permission_status=SourcePermissionStatus(args.permission_status),
+            allowed_uses=allowed_uses,
+            effective_from=args.effective_from,
+            public_available_at=args.public_available_at,
+            system_ingested_at=args.system_ingested_at,
+            revision_recorded_at=args.revision_recorded_at,
+            source_timezone=args.source_timezone,
+            timestamp_semantics=args.timestamp_semantics,
+            terms_reference=args.terms_reference,
+            licence_document_sha256=args.licence_document_sha256,
+            review_reference=args.review_reference,
+            reviewed_by=args.reviewed_by,
+            reviewed_at=args.reviewed_at,
+            effective_to=args.effective_to,
+            supersedes_revision_id=args.supersedes_revision_id,
+            revision_reason=args.revision_reason,
+        )
+        revision_id = SourceRegistry(store).register(registration)
+        _write_json(None, {
+            "operation": "register_source_permission",
+            "source_id": args.source_id,
+            "revision_id": revision_id,
+            "permission_status": registration.permission_status.value,
+            "allowed_uses": [item.value for item in registration.allowed_uses],
+            "source_registry": "APPENDED",
+            "legal_validation": "NOT_PERFORMED",
+        })
+        return 0
+    finally:
+        store.close()
+
+
 def _ingest_local(args: argparse.Namespace) -> int:
     if not args.confirm_authorized_use:
         raise ValueError(
@@ -143,21 +224,27 @@ def _ingest_local(args: argparse.Namespace) -> int:
             provider=nse_provider,
             identity_resolver=PITIdentityResolver(store=store),
         )
+        source_registry = SourceRegistry(store)
         pipeline = CanonicalHistoricalPipeline(
             store=store,
             ingestion_engine=nse_engine,
             security_master=security_master,
             universe_builder=universe_builder,
+            source_registry=source_registry,
             bse_provider=bse_provider,
         )
-
+        permission_use = SourceUse(args.use)
         if exchange == "NSE":
             results = pipeline.ingest_nse_directory(
-                args.directory, args.start_date, args.end_date, source_id=source_id
+                args.directory, args.start_date, args.end_date,
+                source_id=source_id, permission_cutoff=args.permission_cutoff,
+                use=permission_use,
             )
         else:
             results = pipeline.ingest_bse_directory(
-                args.directory, args.start_date, args.end_date, source_id=source_id
+                args.directory, args.start_date, args.end_date,
+                source_id=source_id, permission_cutoff=args.permission_cutoff,
+                use=permission_use,
             )
 
         rows = []
@@ -202,7 +289,10 @@ def _ingest_local(args: argparse.Namespace) -> int:
             "source_id": source_id,
             "license_tag_recorded": args.license_tag.strip(),
             "operator_authorized_use_attested": True,
-            "license_validation": "NOT_PERFORMED",
+            "license_validation": "NOT_INDEPENDENTLY_PERFORMED",
+            "source_permission_registry_check": "PASSED",
+            "permission_use": permission_use.value,
+            "permission_cutoff": args.permission_cutoff.isoformat(),
             "source_grade": "UNVERIFIED_OR_CONSERVATIVE_LAG",
             "calendar_validation": "NOT_PERFORMED",
             "network_access": "NOT_USED",
@@ -220,8 +310,9 @@ def _ingest_local(args: argparse.Namespace) -> int:
             "coverage": coverage,
             "warning": (
                 "Ingestion is not evidence of complete exchange-session coverage, "
-                "licence clearance, verified public availability, a production "
-                "security master, or forecast eligibility."
+                "legal entitlement, verified public availability, a production "
+                "security master, or forecast eligibility. Source registry entries "
+                "are reviewer-maintained audit records, not independent legal validation."
             ),
         }
         _write_json(args.output, payload)
@@ -251,6 +342,8 @@ def _read_store(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.command == "register-source":
+            return _register_source(args)
         if args.command == "ingest-local":
             return _ingest_local(args)
         return _read_store(args)
