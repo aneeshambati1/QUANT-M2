@@ -126,3 +126,39 @@ def test_feature_pipeline_rejects_duplicate_and_invalid_source_hash():
             row.volume, row.currency, row.effective_at, row.public_available_at, row.system_ingested_at,
             row.source_id, "not-a-hash", row.adjustment_basis_id,
         )
+
+
+def test_computed_features_persist_and_query_through_canonical_pit_store(tmp_path):
+    from quant_next.truth.pit_feature_store import PITFeatureStore
+    from quant_next.truth.pit_store import PersistentPITStore
+
+    instrument = uuid4()
+    rows = _bars(instrument, n=260)
+    pipeline = PITFeatureEngineeringPipeline()
+    snapshots = pipeline.compute(
+        rows,
+        knowledge_cutoff=rows[-1].system_ingested_at,
+        effective_cutoff=rows[-1].effective_at,
+        mode=TemporalMode.SYSTEM_REPLAY,
+    )
+    persistent = PersistentPITStore(tmp_path / "feature-pit")
+    try:
+        feature_store = PITFeatureStore(persistent)
+        revision_ids = pipeline.persist(feature_store, snapshots)
+        assert len(revision_ids) == 5
+        queried = feature_store.query_required(
+            instrument,
+            [
+                "momentum_12_1", "short_term_reversal_1m",
+                "realized_volatility_63", "average_daily_turnover_20",
+                "price_vs_sma_50",
+            ],
+            knowledge_cutoff=rows[-1].system_ingested_at,
+            effective_at=rows[-1].effective_at,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        assert queried["momentum_12_1"].input_snapshot_id == snapshots[0].input_snapshot_id
+        assert queried["average_daily_turnover_20"].unit == "INR_per_session"
+        assert all(value.feature_version == pipeline.config.feature_version for value in queried.values())
+    finally:
+        persistent.close()
