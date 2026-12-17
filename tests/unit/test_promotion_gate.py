@@ -1,0 +1,147 @@
+"""Tests for the non-automatic research promotion review gate."""
+from datetime import datetime, timezone
+from decimal import Decimal
+
+import pytest
+
+from quant_next.evaluation.promotion_gate import (
+    PromotionEvidence,
+    PromotionPolicy,
+    TopKAttribution,
+    assess_promotion_evidence,
+)
+
+
+UTC = timezone.utc
+HASH = "a" * 64
+
+
+def _evidence(**overrides):
+    values = dict(
+        manifest_sha256="a" * 64,
+        code_sha="release-candidate-123",
+        data_snapshot_sha256="b" * 64,
+        scenario_snapshot_sha256="c" * 64,
+        trial_ledger_sha256="d" * 64,
+        results_sha256="e" * 64,
+        trial_count_considered=12,
+        observation_count=800,
+        walk_forward_fold_count=8,
+        data_grade="verified_pit",
+        costs_included=True,
+        taxes_included=True,
+        dsr_probability=Decimal("0.98"),
+        pbo=Decimal("0.04"),
+        spa_p_value=Decimal("0.02"),
+        net_annualized_return_after_costs_and_taxes=Decimal("0.12"),
+        maximum_drawdown=Decimal("0.18"),
+        top_k_attribution=(
+            TopKAttribution(1, 800, Decimal("0.03")),
+            TopKAttribution(5, 800, Decimal("0.08")),
+            TopKAttribution(10, 800, Decimal("0.10")),
+        ),
+        sealed_holdout_id="holdout-2027-frozen",
+        sealed_holdout_sha256="f" * 64,
+        holdout_frozen_at=datetime(2026, 12, 1, tzinfo=UTC),
+        holdout_evaluated_at=datetime(2027, 1, 1, tzinfo=UTC),
+        holdout_reused=False,
+        prospective_paper_sessions=90,
+        reconciled_paper_sessions=90,
+        unresolved_operational_incidents=0,
+    )
+    values.update(overrides)
+    return PromotionEvidence(**values)
+
+
+def test_complete_evidence_is_eligible_only_for_independent_review():
+    assessment = assess_promotion_evidence(
+        _evidence(),
+        ledger_total_trials=12,
+    )
+
+    assert assessment.status == "ELIGIBLE_FOR_INDEPENDENT_REVIEW"
+    assert assessment.blocking_reasons == ()
+    assert assessment.automatic_promotion is False
+    assert assessment.independent_review_required is True
+    assert assessment.as_dict()["automatic_promotion"] is False
+    assert len(assessment.evidence_sha256) == 64
+
+
+def test_multiple_testing_count_must_match_complete_append_only_ledger():
+    assessment = assess_promotion_evidence(
+        _evidence(trial_count_considered=11),
+        ledger_total_trials=12,
+    )
+
+    assert assessment.status == "BLOCKED"
+    assert any("does not match" in reason for reason in assessment.blocking_reasons)
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        ({"data_grade": "reconstructed"}, "data source grade"),
+        ({"costs_included": False}, "transaction costs"),
+        ({"taxes_included": False}, "tax and statutory"),
+        ({"dsr_probability": Decimal("0.80")}, "Deflated Sharpe"),
+        ({"pbo": Decimal("0.20")}, "PBO"),
+        ({"spa_p_value": Decimal("0.20")}, "Hansen SPA"),
+        ({"net_annualized_return_after_costs_and_taxes": Decimal("-0.01")}, "net annualized"),
+        ({"holdout_reused": True}, "holdout has been reused"),
+        ({"prospective_paper_sessions": 20}, "prospective paper session"),
+        ({"reconciled_paper_sessions": 80}, "not all prospective"),
+        ({"unresolved_operational_incidents": 1}, "unresolved operational incidents"),
+    ],
+)
+def test_any_missing_or_failed_promotion_gate_blocks_review(override, expected):
+    assessment = assess_promotion_evidence(
+        _evidence(**override),
+        ledger_total_trials=12,
+    )
+
+    assert assessment.status == "BLOCKED"
+    assert any(expected in reason for reason in assessment.blocking_reasons)
+    assert assessment.automatic_promotion is False
+
+
+def test_ex_top_k_attribution_must_cover_one_five_and_ten():
+    evidence = _evidence(top_k_attribution=(
+        TopKAttribution(1, 800, Decimal("0.02")),
+        TopKAttribution(5, 800, Decimal("0.04")),
+    ))
+    assessment = assess_promotion_evidence(evidence, ledger_total_trials=12)
+
+    assert any("Ex-Top-1/5/10" in reason for reason in assessment.blocking_reasons)
+
+
+def test_policy_rejects_boolean_integer_thresholds_and_nonboolean_source_gate():
+    with pytest.raises(ValueError, match="minimum_observations"):
+        PromotionPolicy(minimum_observations=True)
+    with pytest.raises(ValueError, match="maximum_unresolved_incidents"):
+        PromotionPolicy(maximum_unresolved_incidents=True)
+    with pytest.raises(TypeError, match="require_verified_pit_source"):
+        PromotionPolicy(require_verified_pit_source="yes")
+
+
+def test_top_k_requires_integer_k_and_drawdown_is_bounded():
+    with pytest.raises(ValueError, match="k=1, 5 or 10"):
+        TopKAttribution(Decimal("1"), 100, Decimal("0.01"))
+    with pytest.raises(ValueError, match="maximum_drawdown"):
+        _evidence(maximum_drawdown=Decimal("1.2"))
+
+
+def test_holdout_must_be_frozen_before_evaluation_and_hashes_are_valid():
+    with pytest.raises(ValueError, match="frozen before"):
+        _evidence(
+            holdout_frozen_at=datetime(2027, 1, 2, tzinfo=UTC),
+            holdout_evaluated_at=datetime(2027, 1, 1, tzinfo=UTC),
+        )
+    with pytest.raises(ValueError, match="SHA-256"):
+        _evidence(results_sha256="not-a-hash")
+
+
+def test_assessment_rejects_negative_or_boolean_ledger_count():
+    with pytest.raises(ValueError, match="ledger_total_trials"):
+        assess_promotion_evidence(_evidence(), ledger_total_trials=True)
+    with pytest.raises(ValueError, match="ledger_total_trials"):
+        assess_promotion_evidence(_evidence(), ledger_total_trials=-1)
