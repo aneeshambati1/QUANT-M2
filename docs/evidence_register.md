@@ -4,7 +4,7 @@ Last reviewed: 2026-12-17
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `25f6ec42d8242ed4be68be38bef2a5ff6a90da3b`
+Latest code-tested head: `8720f48303afe3687e9b5c7bb03b673ab5192add`
 
 ## Evidence policy
 
@@ -20,10 +20,10 @@ Latest code-tested head: `25f6ec42d8242ed4be68be38bef2a5ff6a90da3b`
 
 <badge color="success">Latest full suite passed</badge>
 
-At code head `25f6ec42d8242ed4be68be38bef2a5ff6a90da3b`, GitHub Actions push run [`50097306549`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50097306549) completed successfully on 17 December 2026:
+At code head `8720f48303afe3687e9b5c7bb03b673ab5192add`, GitHub Actions push run [`50100395919`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50100395919) and pull-request run [`50100411735`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50100411735) completed successfully on 17 December 2026:
 
-- Full regression suite: **1,641 passed, 1 skipped**.
-- Critical risk/execution suite: **83 passed**.
+- Full regression suite: **1,652 passed, 1 skipped** on both runs.
+- Critical risk/execution suite: **86 passed** on both runs.
 - Cash point-in-time projections do not mutate cached current buying power; withdrawals recheck cash against the configured current valuation clock.
 - Opening-account restore rejects future-dated cash transactions, restrictions, acquisitions and disposals, and rejects missing/duplicate acquisition-history records even when snapshot checksums are recomputed.
 - Opening-account NAV subtracts unsettled payables while retaining restricted cash as an asset.
@@ -37,9 +37,10 @@ At code head `25f6ec42d8242ed4be68be38bef2a5ff6a90da3b`, GitHub Actions push run
 - Promotion evidence fingerprints now include all reported metrics, code identity, holdout timing, paper-session counts, operational incidents, and effective policy thresholds.
 - An append-only single-use sealed-holdout registry binds frozen snapshot and manifest digests to exactly one evaluation result and its timestamps. Promotion review reconciles the registry with the append-only trial ledger; a caller-provided `holdout_reused` flag alone is insufficient.
 - Walk-forward split failures now abort validation rather than becoming zero-return observations. Exchange-session calendars must be strictly increasing and unique, and validator configuration rejects empty/duplicate families and non-positive window sizes.
-- Distributional forecasts now require strict UUID/date/collection contracts, and allocation eligibility is restricted to `verified_pit` data; reconstructed and conservative-lag forecasts remain research-only.
-- MarketStateAxes direct construction validates its cutoff and typed axis contracts. The legacy optimizer validates financial/universe inputs, and the orchestrator omits unavailable volatility measurements rather than passing `None` as a risk input.
+- Distributional forecasts now require strict UUID/date/collection contracts, and allocation eligibility is restricted to `verified_pit` data; reconstructed and conservative-lag forecasts remain research-only. Calibration observations are homogeneous by horizon and model version, and the resulting evidence must match the forecast's horizon/model metadata before allocation eligibility.
+- MarketStateAxes direct construction validates its cutoff and typed axis contracts. Volatility, dispersion and liquidity percentiles require at least 30 prior reference observations; the current dispersion window is excluded from its reference history, and liquidity also requires minimum cross-sectional coverage. The legacy optimizer validates financial/universe inputs, and the orchestrator omits unavailable volatility measurements rather than passing `None` as a risk input.
 - Active pending-sell reservations, fail-closed historical NAV quantity selection, effective-dated accruals, exchange-local fill-date reconstruction, orphan fill-override rejection, and first-paper-account preflight remain included.
+- Historical NAV now requires an explicit point-in-time position map whenever the requested date differs from the ledger valuation clock, even if the mutable tax-lot ledger is empty. Paper snapshots, daily MTM and risk authorization pass explicit current-session quantities; a valuation exception returns zero rather than falling back to cash-only NAV.
 
 
 
@@ -59,7 +60,7 @@ These are synthetic/unit/integration validation results. They do not establish l
 | Order-risk supremacy | Exact whole-share clip capacity; original clipped order cancelled and recreated at authorised quantity; replacement re-authorised; fill requires an authorised submitted order and cannot exceed approved quantity | Critical risk/execution CI passed. Live concurrent broker semantics are not implemented. |
 | Risk revalidation | Each paper fill revalidates current mark map, exposure, pending orders, and risk limits immediately before accepting the fill | Regression test covers a post-submit limit tightening. |
 | Pending-order exposure | Active pending buys and sells are aggregated while excluding the order under review; pending sells reserve owned inventory before another sell can be authorized | Unit/adversarial regression tests passed. |
-| NAV for risk | Risk NAV uses an explicit per-instrument mark map; missing marks invalidate NAV rather than being replaced by cash-only NAV or the candidate's price | Risk tests passed. |
+| NAV for risk | Risk NAV uses explicit current-session position quantities and per-instrument marks; missing marks invalidate NAV rather than being replaced by cash-only NAV or the candidate's price | Critical risk/execution and full regression tests passed. |
 | Halt behavior | Halt blocks new buys; sell quantity is limited to owned inventory, allowing risk-reducing exits | Unit/adversarial safety tests passed. |
 | Paper timing and terms | Orders can fill only on a later supplied session; supplied volume/volatility are required; stored limit price is enforced; fill events use the supplied IST session date at the daily-bar EOD proxy | Structural tests passed. This is not an exchange opening-auction/VWAP simulator. |
 | Reproducibility | Paper broker uses a deterministic default random seed | Tests passed. |
