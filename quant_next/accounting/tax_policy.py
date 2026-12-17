@@ -377,36 +377,29 @@ class TaxPolicy:
         for index, item in enumerate(raw_sources):
             if not isinstance(item, dict):
                 raise TypeError(f"stored tax policy sources[{index}] must be a dictionary")
+            raw_publication_date = item.get("publication_date")
+            if raw_publication_date is None:
+                publication_date = None
+            elif isinstance(raw_publication_date, str):
+                try:
+                    publication_date = date.fromisoformat(raw_publication_date)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"stored tax policy sources[{index}].publication_date is not a valid ISO date"
+                    ) from exc
+            else:
+                raise ValueError(
+                    f"stored tax policy sources[{index}].publication_date must be an ISO date string or None"
+                )
             source_records.append(TaxPolicySource(
                 field_name=item.get("field_name"),
                 source_id=item.get("source_id"),
                 locator=item.get("locator"),
                 kind=item.get("kind"),
                 content_sha256=item.get("content_sha256"),
-                publication_date=(
-                    parse_date_value
-                    if False else None
-                ),
+                publication_date=publication_date,
             ))
-        # Parse source dates separately so missing publication dates remain None.
-        source_records = tuple(
-            TaxPolicySource(
-                field_name=item.get("field_name"),
-                source_id=item.get("source_id"),
-                locator=item.get("locator"),
-                kind=item.get("kind"),
-                content_sha256=item.get("content_sha256"),
-                publication_date=(
-                    date.fromisoformat(item["publication_date"])
-                    if isinstance(item.get("publication_date"), str)
-                    else None if item.get("publication_date") is None
-                    else (_ for _ in ()).throw(ValueError(
-                        f"stored tax policy sources[{index}].publication_date must be an ISO date string or None"
-                    ))
-                ),
-            )
-            for index, item in enumerate(raw_sources)
-        )
+        source_records = tuple(source_records)
         return cls(
             policy_id=required_string("policy_id"),
             family_id=required_string("family_id"),
