@@ -54,20 +54,38 @@ def _panel(security_id, *, positive=True, cutoff_date=date(2025, 1, 3)):
     )
 
 
-def _forecast(security_id, cutoff, *, calibrated=True):
-    horizon = HorizonForecast(
-        horizon_sessions=63,
-        expected_return=Decimal("0.06"),
-        median_return=Decimal("0.06"),
-        quantiles=(
+def _forecast(security_id, cutoff, *, calibrated=True, positive=True):
+    if positive:
+        expected_return = Decimal("0.06")
+        median_return = Decimal("0.06")
+        quantiles = (
             QuantileEstimate(Decimal("0.05"), Decimal("-0.08")),
             QuantileEstimate(Decimal("0.25"), Decimal("-0.02")),
             QuantileEstimate(Decimal("0.50"), Decimal("0.06")),
             QuantileEstimate(Decimal("0.75"), Decimal("0.10")),
             QuantileEstimate(Decimal("0.95"), Decimal("0.16")),
-        ),
-        expected_shortfall_05=Decimal("-0.12"),
-        probability_positive=Decimal("0.65"),
+        )
+        expected_shortfall = Decimal("-0.12")
+        probability_positive = Decimal("0.65")
+    else:
+        expected_return = Decimal("-0.12")
+        median_return = Decimal("-0.08")
+        quantiles = (
+            QuantileEstimate(Decimal("0.05"), Decimal("-0.20")),
+            QuantileEstimate(Decimal("0.25"), Decimal("-0.14")),
+            QuantileEstimate(Decimal("0.50"), Decimal("-0.08")),
+            QuantileEstimate(Decimal("0.75"), Decimal("-0.02")),
+            QuantileEstimate(Decimal("0.95"), Decimal("0.04")),
+        )
+        expected_shortfall = Decimal("-0.30")
+        probability_positive = Decimal("0.15")
+    horizon = HorizonForecast(
+        horizon_sessions=63,
+        expected_return=expected_return,
+        median_return=median_return,
+        quantiles=quantiles,
+        expected_shortfall_05=expected_shortfall,
+        probability_positive=probability_positive,
         duration=DurationDistribution(
             expected_sessions=Decimal("63"),
             q10_sessions=Decimal("21"),
@@ -121,6 +139,7 @@ def _setup(*, positive=True, calibrated=True):
     forecast = _forecast(
         security_id, panel.cutoff_at - timedelta(minutes=1),
         calibrated=calibrated,
+        positive=positive,
     )
     engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
     config = PaperBotConfig(
