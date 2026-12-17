@@ -332,3 +332,23 @@ def test_same_session_returns_require_explicit_availability_at_or_before_cutoff(
         observations=base.observations + (available,),
     )
     assert accepted.observations[-1].available_at == CUTOFF - timedelta(seconds=1)
+
+def test_return_availability_calendar_date_uses_exchange_cutoff_timezone():
+    ist = timezone(timedelta(hours=5, minutes=30))
+    cutoff = datetime(2024, 1, 20, 15, 30, tzinfo=ist)
+    base = make_panel()
+    row = HistoricalReturnObservation(
+        session_date=date(2024, 1, 20),
+        cash_return=Decimal("0"),
+        instrument_returns={A: Decimal("0.01"), B: Decimal("0.02")},
+        # This is 03:30 on 20 January in IST, despite the prior UTC date.
+        available_at=datetime(2024, 1, 19, 22, 0, tzinfo=UTC),
+    )
+    panel = PITHistoricalReturnPanel(
+        snapshot_id=uuid4(),
+        cutoff_at=cutoff,
+        provenance_ref="fixture:utc-availability-exchange-session-date",
+        instrument_ids=(A, B),
+        observations=base.observations + (row,),
+    )
+    assert panel.observations[-1].available_at == row.available_at
