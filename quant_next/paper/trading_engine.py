@@ -426,6 +426,7 @@ class PaperTradingEngine:
                 exchange=self._security_exchanges.get(order.security_id),
                 tick_size=self._security_tick_sizes.get(order.security_id),
                 market_restrictions=self._security_market_restrictions.get(order.security_id),
+                reference_price_is_executable_quote=order.security_id in self._security_bids,
             )
             
             if result['filled']:
