@@ -60,7 +60,7 @@ def test_feature_pipeline_respects_public_and_system_replay_cutoffs():
     instrument = uuid4()
     rows = _bars(instrument, n=260, public_delay_days=5, ingested_delay_days=1)
     pipeline = PITFeatureEngineeringPipeline()
-    too_early_public = rows[-1].effective_at + timedelta(days=1)
+    too_early_public = rows[-1].effective_at - timedelta(days=14)
     with pytest.raises(InsufficientPITHistory):
         pipeline.compute(
             rows,
@@ -75,7 +75,7 @@ def test_feature_pipeline_respects_public_and_system_replay_cutoffs():
         mode=TemporalMode.SYSTEM_REPLAY,
     )
     assert replay
-    assert all(item.public_available_at is None or item.public_available_at > too_early_public - timedelta(days=1) for item in replay)
+    assert all(item.public_available_at is not None and item.public_available_at > too_early_public for item in replay)
 
 
 def test_feature_pipeline_requires_full_history_and_constant_adjustment_basis():
