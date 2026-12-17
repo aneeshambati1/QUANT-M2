@@ -367,6 +367,21 @@ class PaperPortfolio:
                 failed delivery remains visible in the event store and
                 is retryable after correction (fail-stop).
         """
+        # Validate broker fill facts before risk evaluation or event creation.
+        if not isinstance(fill_quantity, Decimal) or not fill_quantity.is_finite() or fill_quantity <= 0:
+            raise ValueError("fill_quantity must be a positive finite Decimal")
+        if not isinstance(fill_price, Decimal) or not fill_price.is_finite() or fill_price <= 0:
+            raise ValueError("fill_price must be a positive finite Decimal")
+        if not isinstance(fees, Decimal) or not fees.is_finite() or fees < 0:
+            raise ValueError("fees must be a non-negative finite Decimal")
+        if fill_timestamp is not None and (
+            not isinstance(fill_timestamp, datetime)
+            or fill_timestamp.tzinfo is None
+            or fill_timestamp.utcoffset() is None
+        ):
+            raise ValueError("fill_timestamp must be a timezone-aware datetime")
+        if execution_metadata is not None and not isinstance(execution_metadata, dict):
+            raise TypeError("execution_metadata must be a mapping")
         # The paper execution boundary accepts only orders approved and
         # submitted through this portfolio's independent risk authority.
         authorized_quantity = self._authorized_order_quantities.get(order_id)
