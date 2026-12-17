@@ -16,6 +16,10 @@ from .daily_mtm import DailyMTMCalculator, DailyMTMRecord
 from .trial_ledger import (
     SQLiteTrialLedger, TrialLedgerError, TrialLedgerCorruptionError, TrialState,
 )
+from .forecast_calibration import (
+    ForecastCalibrationObservation, ForecastCalibrationReport,
+    evaluate_forecast_calibration,
+)
 from .spa_test import SPATestResult, hansen_spa_test
 from .selection_bias import (
     DeflatedSharpeResult, PBOResult,
@@ -67,5 +71,8 @@ __all__ = [
     'deflated_sharpe_ratio',
     'combinatorially_symmetric_cross_validation',
     'SPATestResult',
-    'hansen_spa_test'
+    'hansen_spa_test',
+    'ForecastCalibrationObservation',
+    'ForecastCalibrationReport',
+    'evaluate_forecast_calibration'
 ]
