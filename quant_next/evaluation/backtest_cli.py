@@ -8,7 +8,7 @@ import os
 import re
 import sys
 from dataclasses import asdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -300,7 +300,7 @@ def _validate_sessions_for_bot_config(sessions, config) -> None:
     for index, session in enumerate(sessions):
         label = f"sessions[{index}]"
         panel_age = session.decision_at - session.return_panel.cutoff_at
-        if panel_age < 0 or panel_age > config.max_panel_age:
+        if panel_age < timedelta(0) or panel_age > config.max_panel_age:
             raise HistoricalBacktestBundleError(f"{label} PIT return panel is future-dated or stale")
         if len(session.return_panel.observations) < config.minimum_history_sessions:
             raise HistoricalBacktestBundleError(
@@ -309,13 +309,13 @@ def _validate_sessions_for_bot_config(sessions, config) -> None:
             )
         for quote in session.quotes:
             age = session.decision_at - quote.timestamp
-            if age < 0 or age > config.max_quote_age:
+            if age < timedelta(0) or age > config.max_quote_age:
                 raise HistoricalBacktestBundleError(
                     f"{label} quote for {quote.symbol} is future-dated or stale"
                 )
         for forecast in session.forecasts:
             age = session.decision_at - forecast.cutoff_at
-            if age < 0 or age > config.max_forecast_age:
+            if age < timedelta(0) or age > config.max_forecast_age:
                 raise HistoricalBacktestBundleError(
                     f"{label} forecast for {forecast.instrument_id} is future-dated or stale"
                 )
