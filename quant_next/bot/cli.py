@@ -512,21 +512,41 @@ def show_status(args: argparse.Namespace) -> int:
     )
     if last_session_text and attempt_is_resolved:
         last_session = date.fromisoformat(last_session_text)
-        market_snapshot = engine.portfolio.event_store.get_market_snapshot(last_session)
-        if market_snapshot is not None and set(positions).issubset(set(market_snapshot["prices"])):
-            engine.portfolio.update_market_prices(market_snapshot["prices"], last_session)
+        if (
+            opening_snapshot is not None
+            and last_session == opening_snapshot.as_of
+            and set(positions).issubset(set(opening_snapshot.marks))
+        ):
+            engine.portfolio.update_market_prices(opening_snapshot.marks, last_session)
             reconstructed_nav = engine.portfolio.current_nav
             if reconstructed_nav.is_finite() and reconstructed_nav > 0:
                 valuation = {
                     "status": "RECONSTRUCTED",
                     "as_of": last_session.isoformat(),
                     "nav_inr": str(reconstructed_nav),
-                    "market_snapshot_id": market_snapshot["snapshot_id"],
-                    "market_snapshot_sha256": market_snapshot["content_hash"],
-                    "provenance_ref": market_snapshot["provenance_ref"],
+                    "market_snapshot_id": "opening-account-snapshot",
+                    "market_snapshot_sha256": opening_snapshot.snapshot_sha256,
+                    "provenance_ref": opening_snapshot.source.get("source_id"),
+                    "source_grade": opening_snapshot.source.get("source_grade"),
                     "marked_holdings": len(positions),
-                    "available_marks": len(market_snapshot["prices"]),
+                    "available_marks": len(opening_snapshot.marks),
                 }
+        else:
+            market_snapshot = engine.portfolio.event_store.get_market_snapshot(last_session)
+            if market_snapshot is not None and set(positions).issubset(set(market_snapshot["prices"])):
+                engine.portfolio.update_market_prices(market_snapshot["prices"], last_session)
+                reconstructed_nav = engine.portfolio.current_nav
+                if reconstructed_nav.is_finite() and reconstructed_nav > 0:
+                    valuation = {
+                        "status": "RECONSTRUCTED",
+                        "as_of": last_session.isoformat(),
+                        "nav_inr": str(reconstructed_nav),
+                        "market_snapshot_id": market_snapshot["snapshot_id"],
+                        "market_snapshot_sha256": market_snapshot["content_hash"],
+                        "provenance_ref": market_snapshot["provenance_ref"],
+                        "marked_holdings": len(positions),
+                        "available_marks": len(market_snapshot["prices"]),
+                    }
     reconciliation_errors = engine.portfolio.reconcile_accounting()
     integrity_errors = engine.validate_state()
     critical_delivery_failures = engine.portfolio.event_store.get_failed_deliveries()
