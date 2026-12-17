@@ -168,6 +168,7 @@ class PITTrainingDatasetBuilder:
         eligible_features.sort(key=lambda item: (item[1], item[0].hex))
         examples: list[PITTrainingExample] = []
         last_target_index: dict[object, int] = {}
+        last_feature_index: dict[object, int] = {}
         for instrument_id, feature_day, selected in eligible_features:
             start_index = session_index[feature_day]
             target_index = start_index + horizon_sessions
@@ -179,7 +180,13 @@ class PITTrainingDatasetBuilder:
                 counters["unmatured_labels"] += 1
                 continue
             previous_target = last_target_index.get(instrument_id)
-            if previous_target is not None and start_index <= previous_target:
+            previous_feature = last_feature_index.get(instrument_id)
+            if (
+                previous_target is not None and start_index < previous_target
+            ) or (
+                previous_feature is not None
+                and start_index - previous_feature < sample_stride_sessions
+            ):
                 counters["overlaps"] += 1
                 continue
 
@@ -201,22 +208,19 @@ class PITTrainingDatasetBuilder:
             if len(basis_ids) != 1:
                 counters["basis_changes"] += 1
                 continue
-            target_close_at = datetime.combine(
-                target_day, time(23, 59, 59), tzinfo=IST
+            training_cutoff_at = datetime.combine(
+                training_cutoff, time(23, 59, 59), tzinfo=IST
             )
             if mode is TemporalMode.HISTORICAL_PUBLIC:
                 if any(
                     row.public_available_at is None
-                    or row.public_available_at > target_close_at
+                    or row.public_available_at > training_cutoff_at
                     or row.availability_uncertain
                     for row in typed_window
                 ):
                     counters["unmatured_labels"] += 1
                     continue
             else:
-                training_cutoff_at = datetime.combine(
-                    training_cutoff, time(23, 59, 59), tzinfo=IST
-                )
                 if any(row.system_ingested_at > training_cutoff_at for row in typed_window):
                     counters["unmatured_labels"] += 1
                     continue
@@ -250,6 +254,7 @@ class PITTrainingDatasetBuilder:
                 target_return=forward_return,
             ))
             last_target_index[instrument_id] = target_index
+            last_feature_index[instrument_id] = start_index
 
         dataset_payload = [
             {
