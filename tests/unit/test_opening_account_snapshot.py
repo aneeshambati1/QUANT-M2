@@ -435,3 +435,26 @@ def test_opening_snapshot_round_trip_reconciles_unsettled_payables_in_nav():
             Decimal("0"),
         )
     ) == snapshot.opening_nav
+
+def test_restore_rejects_incomplete_or_duplicate_acquisition_history():
+    snapshot, *_ = _snapshot()
+
+    incomplete = deepcopy(snapshot.payload)
+    incomplete["tax_lots"]["acquisition_history"].pop()
+    with pytest.raises(OpeningAccountSnapshotError, match="cover every tax lot"):
+        _resign_snapshot(incomplete).restore(
+            cash_ledger=CashLedger(initial_balance=Decimal("0")),
+            tax_lot_ledger=TaxLotLedger(),
+            loss_pool_manager=LossPoolManager(),
+        )
+
+    duplicate = deepcopy(snapshot.payload)
+    duplicate["tax_lots"]["acquisition_history"].append(
+        deepcopy(duplicate["tax_lots"]["acquisition_history"][0])
+    )
+    with pytest.raises(OpeningAccountSnapshotError, match="duplicate acquisition-history"):
+        _resign_snapshot(duplicate).restore(
+            cash_ledger=CashLedger(initial_balance=Decimal("0")),
+            tax_lot_ledger=TaxLotLedger(),
+            loss_pool_manager=LossPoolManager(),
+        )
