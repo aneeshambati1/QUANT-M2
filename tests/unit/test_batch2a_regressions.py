@@ -124,7 +124,7 @@ class TestD2NAVIdentity:
 
     def test_accrual_creation_and_payment_no_double_count(self):
         self.nav.update_accruals(Decimal('0'), Decimal('1000'), effective_date=date(2026, 1, 1))
-        s1 = self.nav.calculate_nav(date(2026, 1, 1), {}, position_quantities={sec: Decimal("10")})
+        s1 = self.nav.calculate_nav(date(2026, 1, 1), {}, position_quantities={})
         assert s1.nav == Decimal('99000')
         self.cash.record_tax_payment(Decimal('1000'), date(2026, 1, 2))
         self.nav.update_accruals(Decimal('0'), Decimal('0'), effective_date=date(2026, 1, 2))
@@ -135,7 +135,9 @@ class TestD2NAVIdentity:
         sec = uuid4()
         self.tax.acquire(sec, date(2026, 1, 1), Decimal('50'), Decimal('10'))
         with pytest.raises(IncompleteValuationError) as ei:
-            self.nav.calculate_nav(date(2026, 1, 1), {})
+            self.nav.calculate_nav(
+                date(2026, 1, 1), {}, position_quantities={sec: Decimal("10")}
+            )
         assert sec in ei.value.missing_securities
 
     def test_optional_incomplete_flagged(self):
