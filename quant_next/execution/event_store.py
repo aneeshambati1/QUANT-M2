@@ -501,6 +501,12 @@ class EventStore:
                     self._delivery_errors[(eid, idx)] = f"{type(e).__name__}: {e}"
         return {'retried': retried, 'succeeded': succeeded}
     
+    def latest_market_snapshot(self):
+        """Read and verify the newest immutable market-mark snapshot."""
+        if self._journal is None:
+            raise ExecutionError("Market snapshot recovery requires a durable execution journal")
+        return self._journal.latest_market_snapshot()
+
     def close(self) -> None:
         """Close the optional durable journal connection."""
         if self._journal is not None:
