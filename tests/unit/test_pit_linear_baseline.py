@@ -18,7 +18,7 @@ def _examples(count=48):
     for index in range(count):
         instrument = UUID(int=(index % 6) + 1)
         sample = index // 6
-        feature_date = date(2023, 1, 1) + timedelta(days=sample * 12)
+        feature_date = date(2023, 1, 1) + timedelta(days=sample * 45)
         momentum = Decimal(index - 20) / Decimal("100")
         volatility = Decimal((index * 7) % 19) / Decimal("100")
         trend = Decimal((index * 11) % 17) / Decimal("100")
@@ -33,8 +33,8 @@ def _examples(count=48):
             instrument_id=instrument,
             feature_as_of=feature_date,
             target_start=feature_date + timedelta(days=1),
-            target_end=feature_date + timedelta(days=5),
-            target_horizon_sessions=5,
+            target_end=feature_date + timedelta(days=30),
+            target_horizon_sessions=21,
             feature_snapshot_id=sha256(f"{instrument}:{sample}".encode()).hexdigest(),
             feature_version="pit-feature-engineering-v1",
             features={
@@ -54,7 +54,7 @@ def test_ridge_fit_uses_only_labels_matured_before_cutoff_and_predicts_future():
         instrument_id=UUID(int=1),
         feature_as_of=future_date,
         target_start=future_date + timedelta(days=1),
-        target_end=future_date + timedelta(days=6),
+        target_end=future_date + timedelta(days=30),
         target_horizon_sessions=5,
         feature_snapshot_id=sha256(b"not-matured").hexdigest(),
         feature_version="pit-feature-engineering-v1",
@@ -167,7 +167,7 @@ def test_ridge_fit_rejects_overlapping_forward_labels_for_same_instrument():
         instrument_id=original.instrument_id,
         feature_as_of=overlapping_date,
         target_start=overlapping_date + timedelta(days=1),
-        target_end=overlapping_date + timedelta(days=8),
+        target_end=overlapping_date + timedelta(days=35),
         target_horizon_sessions=5,
         feature_snapshot_id=sha256(b"overlap").hexdigest(),
         feature_version="pit-feature-engineering-v1",
