@@ -38,6 +38,8 @@ def make_forecast(instrument_id, expected_return=Decimal("0.05"), *, calibrated=
         conformal_interval_coverage=Decimal("0.90"),
         nominal_interval_coverage=Decimal("0.90"),
         mean_absolute_calibration_error=Decimal("0.02"),
+        horizon_sessions=63,
+        model_version="test-model-v1",
     )
     horizon = HorizonForecast(
         horizon_sessions=63,
