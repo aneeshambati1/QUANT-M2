@@ -176,6 +176,40 @@ forecasts must have publication/ingestion timestamps no later than the
 decision cutoff. The hash and grade are provenance fields, not independent
 proof that a supplied calendar is official or complete.
 
+## Official Indian exchange data access notes
+
+These are source-discovery notes, not a legal opinion or a grant of data rights.
+
+- NSE's current [All Reports](https://www.nseindia.com/all-reports) page lists
+  the CM-UDiFF Common Bhavcopy Final (ZIP). The old CM Bhavcopy CSV and Common
+  Bhavcopy CSV were discontinued from 8 July 2024; the NSE provider supports
+  both legacy and UDiFF parser formats.
+- NSE's July 2025 [Data List Under the NSE Data Sharing Policy for Research
+  and Analysis](https://nsearchives.nseindia.com/web/sites/default/files/inline-files/Data%20list%20under%20NSE%20Data%20Sharing%20Policy%20for%20Research%20and%20Analysis_20250728.pdf)
+  lists public daily reports including bhavcopy and security-wise OHLC/turnover.
+  It separately classifies voluminous historical EOD data and corporate data
+  over 2 GB as chargeable.
+- SEBI Circular 2024/178 describes the 2 GB/year no-extra-computation research
+  request route as a facility for accredited academic institutions' research
+  and publications; it expressly excludes data shared with vendors for
+  commercial purposes. Do not assume QUANT-M2's intended personal/proprietary
+  trading use qualifies for that research allocation.
+- SEBI's 2022 market-data circular says regulator-mandated public disclosures
+  should be free to view/download and usable for value addition, while
+  chargeable data should be identified. That does not turn every bulk historical
+  archive, reference master, or commercial data product into free data.
+- BSE's February 2025 [domestic tariff sheet](https://www.bseindia.com/downloads1/Information_Products_Pricing_Sheet.pdf)
+  lists paid EOD Bhavcopy and historical OHLC products (the published sheet
+  shows INR 35,000/year and INR 75,000/year respectively, before taxes).
+  Confirm current terms and prices with BSE before acquiring or using them.
+
+For a budget-constrained first historical study, prefer a narrow NSE-only
+research slice from publicly available daily reports, preserve every original
+file and its hash, and mark source permissions for the exact intended use.
+Do not silently substitute BSE prices, assume BSE-exclusive securities are
+covered, or label the full Indian market complete. No paid data has been
+purchased or downloaded by this work.
+
 ## Raw EOD to PIT feature preparation
 
 The canonical raw-data layer now has an operator-driven path into adjusted
