@@ -113,6 +113,11 @@ class EventStore:
                 else:
                     raise ExecutionError(f"Unsupported execution hash version {hash_version}")
 
+                if expected_hash != content_hash:
+                    raise ExecutionError(
+                        f"Execution journal content hash mismatch at sequence {sequence_number}"
+                    )
+
                 self._validate_event(event)
                 self._events.append(event)
                 self._event_ids.add(event.event_id)
