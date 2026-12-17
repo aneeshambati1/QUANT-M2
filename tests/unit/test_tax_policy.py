@@ -306,3 +306,84 @@ def test_naive_cutoff_and_invalid_effective_ranges_are_rejected():
             effective_from=date(2024, 3, 1),
             effective_to=date(2024, 3, 1),
         )
+
+
+def test_tax_policy_rejects_non_finite_rates_and_amounts():
+    valid = policy()
+    with pytest.raises(ValueError, match="stcg_rate must be a finite Decimal"):
+        replace(valid, stcg_rate=Decimal("NaN"))
+    with pytest.raises(ValueError, match="ltcg_annual_exemption must be a finite non-negative Decimal"):
+        replace(valid, ltcg_annual_exemption=Decimal("Infinity"))
+
+
+def test_tax_policy_rejects_wrongly_typed_policy_controls_and_dates():
+    valid = policy()
+    with pytest.raises(ValueError, match="revision_number must be a positive integer"):
+        replace(valid, revision_number=True)
+    with pytest.raises(ValueError, match="long_term_holding_months must be a positive integer"):
+        replace(valid, long_term_holding_months=True)
+    with pytest.raises(TypeError, match="stcl_offsets_stcg must be a boolean"):
+        replace(valid, stcl_offsets_stcg="false")
+    with pytest.raises(TypeError, match="effective_from"):
+        replace(valid, effective_from="2024-02-01")
+
+
+def test_tax_policy_source_rejects_invalid_source_types_and_dates():
+    with pytest.raises(ValueError, match="source field_name is required"):
+        TaxPolicySource(
+            field_name=None,
+            source_id="primary:test",
+            locator="https://official.example",
+            kind=TaxPolicySourceKind.PRIMARY_LEGISLATION,
+        )
+    with pytest.raises(TypeError, match="publication_date"):
+        TaxPolicySource(
+            field_name="stcg_rate",
+            source_id="primary:test",
+            locator="https://official.example",
+            kind=TaxPolicySourceKind.PRIMARY_LEGISLATION,
+            publication_date="2024-01-01",
+        )
+    with pytest.raises(ValueError, match="source kind is invalid"):
+        TaxPolicySource(
+            field_name="stcg_rate",
+            source_id="primary:test",
+            locator="https://official.example",
+            kind="untrusted_kind",
+        )
+
+
+def test_tax_policy_source_must_map_to_a_populated_known_policy_field():
+    valid = policy()
+    with pytest.raises(ValueError, match="unknown tax policy field"):
+        replace(
+            valid,
+            sources=valid.sources + (
+                TaxPolicySource(
+                    field_name="unknown_field",
+                    source_id="primary:unknown",
+                    locator="https://official.example/unknown",
+                    kind=TaxPolicySourceKind.PRIMARY_LEGISLATION,
+                    content_sha256="b" * 64,
+                ),
+            ),
+        )
+
+
+def test_tax_policy_registry_rejects_malformed_resolution_arguments():
+    registry = TaxPolicyRegistry([policy()])
+    with pytest.raises(TypeError, match="transfer_date"):
+        registry.resolve(
+            "IN", "listed_equity", "capital_gains",
+            "2024-03-01", datetime(2024, 1, 13, tzinfo=UTC), REQUIRED,
+        )
+    with pytest.raises(ValueError, match="required_fields must be a non-empty sequence"):
+        registry.resolve(
+            "IN", "listed_equity", "capital_gains",
+            date(2024, 3, 1), datetime(2024, 1, 13, tzinfo=UTC), (),
+        )
+    with pytest.raises(ValueError, match="asset_class must be a non-empty string"):
+        registry.resolve(
+            "IN", None, "capital_gains",
+            date(2024, 3, 1), datetime(2024, 1, 13, tzinfo=UTC), REQUIRED,
+        )
