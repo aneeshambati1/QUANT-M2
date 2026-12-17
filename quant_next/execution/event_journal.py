@@ -1,5 +1,5 @@
 """SQLite-backed append-only journal for execution events."""
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from enum import Enum
 import json
