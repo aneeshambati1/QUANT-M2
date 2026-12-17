@@ -16,6 +16,11 @@ from .daily_mtm import DailyMTMCalculator, DailyMTMRecord
 from .trial_ledger import (
     SQLiteTrialLedger, TrialLedgerError, TrialLedgerCorruptionError, TrialState,
 )
+from .selection_bias import (
+    DeflatedSharpeResult, PBOResult,
+    probabilistic_sharpe_ratio, deflated_sharpe_ratio,
+    combinatorially_symmetric_cross_validation,
+)
 
 __all__ = [
     # Metrics
@@ -54,5 +59,10 @@ __all__ = [
     'SQLiteTrialLedger',
     'TrialLedgerError',
     'TrialLedgerCorruptionError',
-    'TrialState'
+    'TrialState',
+    'DeflatedSharpeResult',
+    'PBOResult',
+    'probabilistic_sharpe_ratio',
+    'deflated_sharpe_ratio',
+    'combinatorially_symmetric_cross_validation'
 ]
