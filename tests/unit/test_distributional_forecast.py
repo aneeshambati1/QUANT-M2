@@ -285,3 +285,20 @@ def test_missing_quantile_calibration_error_is_not_allocation_eligible():
     eligible, reason = forecast(record).allocation_eligibility(63)
     assert not eligible
     assert "mean absolute calibration error is not reported" in reason
+
+
+def test_high_quantile_calibration_error_is_not_allocation_eligible():
+    record = CalibrationMetrics(
+        sample_count=250,
+        calibrated=True,
+        method="chronological_oof_plus_conformal",
+        training_cutoff=date(2023, 12, 31),
+        evaluation_start=date(2024, 1, 1),
+        evaluation_end=date(2024, 12, 31),
+        conformal_interval_coverage=Decimal("0.90"),
+        nominal_interval_coverage=Decimal("0.90"),
+        mean_absolute_calibration_error=Decimal("0.20"),
+    )
+    eligible, reason = forecast(record).allocation_eligibility(63)
+    assert not eligible
+    assert "exceeds the configured tolerance" in reason
