@@ -95,7 +95,10 @@ class PaperTradingEngine:
         self._current_date: Optional[date] = (
             opening_account_snapshot.as_of if opening_account_snapshot is not None else None
         )
-        self._security_prices: Dict[UUID, Decimal] = {}
+        self._security_prices: Dict[UUID, Decimal] = (
+            dict(opening_account_snapshot.marks)
+            if opening_account_snapshot is not None else {}
+        )
         self._security_bids: Dict[UUID, Decimal] = {}
         self._security_asks: Dict[UUID, Decimal] = {}
         self._security_volumes: Dict[UUID, int] = {}
@@ -130,19 +133,13 @@ class PaperTradingEngine:
         return timestamp.astimezone(ZoneInfo("Asia/Kolkata")).date()
 
     def _restore_runtime_state_from_journal(self) -> None:
-        """Rebuild paper fill eligibility and order metadata after a restart.
+        """Restore accounting via FillProcessor and engine metadata via the journal.
 
-        Accounting projections are replayed by FillProcessor during portfolio
-        construction. This method restores the engine-only metadata that is not
-        itself an accounting ledger: submission session, authorized order
-        quantity, limit price, counters and the latest event-backed session.
-        Only an ORDER_SUBMITTED event is treated as evidence that the order
-        passed through PaperPortfolio's risk-authorized submission boundary.
+        The latest immutable market-mark snapshot is also restored, including
+        sessions with no submitted orders or fills. Opening-account snapshots
+        have already been restored into fresh ledgers before EventStore opened.
         """
         events = self.portfolio.event_store.get_all_events()
-        if not events:
-            return
-
         created: Dict[UUID, OrderCreatedEvent] = {}
         submitted: Dict[UUID, OrderSubmittedEvent] = {}
         total_fills = 0
@@ -165,7 +162,6 @@ class PaperTradingEngine:
         self._total_orders = len(created)
         self._total_fills = total_fills
         self._total_rejections = total_rejections
-
         for order_id, submitted_event in submitted.items():
             state = self.portfolio.order_manager.get_order(order_id)
             created_event = created.get(order_id)
@@ -174,13 +170,28 @@ class PaperTradingEngine:
             self._order_submission_dates[order_id] = self._exchange_session_date(
                 submitted_event.timestamp
             )
-            self.portfolio._authorized_order_quantities[order_id] = (
-                state.original_quantity
-            )
+            self.portfolio._authorized_order_quantities[order_id] = state.original_quantity
             self.portfolio._order_limit_prices[order_id] = created_event.price
 
         if event_dates:
-            self._current_date = max(event_dates)
+            self._current_date = max(
+                [self._current_date] if self._current_date is not None else [] + event_dates
+            ) if self._current_date is not None else max(event_dates)
+
+        # Market snapshots are independently immutable/checksummed. They are
+        # the authoritative mark source for restart NAV, even when a session
+        # intentionally had no orders and therefore no execution events.
+        latest_snapshot = self.portfolio.event_store.latest_market_snapshot()
+        if latest_snapshot is not None:
+            snapshot_date = latest_snapshot["session_date"]
+            if self._current_date is None or snapshot_date >= self._current_date:
+                self._current_date = snapshot_date
+                self._security_prices = dict(latest_snapshot["prices"])
+                self.portfolio.update_market_prices(
+                    self._security_prices,
+                    snapshot_date,
+                )
+
         logger.info(
             "Restored paper runtime from journal: events=%d active_submitted=%d "
             "orders=%d fills=%d rejections=%d last_session=%s",
