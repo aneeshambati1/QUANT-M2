@@ -388,6 +388,9 @@ def _write_assembly_inputs(root, *, eligible=True, feature_day_offset=0):
             "backtest_metadata": deepcopy(session["backtest_metadata"]),
         }
         forecast = market["paper_cycle"]["forecasts"][0]
+        # Market-input documents intentionally contain no forecast payload;
+        # the assembler joins the separate PIT forecast result below.
+        market["paper_cycle"].pop("forecasts")
         feature_day = day + timedelta(days=feature_day_offset)
         forecast_cutoff = forecast["cutoff_at"]
         forecast_result = {
