@@ -226,6 +226,7 @@ def test_duplicate_same_session_cycle_is_rejected():
         quotes=(quote,),
         forecasts=(forecast,),
         return_panel=panel,
+        sector_by_security={security_id: "TECH"},
     )
 
     with pytest.raises(PaperBotCycleRejected, match="duplicate or out-of-order"):
