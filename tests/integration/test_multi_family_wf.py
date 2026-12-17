@@ -115,7 +115,7 @@ def test_walk_forward_uses_only_supplied_exchange_sessions():
         families=[MomentumFamily()], train_days=10, test_days=5, step_days=5,
     )
     report = validator.run(
-        adjusted_prices={}, universe=set(), all_dates=sessions,
+        adjusted_prices={}, universe={"SYNTH"}, all_dates=sessions,
     )
 
     assert report.n_splits > 0
@@ -167,7 +167,7 @@ def test_walk_forward_rejects_invalid_exchange_session_calendar(bad_dates, error
         families=[MomentumFamily()], train_days=1, test_days=1, step_days=1,
     )
     with pytest.raises(error, match=message):
-        validator.run(adjusted_prices={}, universe=set(), all_dates=bad_dates)
+        validator.run(adjusted_prices={}, universe={"SYNTH"}, all_dates=bad_dates)
 
 def test_walk_forward_constructor_rejects_empty_or_duplicate_families():
     with pytest.raises(ValueError, match="non-empty sequence"):
