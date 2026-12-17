@@ -457,23 +457,37 @@ class TaxLotLedger:
         idempotent within this ledger instance and can be snapshotted/restored
         through demerger_action_references().
         """
-        if not action_id or not action_id.strip():
+        if not isinstance(action_id, str) or not action_id.strip():
             raise TaxLotError("demerger action_id is required")
-        if not source_id or not source_id.strip():
+        if not isinstance(source_id, str) or not source_id.strip():
             raise TaxLotError("demerger source_id is required")
-        if not re.fullmatch(r"[0-9a-fA-F]{64}", source_sha256 or ""):
+        if not isinstance(source_sha256, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{64}", source_sha256
+        ):
             raise TaxLotError("demerger source_sha256 must be a 64-character SHA-256 digest")
+        if not isinstance(source_security_id, UUID) or not isinstance(successor_security_id, UUID):
+            raise TypeError("demerger security IDs must be UUIDs")
+        if type(effective_date) is not date or type(child_acquisition_date) is not date:
+            raise TypeError("demerger dates must be datetime.date values")
         if source_security_id == successor_security_id:
             raise TaxLotError("demerger source and successor securities must differ")
-        if ratio_numerator <= 0 or ratio_denominator <= 0:
-            raise TaxLotError("demerger ratio numerator and denominator must be positive")
-        allocation_pct = Decimal(child_cost_allocation_pct)
+        if (
+            isinstance(ratio_numerator, bool) or not isinstance(ratio_numerator, int)
+            or isinstance(ratio_denominator, bool) or not isinstance(ratio_denominator, int)
+            or ratio_numerator <= 0 or ratio_denominator <= 0
+        ):
+            raise TaxLotError("demerger ratio numerator and denominator must be positive integers")
+        if not isinstance(child_cost_allocation_pct, Decimal) or not child_cost_allocation_pct.is_finite():
+            raise TaxLotError("child_cost_allocation_pct must be a finite Decimal")
+        allocation_pct = child_cost_allocation_pct
         if not Decimal("0") <= allocation_pct <= Decimal("1"):
             raise TaxLotError("child_cost_allocation_pct must be in [0, 1]")
         if not isinstance(child_stt_paid, bool):
             raise TaxLotError("child_stt_paid must be an explicit boolean")
-        if not eligible_source_lot_ids:
+        if not isinstance(eligible_source_lot_ids, (list, tuple)) or not eligible_source_lot_ids:
             raise TaxLotError("eligible_source_lot_ids must be explicitly supplied")
+        if any(not isinstance(lot_id, UUID) for lot_id in eligible_source_lot_ids):
+            raise TaxLotError("eligible_source_lot_ids must contain UUID values")
         if len(set(eligible_source_lot_ids)) != len(eligible_source_lot_ids):
             raise TaxLotError("duplicate eligible source lot IDs are not allowed")
 
