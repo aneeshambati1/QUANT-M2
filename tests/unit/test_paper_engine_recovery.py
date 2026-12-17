@@ -205,3 +205,61 @@ def test_market_snapshot_rejects_missing_or_invalid_marks(tmp_path):
             date(2025, 1, 3), "bundle", "source", {uuid4(): Decimal("NaN")}
         )
     engine.close()
+
+
+def test_restarted_paper_account_reconstructs_nav_with_open_position_marks(tmp_path, capsys):
+    from argparse import Namespace
+    from quant_next.bot.cli import _manifest_paths, _write_json_atomic, show_status
+
+    initial_cash = Decimal("1000000")
+    journal_path = str(tmp_path / "paper-execution.sqlite")
+    security_id = uuid4()
+    first = PaperTradingEngine(
+        initial_cash=initial_cash,
+        broker_config=_broker_config(),
+        execution_journal_path=journal_path,
+    )
+    first.update_market_data(
+        date(2025, 1, 3), {security_id: Decimal("100")},
+        {security_id: 100000}, {security_id: Decimal("0.02")}, {security_id: "NSE"},
+    )
+    order_id = first.submit_order(
+        security_id=security_id, side="buy", quantity=Decimal("10"),
+        price=Decimal("130"), order_type="limit",
+    )
+    assert order_id is not None
+    first.close()
+
+    second = PaperTradingEngine(
+        initial_cash=initial_cash,
+        broker_config=_broker_config(),
+        execution_journal_path=journal_path,
+    )
+    second.update_market_data(
+        date(2025, 1, 6), {security_id: Decimal("125.50")},
+        {security_id: 100000}, {security_id: Decimal("0.02")}, {security_id: "NSE"},
+        market_snapshot_id="normalized-paper-bundle-sha256",
+        market_provenance_ref="test-fixture-source-snapshot",
+    )
+    result = second.process_day()
+    assert result.orders_filled == 1
+    assert second.portfolio.get_positions()[security_id]["quantity"] == Decimal("10")
+    second.close()
+
+    _, manifest_path = _manifest_paths(tmp_path)
+    _write_json_atomic(manifest_path, {
+        "schema_version": 1,
+        "initial_cash": str(initial_cash),
+        "last_completed_session": "2025-01-06",
+        "session_attempt": {"session_date": "2025-01-06", "state": "completed"},
+    })
+    rc = show_status(Namespace(
+        state_dir=tmp_path, initial_cash=initial_cash,
+    ))
+    payload = json.loads(capsys.readouterr().out)
+
+    assert rc == 0
+    assert payload["valuation"]["status"] == "RECONSTRUCTED"
+    assert Decimal(payload["valuation"]["nav_inr"]) == Decimal("1000000")
+    assert payload["valuation"]["marked_holdings"] == 1
+    assert payload["valuation"]["market_snapshot_id"] == "normalized-paper-bundle-sha256"
