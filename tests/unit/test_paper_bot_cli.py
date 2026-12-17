@@ -331,6 +331,7 @@ def test_resolve_failed_session_attempt_requires_reconciliation_and_skips_replay
     from quant_next.bot.cli import _manifest_paths, _write_json_atomic, init_paper_account, resolve_session_attempt
 
     init_paper_account(Namespace(state_dir=tmp_path, initial_cash=Decimal("250000")))
+    capsys.readouterr()  # discard initialization JSON before parsing resolution JSON
     journal_path, manifest_path = _manifest_paths(tmp_path)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["session_attempt"] = {

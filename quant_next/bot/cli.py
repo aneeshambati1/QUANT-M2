@@ -492,37 +492,6 @@ def show_status(args: argparse.Namespace) -> int:
     return 2 if health_critical or risk_halted or unresolved_attempt else 0
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="python -m quant_next.bot",
-        description="QUANT-M2 operational paper-trading runner (paper only).",
-    )
-    parser.add_argument("--log-level", default="INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR"))
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    run_parser = subparsers.add_parser("run", help="validate inputs and run one paper session")
-    bundle_group = run_parser.add_mutually_exclusive_group(required=True)
-    bundle_group.add_argument("--bundle", type=Path, help="local JSON market/forecast bundle")
-    bundle_group.add_argument("--bundle-url", help="HTTPS endpoint returning a QUANT-M2 schema v1 bundle")
-    run_parser.add_argument("--api-key-env", default="QUANT_MARKET_DATA_API_KEY",
-                            help="environment variable containing the secret for --bundle-url")
-    run_parser.add_argument("--calendar-csv", type=Path, required=True, help="official exchange holiday CSV")
-    run_parser.add_argument("--calendar-date-column", default="date")
-    run_parser.add_argument(
-        "--attest-official-calendar", action="store_true",
-        help="attest that the supplied CSV is the complete official exchange holiday list",
-    )
-    run_parser.add_argument("--config", type=Path)
-    run_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))
-    run_parser.add_argument("--report-dir", type=Path, default=Path("reports/paper"))
-    run_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
-    run_parser.set_defaults(handler=run_paper_session)
-
-    init_parser = subparsers.add_parser("init", help="initialize a new empty paper account")
-    init_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))
-    init_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
-    init_parser.set_defaults(handler=init_paper_account)
-
 def resolve_session_attempt(args: argparse.Namespace) -> int:
     """Acknowledge a failed session only after journal reconciliation and no-replay review."""
     journal_path, manifest_path = _manifest_paths(args.state_dir)
@@ -578,6 +547,37 @@ def resolve_session_attempt(args: argparse.Namespace) -> int:
     }, indent=2))
     return 0
 
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m quant_next.bot",
+        description="QUANT-M2 operational paper-trading runner (paper only).",
+    )
+    parser.add_argument("--log-level", default="INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR"))
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    run_parser = subparsers.add_parser("run", help="validate inputs and run one paper session")
+    bundle_group = run_parser.add_mutually_exclusive_group(required=True)
+    bundle_group.add_argument("--bundle", type=Path, help="local JSON market/forecast bundle")
+    bundle_group.add_argument("--bundle-url", help="HTTPS endpoint returning a QUANT-M2 schema v1 bundle")
+    run_parser.add_argument("--api-key-env", default="QUANT_MARKET_DATA_API_KEY",
+                            help="environment variable containing the secret for --bundle-url")
+    run_parser.add_argument("--calendar-csv", type=Path, required=True, help="exchange holiday CSV")
+    run_parser.add_argument("--calendar-date-column", default="date")
+    run_parser.add_argument(
+        "--attest-official-calendar", action="store_true",
+        help="attest that the supplied CSV is the complete official exchange holiday list",
+    )
+    run_parser.add_argument("--config", type=Path)
+    run_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))
+    run_parser.add_argument("--report-dir", type=Path, default=Path("reports/paper"))
+    run_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
+    run_parser.set_defaults(handler=run_paper_session)
+
+    init_parser = subparsers.add_parser("init", help="initialize a new empty paper account")
+    init_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))
+    init_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
+    init_parser.set_defaults(handler=init_paper_account)
 
     resolve_parser = subparsers.add_parser(
         "resolve-session-attempt",
