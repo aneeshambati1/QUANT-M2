@@ -351,3 +351,17 @@ def test_optimizer_rejects_non_finite_configuration_values():
         ScenarioPortfolioOptimizer(step_sizes=(Decimal("0.1"), Decimal("NaN")))
     with pytest.raises(ValueError, match="minimum_calibration_samples must be a positive integer"):
         ScenarioPortfolioOptimizer(minimum_calibration_samples=True)
+
+
+def test_incumbent_candidate_requires_explicit_tax_on_sale_estimate():
+    security = UUID(int=902)
+    base = candidate(security)
+    with pytest.raises(ValueError, match="explicit tax-on-sale estimate"):
+        PortfolioCandidate(
+            forecast=base.forecast,
+            sector="TECH",
+            current_weight=Decimal("0.10"),
+        )
+    # New challengers have no existing lots to dispose of.
+    challenger = PortfolioCandidate(forecast=base.forecast, sector="TECH")
+    assert challenger.tax_cost_rate_on_sales == Decimal("0")
