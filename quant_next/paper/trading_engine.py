@@ -550,7 +550,7 @@ class PaperTradingEngine:
         serialized = json.dumps(
             envelope, sort_keys=True, indent=2, ensure_ascii=False,
             allow_nan=False, default=str,
-        ) + "\\n"
+        ) + "\n"
         temp_path = None
         try:
             with tempfile.NamedTemporaryFile(
