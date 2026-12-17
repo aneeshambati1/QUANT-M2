@@ -460,7 +460,7 @@ def test_point_in_time_cash_query_does_not_inflate_current_withdrawal_capacity()
 
 def test_historical_cash_query_does_not_reduce_current_withdrawal_capacity():
     today = date(2026, 12, 17)
-    ledger = CashLedger(initial_balance=Decimal("1500"), as_of=today)
+    ledger = CashLedger(initial_balance=Decimal("1000"), as_of=today)
     ledger.deposit(
         Decimal("500"),
         transaction_date=today,
@@ -468,11 +468,11 @@ def test_historical_cash_query_does_not_reduce_current_withdrawal_capacity():
         reference_id="today-deposit",
     )
 
-    assert ledger.get_position(date(2026, 12, 16)).settled_cash == Decimal("1500")
+    assert ledger.get_position(date(2026, 12, 16)).settled_cash == Decimal("0")
     ledger.withdraw(
-        Decimal("1800"),
+        Decimal("1200"),
         transaction_date=today,
         settlement_date=today,
         reference_id="today-withdrawal",
     )
-    assert ledger.get_position(today).settled_cash == Decimal("200")
+    assert ledger.get_position(today).settled_cash == Decimal("300")
