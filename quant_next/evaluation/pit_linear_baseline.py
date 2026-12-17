@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from typing import Mapping, Sequence
@@ -95,7 +95,7 @@ class PITLinearBaselinePrediction:
     model_id: str
     feature_version: str
     training_sample_count: int
-    allocation_eligible: bool = False
+    allocation_eligible: bool = field(default=False, init=False)
 
 
 @dataclass(frozen=True)
