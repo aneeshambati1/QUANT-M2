@@ -274,7 +274,7 @@ def _runner_session(trade_day, security_id, *, has_prior_holding=False):
     )
 
 
-def test_canonical_engine_backtester_runs_same_paper_stack_across_aum_and_cost_bands():
+def test_canonical_engine_backtester_runs_same_paper_stack_across_aum_and_cost_bands(tmp_path):
     security_id = UUID(int=101)
     sessions = (
         _runner_session(date(2025, 1, 10), security_id),
@@ -317,6 +317,7 @@ def test_canonical_engine_backtester_runs_same_paper_stack_across_aum_and_cost_b
             trial_ledger=ledger,
             broker_config=broker_config,
             bot_config=bot_config,
+            execution_journal_dir=tmp_path / "journals",
         ).run_grid(
             sessions,
             aum_levels=(Decimal("1000000"), Decimal("2000000")),
@@ -328,6 +329,7 @@ def test_canonical_engine_backtester_runs_same_paper_stack_across_aum_and_cost_b
         assert len(report.results) == 6
         assert report.failures == ()
         assert all(not result.promotion_eligible for result in report.results)
+        assert all(__import__("pathlib").Path(result.execution_journal_ref).exists() for result in report.results)
         assert all(result.sessions == 2 for result in report.results)
         assert all(result.coverage_grades == ("SYNTHETIC_FIXTURE", "SYNTHETIC_FIXTURE") for result in report.results)
         assert all(result.delisted_security_counts == (0, 0) for result in report.results)
@@ -408,6 +410,7 @@ def test_backtest_report_discloses_pre_capital_gains_tax_return_basis():
         partial_fills=0,
         pending_orders_at_end=0,
         cost_multiplier=Decimal("1"),
+        execution_journal_ref="fixture://execution-journal",
         decision_hashes=("abc",),
         data_snapshot_sha256="a" * 64,
         coverage_grades=("SYNTHETIC_FIXTURE",),

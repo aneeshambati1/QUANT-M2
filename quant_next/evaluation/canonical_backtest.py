@@ -15,6 +15,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from enum import Enum
+from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence, Tuple
 from uuid import UUID, uuid4, uuid5
 
@@ -331,6 +332,7 @@ class CanonicalBacktestResult:
     partial_fills: int
     pending_orders_at_end: int
     cost_multiplier: Decimal
+    execution_journal_ref: str
     decision_hashes: Tuple[str, ...]
     data_snapshot_sha256: str
     coverage_grades: Tuple[str, ...]
@@ -367,6 +369,7 @@ class CanonicalBacktestResult:
             "partial_fills": self.partial_fills,
             "pending_orders_at_end": self.pending_orders_at_end,
             "cost_multiplier": self.cost_multiplier,
+            "execution_journal_ref": self.execution_journal_ref,
             "decision_hashes": self.decision_hashes,
             "data_snapshot_sha256": self.data_snapshot_sha256,
             "coverage_grades": self.coverage_grades,
@@ -411,12 +414,19 @@ class CanonicalEngineBacktester:
         trial_ledger: SQLiteTrialLedger,
         broker_config: Optional[PaperBrokerConfig] = None,
         bot_config: Optional[PaperBotConfig] = None,
+        execution_journal_dir: Optional[str | Path] = None,
     ) -> None:
         if not isinstance(trial_ledger, SQLiteTrialLedger):
             raise TypeError("an append-only SQLiteTrialLedger is required")
         self.trial_ledger = trial_ledger
         self.broker_config = broker_config or PaperBrokerConfig()
         self.bot_config = bot_config or PaperBotConfig()
+        self.execution_journal_dir = Path(
+            execution_journal_dir or "artifacts/canonical_backtests/execution_journals"
+        ).expanduser()
+        if not str(self.execution_journal_dir).strip():
+            raise ValueError("execution_journal_dir must be non-empty")
+        self.execution_journal_dir.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
     def _scale_quote_spread(
@@ -556,7 +566,12 @@ class CanonicalEngineBacktester:
                     ),
                     impact_coefficient=self.broker_config.impact_coefficient * multiplier,
                 )
-                engine = PaperTradingEngine(initial_cash=aum, broker_config=scaled_broker)
+                journal_path = self.execution_journal_dir / f"{trial_id}.sqlite3"
+                engine = PaperTradingEngine(
+                    initial_cash=aum,
+                    broker_config=scaled_broker,
+                    execution_journal_path=str(journal_path),
+                )
                 strict_bot_config = replace(self.bot_config, require_optimizer_capacity=True)
                 bot = PaperTradingBot(engine, strict_bot_config)
                 initial_nav = engine.portfolio.current_nav
@@ -642,6 +657,7 @@ class CanonicalEngineBacktester:
                     partial_fills=partial_fill_count,
                     pending_orders_at_end=len(active_orders),
                     cost_multiplier=multiplier,
+                    execution_journal_ref=str(journal_path),
                     decision_hashes=tuple(decision_hashes),
                     data_snapshot_sha256=snapshot_digest,
                     coverage_grades=tuple(row.coverage_grade for row in rows),
@@ -676,6 +692,7 @@ class CanonicalEngineBacktester:
                         "net_excess_return": str(excess_return),
                         "maximum_drawdown": str(max_drawdown),
                         "cost_multiplier": str(multiplier),
+                        "execution_journal_ref": str(journal_path),
                         "data_snapshot_sha256": snapshot_digest,
                         "decision_hashes": list(decision_hashes),
                         "coverage_grades": list(result.coverage_grades),
