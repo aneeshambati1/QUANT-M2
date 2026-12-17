@@ -1,7 +1,7 @@
 """Paper broker with realistic fill simulation."""
 
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN
 from typing import Dict, Optional, List, Tuple
 from uuid import UUID
 from dataclasses import dataclass
@@ -60,6 +60,65 @@ class PaperBrokerConfig:
     
     # Random seed for reproducibility
     random_seed: Optional[int] = 0
+
+    # Optional hard participation cap. Production-style paper runs can require
+    # an explicit, operator-approved value; no universal ADV percentage is
+    # fabricated as a default.
+    max_participation_rate: Optional[Decimal] = None
+    require_participation_limit: bool = False
+
+    def __post_init__(self) -> None:
+        probabilities = (
+            ("limit_fill_probability", self.limit_fill_probability),
+            ("market_fill_probability", self.market_fill_probability),
+            ("partial_fill_probability", self.partial_fill_probability),
+            ("circuit_lock_probability", self.circuit_lock_probability),
+        )
+        for name, value in probabilities:
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"{name} must be a finite Decimal")
+            if not Decimal("0") <= value <= Decimal("1"):
+                raise ValueError(f"{name} must be in [0, 1]")
+
+        non_negative = (
+            ("base_spread_bps", self.base_spread_bps),
+            ("spread_vol_multiplier", self.spread_vol_multiplier),
+            ("base_slippage_bps", self.base_slippage_bps),
+            ("slippage_uncertainty_bps", self.slippage_uncertainty_bps),
+            ("impact_coefficient", self.impact_coefficient),
+            ("impact_exponent", self.impact_exponent),
+            ("brokerage_rate", self.brokerage_rate),
+            ("min_brokerage", self.min_brokerage),
+        )
+        for name, value in non_negative:
+            if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+                raise ValueError(f"{name} must be a finite non-negative Decimal")
+
+        if (
+            not isinstance(self.min_partial_fill_ratio, Decimal)
+            or not self.min_partial_fill_ratio.is_finite()
+            or not Decimal("0") < self.min_partial_fill_ratio <= Decimal("1")
+        ):
+            raise ValueError("min_partial_fill_ratio must be in (0, 1]")
+        if self.max_participation_rate is not None:
+            if (
+                not isinstance(self.max_participation_rate, Decimal)
+                or not self.max_participation_rate.is_finite()
+                or not Decimal("0") < self.max_participation_rate <= Decimal("1")
+            ):
+                raise ValueError("max_participation_rate must be in (0, 1]")
+        if not isinstance(self.require_participation_limit, bool):
+            raise TypeError("require_participation_limit must be a boolean")
+        if self.require_participation_limit and self.max_participation_rate is None:
+            raise ValueError("required participation limit must be explicitly configured")
+        if not isinstance(self.require_reconciled_fee_schedule, bool):
+            raise TypeError("require_reconciled_fee_schedule must be a boolean")
+        if not isinstance(self.product_type, str) or not self.product_type.strip():
+            raise ValueError("product_type must be a non-empty string")
+        if self.random_seed is not None and (
+            isinstance(self.random_seed, bool) or not isinstance(self.random_seed, int)
+        ):
+            raise TypeError("random_seed must be an integer or None")
 
 
 class PaperBroker:
@@ -121,9 +180,44 @@ class PaperBroker:
             - fees: Decimal
             - reason: str (if not filled)
         """
-        # A limit order without a limit price is invalid and cannot be simulated.
-        if order_type == OrderType.LIMIT and (limit_price is None or limit_price <= 0):
-            return self._no_fill("Limit order missing a valid limit price")
+        # Validate the complete execution input before consuming RNG or
+        # changing fill history. Missing volume is never replaced with a
+        # synthetic impact assumption.
+        if not isinstance(security_id, UUID):
+            raise TypeError("security_id must be a UUID")
+        if not isinstance(side, OrderSide) or not isinstance(order_type, OrderType):
+            raise TypeError("side and order_type must be execution enums")
+        if not isinstance(quantity, Decimal) or not quantity.is_finite() or quantity <= 0:
+            return self._no_fill("Order quantity must be a positive finite Decimal")
+        if not isinstance(reference_price, Decimal) or not reference_price.is_finite() or reference_price <= 0:
+            return self._no_fill("Reference price must be a positive finite Decimal")
+        if isinstance(daily_volume, bool) or not isinstance(daily_volume, int) or daily_volume <= 0:
+            return self._no_fill("Positive integer daily volume is required")
+        if not isinstance(volatility, Decimal) or not volatility.is_finite() or volatility < 0:
+            return self._no_fill("Volatility must be a finite non-negative Decimal")
+        if trade_date is not None and type(trade_date) is not date:
+            raise TypeError("trade_date must be a datetime.date or None")
+        if exchange is not None and (
+            not isinstance(exchange, str) or not exchange.strip()
+        ):
+            raise ValueError("exchange must be a non-empty string or None")
+        if order_type == OrderType.LIMIT and (
+            not isinstance(limit_price, Decimal)
+            or not limit_price.is_finite()
+            or limit_price <= 0
+        ):
+            return self._no_fill("Limit order missing a valid positive finite limit price")
+
+        if self.config.require_participation_limit and self.config.max_participation_rate is None:
+            return self._no_fill("Explicit maximum participation rate is required")
+        eligible_quantity = quantity
+        if self.config.max_participation_rate is not None:
+            participation_capacity = (
+                Decimal(daily_volume) * self.config.max_participation_rate
+            ).to_integral_value(rounding=ROUND_DOWN)
+            eligible_quantity = min(quantity, participation_capacity)
+            if eligible_quantity <= 0:
+                return self._no_fill("Daily volume is insufficient for the configured participation limit")
 
         # Check circuit lock
         if self._circuit_locked.get(security_id, False):
@@ -152,7 +246,7 @@ class PaperBroker:
             return self._no_fill("No fill (probability)")
         
         # Calculate fill quantity (possibly partial)
-        fill_quantity = quantity
+        fill_quantity = eligible_quantity
         if self._rng.random() < float(self.config.partial_fill_probability):
             min_ratio = float(self.config.min_partial_fill_ratio)
             ratio = self._rng.uniform(min_ratio, 1.0)
@@ -272,14 +366,11 @@ class PaperBroker:
         spread = base_price * spread_bps / Decimal('10000')
         
         # Impact component
-        if daily_volume > 0:
-            participation = quantity / Decimal(str(daily_volume))
-            part_float = float(participation)
-            exp_float = float(self.config.impact_exponent)
-            impact_factor = Decimal(str(part_float ** exp_float))
-            impact = base_price * self.config.impact_coefficient * impact_factor
-        else:
-            impact = base_price * Decimal('0.001')
+        participation = quantity / Decimal(str(daily_volume))
+        part_float = float(participation)
+        exp_float = float(self.config.impact_exponent)
+        impact_factor = Decimal(str(part_float ** exp_float))
+        impact = base_price * self.config.impact_coefficient * impact_factor
         
         # Slippage (random)
         slippage_bps = self._rng.gauss(
