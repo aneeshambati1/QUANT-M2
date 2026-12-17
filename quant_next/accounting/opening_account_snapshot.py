@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from dataclasses import asdict
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -17,7 +16,7 @@ from typing import Any, Mapping
 from uuid import UUID
 
 from quant_next.accounting.cash_ledger import (
-    CashLedger, CashRestrictionEvent, CashTransaction, CashTransactionType,
+    CashLedger, CashTransaction, CashTransactionType,
 )
 from quant_next.accounting.loss_pools import LossPoolEntry, LossPoolManager
 from quant_next.accounting.tax_lots import (
@@ -169,8 +168,10 @@ def create_opening_account_snapshot(
     if not isinstance(source_id, str) or not source_id.strip():
         raise ValueError("source_id is required")
     source_sha256 = _hash(source_sha256, "source_sha256")
-    if not isinstance(source_grade, str) or not source_grade.strip():
-        raise ValueError("source_grade is required")
+    if source_grade != "BROKER_RECONCILED":
+        raise OpeningAccountSnapshotError(
+            "opening account state requires BROKER_RECONCILED source evidence"
+        )
     if not isinstance(cash_ledger, CashLedger):
         raise TypeError("cash_ledger must be a CashLedger")
     if not isinstance(tax_lot_ledger, TaxLotLedger):
@@ -192,6 +193,14 @@ def create_opening_account_snapshot(
             + "; ".join((cash_errors + lot_errors + pool_errors)[:12])
         )
 
+    if any(item.transaction_date > as_of for item in cash_ledger.get_transactions()):
+        raise OpeningAccountSnapshotError("cash ledger contains transactions after the snapshot cutoff")
+    if any(item.effective_date > as_of for item in cash_ledger.get_restriction_events()):
+        raise OpeningAccountSnapshotError("cash ledger contains future restriction events")
+    if any(item.acquisition_date > as_of for item in tax_lot_ledger._acquisition_history):
+        raise OpeningAccountSnapshotError("tax lot history contains acquisitions after the snapshot cutoff")
+    if any(item.disposal_date > as_of for item in tax_lot_ledger._disposals):
+        raise OpeningAccountSnapshotError("tax lot history contains disposals after the snapshot cutoff")
     cash_position = cash_ledger.get_position(as_of)
     # NAV cash is settled + receivables - payables; restrictions reduce buying
     # power, not shareholder net worth.
@@ -289,8 +298,8 @@ class OpeningAccountSnapshot:
         if not isinstance(self.source.get("source_id"), str) or not self.source["source_id"].strip():
             raise OpeningAccountSnapshotError("source.source_id is required")
         _hash(self.source.get("source_sha256"), "source.source_sha256")
-        if not isinstance(self.source.get("source_grade"), str) or not self.source["source_grade"].strip():
-            raise OpeningAccountSnapshotError("source.source_grade is required")
+        if self.source.get("source_grade") != "BROKER_RECONCILED":
+            raise OpeningAccountSnapshotError("opening snapshot requires BROKER_RECONCILED source evidence")
         self.opening_cash = _decimal(copied.get("opening_cash"), "opening_cash")
         self.opening_nav = _decimal(copied.get("opening_nav"), "opening_nav")
         self.marks: dict[UUID, Decimal] = {}
