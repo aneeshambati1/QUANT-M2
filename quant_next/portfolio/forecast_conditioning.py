@@ -160,16 +160,31 @@ def condition_joint_scenarios(
             ),
         )
         cumulative = _ZERO
-        for scenario_index in ordered:
-            probability = scenarios.scenarios[scenario_index].probability
-            mid_rank = cumulative + probability / Decimal("2")
+        offset = 0
+        while offset < len(ordered):
+            historical_value = scenarios.scenarios[ordered[offset]].instrument_returns[instrument_id]
+            tie_end = offset + 1
+            while (
+                tie_end < len(ordered)
+                and scenarios.scenarios[ordered[tie_end]].instrument_returns[instrument_id]
+                == historical_value
+            ):
+                tie_end += 1
+            tied_indices = ordered[offset:tie_end]
+            tied_probability = sum(
+                (scenarios.scenarios[index].probability for index in tied_indices),
+                _ZERO,
+            )
+            mid_rank = cumulative + tied_probability / Decimal("2")
             target_return = _linear_interpolate(mid_rank, nodes_by_id[instrument_id])
             if not target_return.is_finite() or target_return <= Decimal("-1"):
                 raise ScenarioConditioningRejected(
                     f"conditioning produced an invalid return for {instrument_id}"
                 )
-            conditioned_returns[scenario_index][instrument_id] = target_return
-            cumulative += probability
+            for scenario_index in tied_indices:
+                conditioned_returns[scenario_index][instrument_id] = target_return
+            cumulative += tied_probability
+            offset = tie_end
 
     identity = {
         "version": _VERSION,
