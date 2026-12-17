@@ -938,9 +938,9 @@ class TaxLotLedger:
                 self._bonus_refs[reference_id] = (
                     payload, [bonus_lot.lot_id for bonus_lot in planned_bonus_lots])
 
-        logger.info(f"Created {len(bonus_lots)} bonus lots for {security_id} "
+        logger.info(f"Created {len(planned_bonus_lots)} bonus lots for {security_id} "
                     f"({bonus_ratio_numerator}:{bonus_ratio_denominator})")
-        return bonus_lots
+        return planned_bonus_lots
 
     # ------------------------------------------------------------------
     # Disposals
