@@ -37,6 +37,7 @@ def make_forecast(instrument_id, expected_return=Decimal("0.05"), *, calibrated=
         evaluation_end=date(2024, 12, 31),
         conformal_interval_coverage=Decimal("0.90"),
         nominal_interval_coverage=Decimal("0.90"),
+        mean_absolute_calibration_error=Decimal("0.02"),
     )
     horizon = HorizonForecast(
         horizon_sessions=63,
