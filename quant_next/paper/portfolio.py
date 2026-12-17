@@ -159,6 +159,10 @@ class PaperPortfolio:
     def update_market_prices(self, security_prices: Dict[UUID, Decimal],
                              valuation_date: date) -> None:
         """Store the latest explicit marks used for NAV and pre-trade risk."""
+        if type(valuation_date) is not date:
+            raise TypeError("valuation_date must be a datetime.date")
+        if self._valuation_date is not None and valuation_date < self._valuation_date:
+            raise ValueError("paper portfolio valuation dates cannot move backwards")
         self._valuation_prices = dict(security_prices)
         self._valuation_date = valuation_date
 
