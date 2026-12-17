@@ -8,6 +8,10 @@ from uuid import UUID
 from dataclasses import dataclass, field
 import json
 import logging
+import hashlib
+import os
+import tempfile
+from pathlib import Path
 
 from quant_next.paper.portfolio import PaperPortfolio, PortfolioSnapshot
 from quant_next.paper.broker import PaperBroker, PaperBrokerConfig
@@ -500,22 +504,86 @@ class PaperTradingEngine:
         return errors
     
     def save_state(self, filepath: str) -> None:
-        """Save engine state for restart recovery."""
+        """Write an atomic, checksummed operator status report.
+
+        This is NOT a restorable account snapshot. It deliberately does not
+        serialize opening holdings, tax-lot lineage, cash restrictions,
+        corporate-action deduplication state, market inputs, or risk authority
+        state. Restart recovery is performed from the append-only execution
+        journal for journal-backed fills and order metadata. A separately
+        verified opening-account snapshot/reconciliation is required when the
+        account contains externally seeded positions or cash movements.
+        """
+        if not isinstance(filepath, str) or not filepath.strip():
+            raise ValueError("filepath must be a non-empty string")
         state = {
-            'saved_at': datetime.utcnow().isoformat(),
-            'current_date': self._current_date.isoformat() if self._current_date else None,
-            'portfolio_summary': self.portfolio.get_summary(),
-            'total_orders': self._total_orders,
-            'total_fills': self._total_fills,
-            'total_rejections': self._total_rejections,
-            'num_snapshots': len(self.portfolio._snapshots),
-            'num_daily_results': len(self._daily_results)
+            "schema_version": 1,
+            "artifact_type": "operator_status_report",
+            "restorable_account_state": False,
+            "saved_at": datetime.utcnow().isoformat(),
+            "current_date": self._current_date.isoformat() if self._current_date else None,
+            "portfolio_summary": self.portfolio.get_summary(),
+            "total_orders": self._total_orders,
+            "total_fills": self._total_fills,
+            "total_rejections": self._total_rejections,
+            "num_snapshots": len(self.portfolio._snapshots),
+            "num_daily_results": len(self._daily_results),
+            "execution_journal_path_configured": self._execution_journal_path is not None,
+            "limitations": [
+                "status/reporting artifact only; not a complete account backup",
+                "opening holdings and cash seeded outside journal events are not restored",
+                "tax-lot and corporate-action provenance require a separately reconciled account snapshot",
+                "market prices, quotes, forecasts, return panels and sector/tax inputs are not persisted",
+                "risk policy configuration and operator attestations are not persisted",
+            ],
         }
-        
-        with open(filepath, 'w') as f:
-            json.dump(state, f, indent=2, default=str)
-        
-        logger.info(f"State saved to {filepath}")
+        canonical = json.dumps(
+            state, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            allow_nan=False, default=str,
+        )
+        envelope = {
+            "payload": state,
+            "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        }
+        target = Path(filepath).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(
+            envelope, sort_keys=True, indent=2, ensure_ascii=False,
+            allow_nan=False, default=str,
+        ) + "\\n"
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                newline="",
+                dir=str(target.parent),
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                temp_path = Path(handle.name)
+                handle.write(serialized)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, target)
+            try:
+                directory_fd = os.open(target.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError:
+                logger.debug("Directory fsync unavailable for %s", target.parent)
+        except Exception:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.exception("Could not remove temporary status file %s", temp_path)
+            raise
+
+        logger.info("Paper status report saved to %s (not a restorable account snapshot)", target)
     
     def reset(self) -> None:
         """Reset an in-memory engine; durable journals are append-only."""
