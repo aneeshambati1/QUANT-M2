@@ -58,7 +58,9 @@ python -m quant_next.bot status --state-dir state/paper --initial-cash 1000000
 ~~~
 
 The input contract, data preparation requirements and operator workflow are
-documented in [the paper-bot runbook](docs/operations/paper-bot-runbook.md).## GitHub Actions API-backed paper runs
+documented in [the paper-bot runbook](docs/operations/paper-bot-runbook.md).
+
+## GitHub Actions API-backed paper runs
 
 The repository includes a manual-only workflow at `.github/workflows/paper-trading.yml`.
 Configure these GitHub repository settings:

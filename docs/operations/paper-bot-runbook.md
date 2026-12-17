@@ -5,7 +5,7 @@ producer must prepare one JSON input bundle per exchange session. The runner
 validates it, constructs the joint scenario set, sizes the portfolio, submits
 risk-authorised paper orders, and writes a session report.
 
-## 1. Install and inspect## API-backed GitHub Actions workflow
+## API-backed GitHub Actions workflow
 
 Add `QUANT_MARKET_DATA_API_KEY` as a GitHub repository Actions secret. Add
 `QUANT_MARKET_DATA_BUNDLE_URL` and `QUANT_EXCHANGE_HOLIDAY_CSV_URL` as
@@ -166,3 +166,21 @@ and unchanged starting cash. Before operating an account with externally
 seeded holdings or balances, restore and reconcile those opening records from
 a separately governed account-state source. If that complete source is not
 available, do not continue the account as though the missing state were zero.
+
+
+## 6. Recover an interrupted session safely
+
+A session attempt is persisted before the engine can submit orders. If a process fails after that marker is written, the next run refuses to replay the session. Inspect the manifest, journal events, active orders, cash/lot reconciliation and any session report before resolving it.
+
+After that manual review, acknowledge the attempted session and skip replay:
+
+~~~bash
+python -m quant_next.bot resolve-session-attempt \
+  --state-dir state/paper \
+  --initial-cash 1000000 \
+  --session-date 2025-01-03 \
+  --reason "Reviewed journal and partial effects; do not replay this session" \
+  --confirm-journal-reconciled
+~~~
+
+The command refuses to acknowledge unresolved accounting or event-delivery failures. If active orders remain, it also refuses unless `--cancel-active-orders` is explicitly supplied; that option records cancellations for the remaining paper orders before acknowledgement. The command advances the last-completed session marker to prevent duplicate replay. It does **not** clear a persisted risk halt. Risk-halt resolution is a separate governed action and must not be inferred from session recovery.
