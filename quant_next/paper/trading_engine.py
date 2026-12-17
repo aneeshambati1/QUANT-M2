@@ -92,6 +92,8 @@ class PaperTradingEngine:
         # State
         self._current_date: Optional[date] = None
         self._security_prices: Dict[UUID, Decimal] = {}
+        self._security_bids: Dict[UUID, Decimal] = {}
+        self._security_asks: Dict[UUID, Decimal] = {}
         self._security_volumes: Dict[UUID, int] = {}
         self._security_volatilities: Dict[UUID, Decimal] = {}
         self._security_exchanges: Dict[UUID, str] = {}
@@ -206,7 +208,9 @@ class PaperTradingEngine:
                           tick_sizes: Optional[Dict[UUID, Decimal]] = None,
                           market_snapshot_id: Optional[str] = None,
                           market_provenance_ref: Optional[str] = None,
-                          market_restrictions: Optional[Dict[UUID, MarketExecutionRestrictions]] = None) -> None:
+                          market_restrictions: Optional[Dict[UUID, MarketExecutionRestrictions]] = None,
+                          bids: Optional[Dict[UUID, Decimal]] = None,
+                          asks: Optional[Dict[UUID, Decimal]] = None) -> None:
         """Update market data for a trading day.
         
         Must be called before process_day().
@@ -217,8 +221,26 @@ class PaperTradingEngine:
             volumes: Daily volumes (optional)
             volatilities: Recent volatilities (optional)
         """
+        if type(trade_date) is not date:
+            raise TypeError("trade_date must be a datetime.date")
         self._current_date = trade_date
         self._security_prices = dict(prices)
+        bid_map = dict(bids or {})
+        ask_map = dict(asks or {})
+        if set(bid_map) != set(ask_map):
+            raise ValueError("bid and ask maps must contain identical instrument coverage")
+        if set(bid_map) - set(self._security_prices):
+            raise ValueError("bid/ask maps contain instruments without current NAV marks")
+        for security_id in bid_map:
+            bid, ask = bid_map[security_id], ask_map[security_id]
+            if not isinstance(security_id, UUID):
+                raise TypeError("bid/ask maps must use instrument UUID keys")
+            if any(not isinstance(value, Decimal) or not value.is_finite() or value <= 0 for value in (bid, ask)):
+                raise ValueError("bid and ask quotes must be positive finite Decimals")
+            if bid > ask:
+                raise ValueError("crossed quote rejected: bid exceeds ask")
+        self._security_bids = bid_map
+        self._security_asks = ask_map
         # Missing volume/volatility is unknown, never silently replaced by a
         # fabricated liquid market or volatility estimate.
         self._security_volumes = dict(volumes or {})
@@ -339,7 +361,13 @@ class PaperTradingEngine:
             if submitted_on is None or submitted_on >= self._current_date:
                 continue
 
-            ref_price = self._security_prices[order.security_id]
+            # NAV uses last trade; execution uses the side-specific touch when
+            # a two-sided quote is supplied. Never simulate both sides from
+            # a stale/ambiguous last-traded price when executable quotes exist.
+            if order.side is OrderSide.BUY:
+                ref_price = self._security_asks.get(order.security_id, self._security_prices[order.security_id])
+            else:
+                ref_price = self._security_bids.get(order.security_id, self._security_prices[order.security_id])
             volume = self._security_volumes.get(order.security_id)
             vol = self._security_volatilities.get(order.security_id)
             if volume is None or volume <= 0 or vol is None or vol < 0:
@@ -379,7 +407,9 @@ class PaperTradingEngine:
                         "market_restriction_ref": result.get("market_restriction_ref"),
                         "market_restriction_sha256": result.get("market_restriction_sha256"),
                         "execution_timestamp_basis": "daily_bar_eod_proxy",
-                        "pricing_basis": "next_session_supplied_reference_bar",
+                        "pricing_basis": "next_session_side_specific_bid_ask" if order.security_id in self._security_bids else "next_session_supplied_reference_bar",
+                        "execution_reference_price": str(result.get("reference_price")),
+                        "execution_reference_side": "ASK" if order.side is OrderSide.BUY and order.security_id in self._security_asks else ("BID" if order.side is OrderSide.SELL and order.security_id in self._security_bids else "LAST"),
                     },
                     # The daily-bar simulator is an EOD proxy, not an intraday
                     # exchange fill. Anchor accounting/availability to the
