@@ -220,3 +220,35 @@ def test_supported_horizons_are_enforced_and_duplicates_rejected():
             estimated_round_trip_cost=Decimal("0.003"),
             horizons=(valid, valid),
         )
+
+
+def test_non_finite_forecast_values_fail_closed():
+    from quant_next.discovery.forecast import QuantileEstimate
+
+    with pytest.raises(ValueError, match="finite Decimal"):
+        QuantileEstimate(Decimal("0.05"), Decimal("NaN"))
+    with pytest.raises(ValueError, match="finite Decimal"):
+        forecast(calibration()).__class__(
+            instrument_id=uuid4(),
+            cutoff_at=datetime(2025, 1, 2, 10, tzinfo=timezone.utc),
+            model_version="v1",
+            feature_version="f1",
+            snapshot_id=uuid4(),
+            data_grade=ForecastDataGrade.VERIFIED_PIT,
+            out_of_distribution_score=Decimal("Infinity"),
+            estimated_round_trip_cost=Decimal("0.001"),
+            horizons=(horizon(calibration_record=calibration()),),
+        )
+
+
+def test_non_finite_calibration_metrics_are_rejected():
+    with pytest.raises(ValueError, match="finite Decimal"):
+        CalibrationMetrics(
+            sample_count=100,
+            calibrated=True,
+            method="chronological_oof",
+            training_cutoff=date(2023, 12, 31),
+            evaluation_start=date(2024, 1, 1),
+            evaluation_end=date(2024, 6, 30),
+            brier_score=Decimal("NaN"),
+        )
