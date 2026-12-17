@@ -215,3 +215,11 @@ def test_downloader_rejects_non_bhavcopy_csv_headers(tmp_path):
             date(2024, 1, 1),
             "x.csv",
         )
+
+
+
+def test_invalid_existing_file_does_not_suppress_fresh_download(tmp_path):
+    dl = NSEArchiveDownloader(tmp_path)
+    existing = tmp_path / "PR010124.csv"
+    existing.write_text("<html>temporary access denied</html>", encoding="utf-8")
+    assert dl._find_existing(date(2024, 1, 1)) is None

@@ -297,12 +297,20 @@ class NSEArchiveDownloader:
     def _find_existing(self, trade_date: date) -> Optional[Path]:
         out_name = "PR{:02d}{:02d}{:02d}.csv".format(
             trade_date.day, trade_date.month, trade_date.year % 100)
-        p = self._dest / out_name
-        if p.exists():
-            return p
+        candidates = [self._dest / out_name]
         day_str = trade_date.strftime("%d%b%Y").upper()
-        for pattern in (f"cm{day_str}bhav.csv", f"BhavCopy*{trade_date.strftime('%Y%m%d')}*.csv"):
-            matches = list(self._dest.glob(pattern))
-            if matches:
-                return matches[0]
+        candidates.extend(self._dest.glob(f"cm{day_str}bhav.csv"))
+        candidates.extend(self._dest.glob(f"BhavCopy*{trade_date.strftime('%Y%m%d')}*.csv"))
+        seen = set()
+        for candidate in candidates:
+            if candidate in seen or not candidate.is_file():
+                continue
+            seen.add(candidate)
+            try:
+                self._validate_csv_payload(candidate.read_bytes())
+            except (OSError, ValueError):
+                # A truncated file or a prior HTTP error page must not suppress
+                # a fresh download attempt merely because the filename exists.
+                continue
+            return candidate
         return None
