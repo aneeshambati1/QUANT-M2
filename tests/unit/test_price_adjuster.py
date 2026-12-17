@@ -50,7 +50,7 @@ class TestSplitAdjustment:
         pa.add_observations("ADJ", obs)
         # Split effective Feb 15 — but we ask as_of Jan 10 (before CA known)
         pa.add_corporate_actions("ADJ", [
-            _ca("SPLIT", date(2024, 2, 15), 1, 2, announcement_date=date(2024, 1, 20))
+            _ca("SPLIT", date(2024, 2, 15), 2, 1, announcement_date=date(2024, 1, 20))
         ])
         result = pa.get_adjusted_prices("ADJ", as_of=date(2024, 1, 10),
                                         start_date=date(2024, 1, 1),
@@ -84,7 +84,7 @@ class TestMultipleCAS:
         mar = [_obs(date(2024, 3, d), "250") for d in range(1, 4)]
         pa.add_observations("ADJ", jan + feb + mar)
         pa.add_corporate_actions("ADJ", [
-            _ca("SPLIT", date(2024, 1, 15), 1, 2),
+            _ca("SPLIT", date(2024, 1, 15), 2, 1),
             _ca("SPLIT", date(2024, 2, 15), 2, 1),
         ])
         result = pa.get_adjusted_prices("ADJ", as_of=date(2024, 4, 1),
@@ -127,7 +127,7 @@ def test_action_effective_before_cutoff_but_announced_after_is_excluded():
     pa = PriceAdjuster()
     pa.add_observations("ADJ", [_obs(date(2024, 1, 1), "1000")])
     pa.add_corporate_actions("ADJ", [
-        _ca("SPLIT", date(2024, 1, 5), 1, 2, announcement_date=date(2024, 1, 20))
+        _ca("SPLIT", date(2024, 1, 5), 2, 1, announcement_date=date(2024, 1, 20))
     ])
     result = pa.get_adjusted_prices(
         "ADJ", as_of=date(2024, 1, 10),
@@ -140,7 +140,7 @@ def test_action_without_public_announcement_date_is_excluded():
     pa = PriceAdjuster()
     pa.add_observations("ADJ", [_obs(date(2024, 1, 1), "1000")])
     pa.add_corporate_actions("ADJ", [
-        _ca("SPLIT", date(2024, 1, 5), 1, 2, announcement_date=None)
+        _ca("SPLIT", date(2024, 1, 5), 2, 1, announcement_date=None)
     ])
     result = pa.get_adjusted_prices(
         "ADJ", as_of=date(2024, 1, 10),
