@@ -119,7 +119,7 @@ class NAVCalculator:
                 receivables += txn.amount
             else:
                 payables += abs(txn.amount)
-        restricted = cash_ledger.get_position().restricted_cash
+        restricted = cash_ledger.get_position(as_of=as_of).restricted_cash
         return settled, receivables, payables, restricted
     
     def calculate_nav(self, as_of: date,
