@@ -184,6 +184,42 @@ class TestPaperPortfolio:
         assert len(portfolio.order_manager.get_active_orders()) == 1
 
 
+    def test_pending_sell_orders_reserve_owned_shares(self):
+        """Active sell orders must not collectively exceed the owned position."""
+        portfolio = PaperPortfolio(initial_cash=Decimal('100000'))
+        security_id = uuid4()
+        portfolio.tax_lots.acquire(
+            security_id=security_id,
+            acquisition_date=date.today(),
+            price=Decimal('50'),
+            quantity=Decimal('100'),
+        )
+
+        first = portfolio.submit_order(
+            security_id=security_id,
+            side='sell',
+            quantity=Decimal('70'),
+            price=Decimal('50'),
+        )
+        assert first is not None
+
+        # Although 50 shares are owned, only 30 remain unreserved by the
+        # already-submitted 70-share sell.
+        second = portfolio.submit_order(
+            security_id=security_id,
+            side='sell',
+            quantity=Decimal('50'),
+            price=Decimal('50'),
+        )
+        assert second is None
+        active_sells = [
+            order for order in portfolio.order_manager.get_active_orders(security_id)
+            if order.side.value == 'sell'
+        ]
+        assert len(active_sells) == 1
+        assert active_sells[0].remaining_quantity == Decimal('70')
+        assert portfolio.tax_lots.get_total_position(security_id) == Decimal('100')
+
     def test_fill_revalidates_risk_after_order_submission(self):
         """A later limit tightening cancels a previously approved order."""
         from quant_next.risk.limits import RiskLimit, LimitType, LimitSeverity
