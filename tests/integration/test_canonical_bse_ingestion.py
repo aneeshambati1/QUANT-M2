@@ -129,10 +129,10 @@ def test_bse_duplicate_file_is_skipped_and_not_double_counted(tmp_path, service)
     (directory / "20240101.csv").write_text(BSE_HEADER + BSE_ROW, encoding="utf-8")
 
     first = pipeline.ingest_bse_directory(
-        directory, date(2024, 1, 1), date(2024, 1, 1)
+        directory, date(2024, 1, 1), date(2024, 1, 1), permission_cutoff=PERMISSION_CUTOFF
     )
     second = pipeline.ingest_bse_directory(
-        directory, date(2024, 1, 1), date(2024, 1, 1)
+        directory, date(2024, 1, 1), date(2024, 1, 1), permission_cutoff=PERMISSION_CUTOFF
     )
     assert first[0].rows_persisted == 1
     assert second[0].skipped_duplicate
