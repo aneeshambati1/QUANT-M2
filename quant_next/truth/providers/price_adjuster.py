@@ -36,6 +36,15 @@ class PriceAdjuster:
 
         Only CAs with ex_date <= as_of are applied. This is the PIT guarantee.
         """
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("symbol must be a non-empty string")
+        if type(as_of) is not date or type(start_date) is not date or type(end_date) is not date:
+            raise TypeError("as_of, start_date and end_date must be datetime.date values")
+        if start_date > end_date:
+            raise ValueError("start_date cannot be after end_date")
+        if end_date > as_of:
+            raise ValueError("end_date cannot be after the point-in-time as_of cutoff")
+
         obs = self._observations.get(symbol, [])
         cas = [
             c for c in self._cas.get(symbol, [])
@@ -53,6 +62,10 @@ class PriceAdjuster:
         for o in obs:
             if o.trade_date < start_date or o.trade_date > end_date:
                 continue
+            if o.trade_date > as_of:
+                raise ValueError(
+                    f"future observation {o.trade_date} exceeds point-in-time cutoff {as_of}"
+                )
             factor = Decimal("1")
             for ca in cas_sorted:
                 if ca.ex_date <= o.trade_date:
