@@ -156,6 +156,27 @@ class OrderManager:
         Raises:
             ExecutionError: If fill is invalid
         """
+        if not isinstance(order_id, UUID):
+            raise ExecutionError("order_id must be a UUID")
+        if not isinstance(fill_quantity, Decimal) or not fill_quantity.is_finite() or fill_quantity <= 0:
+            raise ExecutionError("fill_quantity must be a positive finite Decimal")
+        if not isinstance(fill_price, Decimal) or not fill_price.is_finite() or fill_price <= 0:
+            raise ExecutionError("fill_price must be a positive finite Decimal")
+        if not isinstance(fees, Decimal) or not fees.is_finite() or fees < 0:
+            raise ExecutionError("fees must be a non-negative finite Decimal")
+        if fill_timestamp is not None and (
+            not isinstance(fill_timestamp, datetime)
+            or fill_timestamp.tzinfo is None
+            or fill_timestamp.utcoffset() is None
+        ):
+            raise ExecutionError("fill_timestamp must be a timezone-aware datetime")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ExecutionError("fill metadata must be a mapping")
+        if broker_fill_id is not None and (
+            not isinstance(broker_fill_id, str) or not broker_fill_id.strip()
+        ):
+            raise ExecutionError("broker_fill_id must be a non-empty string or None")
+
         state = self.event_store.get_order_state(order_id)
         if state is None:
             raise ExecutionError(f"Order {order_id} not found")
