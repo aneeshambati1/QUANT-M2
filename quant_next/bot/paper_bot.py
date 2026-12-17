@@ -441,6 +441,8 @@ class PaperTradingBot:
         optimizer = self._build_optimizer_from_risk_limits()
 
         tick_sizes = {sid: quote.tick_size for sid, quote in quote_by_id.items()}
+        bids = {sid: quote.bid for sid, quote in quote_by_id.items()}
+        asks = {sid: quote.ask for sid, quote in quote_by_id.items()}
         market_restrictions = {
             sid: quote.market_restrictions
             for sid, quote in quote_by_id.items()
@@ -451,6 +453,8 @@ class PaperTradingBot:
             market_snapshot_id=market_snapshot_id,
             market_provenance_ref=market_provenance_ref,
             market_restrictions=market_restrictions,
+            bids=bids,
+            asks=asks,
         )
         settlement = self.engine.process_day()
         self._last_cycle_date = trade_date
