@@ -85,8 +85,6 @@ def _forecast(security_id, cutoff, *, calibrated=True):
             conformal_interval_coverage=Decimal("0.90"),
             nominal_interval_coverage=Decimal("0.90"),
             mean_absolute_calibration_error=Decimal("0.02"),
-            horizon_sessions=63,
-            model_version="test-calibrated-model-v1",
         ),
     )
     return DistributionalForecast(
