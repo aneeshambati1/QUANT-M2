@@ -36,7 +36,7 @@ class FakePipeline:
     def raw_eod_history(self, instrument_id, start, end, cutoff, **kwargs):
         return [row for row in self.rows if start <= row.trade_date <= end]
 
-    def load_corporate_action_timeline(self, instrument_id):
+    def load_corporate_action_timeline(self, instrument_id, **kwargs):
         return FakeTimeline()
 
 

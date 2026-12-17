@@ -180,7 +180,11 @@ class CanonicalHistoricalFeatureMaterializer:
                 )
             by_date[row.trade_date] = row
 
-        timeline = self.pipeline.load_corporate_action_timeline(instrument_id)
+        timeline = self.pipeline.load_corporate_action_timeline(
+            instrument_id,
+            permission_cutoff=permission_cutoff,
+            use=use,
+        )
         known_actions = tuple(timeline.get_historical_adjusting_actions(
             instrument_id.hex, start_date, as_of_date, decision_cutoff, mode=mode,
         ))

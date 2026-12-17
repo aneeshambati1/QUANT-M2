@@ -267,7 +267,9 @@ def test_source_authorized_corporate_action_round_trips_through_canonical_pipeli
         [action], source_id, permission_cutoff=PERMISSION_CUTOFF,
         use=SourceUse.BACKTEST,
     )
-    timeline = service.load_corporate_action_timeline(instrument_id)
+    timeline = service.load_corporate_action_timeline(
+        instrument_id, permission_cutoff=PERMISSION_CUTOFF, use=SourceUse.BACKTEST,
+    )
     factor = timeline.historical_price_factor(
         instrument_id.hex, date(2024, 1, 2), date(2024, 1, 10),
         datetime(2024, 1, 10, 20, 0, tzinfo=IST),
