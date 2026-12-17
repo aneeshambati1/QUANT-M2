@@ -123,7 +123,10 @@ def test_materializer_rejects_unresolved_identity_and_bad_source_hash():
 
     row = _row(instrument, day, "100")
     object.__setattr__(row, "source_file_hash", "not-a-hash")
-    materializer = CanonicalHistoricalFeatureMaterializer(FakePipeline([row]), ExchangeCalendar("NSE"))
+    materializer = CanonicalHistoricalFeatureMaterializer(FakePipeline([row]), ExchangeCalendar(
+        "NSE", holidays=(), source_id="fixture:official-calendar",
+        grade=CalendarGrade.VERIFIED_OFFICIAL,
+    ))
     with pytest.raises(HistoricalMaterializationError, match="invalid EOD source hash"):
         materializer.build_adjusted_bars(
             instrument, day, day, cutoff,

@@ -582,7 +582,7 @@ def _ingest_corporate_actions(args: argparse.Namespace) -> int:
 def _materialize_features(args: argparse.Namespace) -> int:
     if not (args.store_dir / "pit.duckdb").exists():
         raise ValueError(f"PIT store does not exist: {args.store_dir}")
-    if args.end_date < args.start_date:
+    if args.as_of_date < args.start_date:
         raise ValueError("--as-of-date must be on or after --start-date")
     try:
         instrument_id = UUID(args.instrument_id)
