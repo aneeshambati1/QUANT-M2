@@ -193,3 +193,54 @@ def test_batch_reconciliation_reports_unexpected_notes_and_duplicate_trade_refs(
     with pytest.raises(FeeReconciliationError, match="duplicate broker contract note"):
         reconcile_fee_batch({"TRADE-1": _expected()}, (_note(), _note()))
 
+def test_fee_schedule_review_requires_large_fully_reconciled_sample_and_never_promotes():
+    from quant_next.accounting.fee_reconciliation import (
+        reconcile_fee_batch,
+        assess_fee_schedule_for_independent_review,
+    )
+
+    expected = {f"TRADE-{index}": _expected() for index in range(100)}
+    notes = tuple(
+        BrokerContractNote(
+            broker_reference=f"BR-{index}",
+            trade_reference=f"TRADE-{index}",
+            trade_date=TRADE_DATE,
+            exchange="NSE",
+            side=FeeSide.BUY,
+            quantity=Decimal("10"),
+            price=Decimal("100"),
+            charges=_note().charges,
+            source_id="broker:monthly-contract-note",
+            source_sha256=("a" if index < 50 else "b") * 64,
+        )
+        for index in range(100)
+    )
+    batch = reconcile_fee_batch(expected, notes)
+    assessment = assess_fee_schedule_for_independent_review(batch)
+
+    assert batch.fully_reconciled is True
+    assert assessment.status == "ELIGIBLE_FOR_INDEPENDENT_REVIEW"
+    assert assessment.automatic_schedule_promotion is False
+    assert assessment.independent_review_required is True
+    assert len(assessment.reconciliation_sha256) == 64
+
+
+def test_fee_schedule_review_blocks_incomplete_or_small_reconciliation():
+    from quant_next.accounting.fee_reconciliation import (
+        reconcile_fee_batch,
+        assess_fee_schedule_for_independent_review,
+    )
+
+    batch = reconcile_fee_batch(
+        {"TRADE-1": _expected(), "TRADE-2": _expected()},
+        (_note(),),
+    )
+    assessment = assess_fee_schedule_for_independent_review(
+        batch,
+        minimum_trade_count=100,
+    )
+
+    assert assessment.status == "BLOCKED"
+    assert len(assessment.blocking_reasons) == 2
+    assert assessment.automatic_schedule_promotion is False
+
