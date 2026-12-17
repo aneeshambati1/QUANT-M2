@@ -367,7 +367,7 @@ def test_session_attempt_acknowledgement_allows_progression_without_unhalting_ri
 
 def test_failed_session_recovery_refuses_active_orders_until_explicit_cancel(tmp_path):
     from argparse import Namespace
-    from quant_next.bot.cli import _manifest_paths, _write_json_atomic, resolve_session_attempt
+    from quant_next.bot.cli import _manifest_paths, _write_json_atomic, init_paper_account, resolve_session_attempt
     from quant_next.execution.events import OrderSide, OrderType
     from quant_next.paper.trading_engine import PaperTradingEngine
 
