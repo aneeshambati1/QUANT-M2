@@ -15,6 +15,7 @@ from pathlib import Path
 
 from quant_next.paper.portfolio import PaperPortfolio, PortfolioSnapshot
 from quant_next.paper.broker import PaperBroker, PaperBrokerConfig
+from quant_next.paper.market_restrictions import MarketExecutionRestrictions
 from quant_next.evaluation.daily_mtm import DailyMTMCalculator
 from quant_next.evaluation.metrics import PerformanceMetrics
 from quant_next.execution.events import (
@@ -95,6 +96,7 @@ class PaperTradingEngine:
         self._security_volatilities: Dict[UUID, Decimal] = {}
         self._security_exchanges: Dict[UUID, str] = {}
         self._security_tick_sizes: Dict[UUID, Decimal] = {}
+        self._security_market_restrictions: Dict[UUID, MarketExecutionRestrictions] = {}
         self._order_submission_dates: Dict[UUID, date] = {}
         self._daily_results: List[TradingDayResult] = []
         self._strategy_callback: Optional[Callable] = None
@@ -203,7 +205,8 @@ class PaperTradingEngine:
                           exchanges: Optional[Dict[UUID, str]] = None,
                           tick_sizes: Optional[Dict[UUID, Decimal]] = None,
                           market_snapshot_id: Optional[str] = None,
-                          market_provenance_ref: Optional[str] = None) -> None:
+                          market_provenance_ref: Optional[str] = None,
+                          market_restrictions: Optional[Dict[UUID, MarketExecutionRestrictions]] = None) -> None:
         """Update market data for a trading day.
         
         Must be called before process_day().
@@ -232,6 +235,15 @@ class PaperTradingEngine:
             if not isinstance(security_id, UUID) or not isinstance(tick_size, Decimal) or not tick_size.is_finite() or tick_size <= 0:
                 raise ValueError("tick sizes must map instrument UUIDs to positive finite Decimals")
         self._security_tick_sizes = tick_sizes
+        restrictions = dict(market_restrictions or {})
+        if set(restrictions) - set(self._security_prices):
+            raise ValueError("market restriction map contains instruments without current prices")
+        for security_id, restriction in restrictions.items():
+            if not isinstance(security_id, UUID) or not isinstance(restriction, MarketExecutionRestrictions):
+                raise ValueError("market restrictions must map instrument UUIDs to typed restriction snapshots")
+            if restriction.trade_date != trade_date:
+                raise ValueError("market restriction date does not match market data session")
+        self._security_market_restrictions = restrictions
         self.portfolio.update_market_prices(self._security_prices, trade_date)
         if (market_snapshot_id is None) != (market_provenance_ref is None):
             raise ValueError("market snapshot ID and provenance reference must be supplied together")
@@ -350,6 +362,7 @@ class PaperTradingEngine:
                 trade_date=self._current_date,
                 exchange=self._security_exchanges.get(order.security_id),
                 tick_size=self._security_tick_sizes.get(order.security_id),
+                market_restrictions=self._security_market_restrictions.get(order.security_id),
             )
             
             if result['filled']:
@@ -363,6 +376,8 @@ class PaperTradingEngine:
                         "fee_breakdown": result.get("fee_breakdown"),
                         "tick_size_used": result.get("tick_size_used"),
                         "tick_size_source": result.get("tick_size_source"),
+                        "market_restriction_ref": result.get("market_restriction_ref"),
+                        "market_restriction_sha256": result.get("market_restriction_sha256"),
                         "execution_timestamp_basis": "daily_bar_eod_proxy",
                         "pricing_basis": "next_session_supplied_reference_bar",
                     },
