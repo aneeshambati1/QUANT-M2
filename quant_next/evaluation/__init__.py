@@ -13,6 +13,9 @@ from .evidence_registry import (
     HypothesisStatus, EvidenceGrade
 )
 from .daily_mtm import DailyMTMCalculator, DailyMTMRecord
+from .trial_ledger import (
+    SQLiteTrialLedger, TrialLedgerError, TrialLedgerCorruptionError, TrialState,
+)
 
 __all__ = [
     # Metrics
@@ -47,5 +50,9 @@ __all__ = [
     
     # MTM
     'DailyMTMCalculator',
-    'DailyMTMRecord'
+    'DailyMTMRecord',
+    'SQLiteTrialLedger',
+    'TrialLedgerError',
+    'TrialLedgerCorruptionError',
+    'TrialState'
 ]
