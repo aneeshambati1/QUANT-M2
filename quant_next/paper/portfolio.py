@@ -290,7 +290,11 @@ class PaperPortfolio:
         )
 
         if not auth.authorized or auth.approved_quantity <= 0 or auth.approved_quantity > quantity:
-            self.order_manager.reject_order(order_id, reason=f"Risk rejection: {auth.reason}")
+            self.order_manager.reject_order(
+                order_id,
+                reason=f"Risk rejection: {auth.reason}",
+                rejected_at=submitted_at,
+            )
             logger.warning("Order %s rejected by risk: %s", order_id, auth.reason)
             return None
 
@@ -326,7 +330,8 @@ class PaperPortfolio:
                 else:
                     self.order_manager.reject_order(
                         replacement_id,
-                        reason=f"Risk revalidation failed: {replacement_auth.reason}"
+                        reason=f"Risk revalidation failed: {replacement_auth.reason}",
+                        rejected_at=submitted_at,
                     )
                 logger.error("Clipped order %s failed replacement revalidation", order_id)
                 return None
