@@ -120,7 +120,7 @@ class RotationFamily(DiscoveryFamily):
                 logger.warning("Skipping %s rotation signal: no canonical PIT instrument ID", sym)
                 continue
             signals.append(DiscoverySignal(
-                signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, f"{cfg.disc}:{sec}"),
+                signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, f"sector_rotation:{sec}"),
                 security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
