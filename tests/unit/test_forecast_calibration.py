@@ -10,7 +10,7 @@ from quant_next.evaluation.forecast_calibration import (
 )
 
 
-def _observation(day, realized, expected=None):
+def _observation(day, realized, expected=None, *, horizon_sessions=21, model_version="calibration-fixture-v1"):
     start = date(2025, 1, day)
     return ForecastCalibrationObservation(
         forecast_date=start,
@@ -22,6 +22,8 @@ def _observation(day, realized, expected=None):
             Decimal("0.05"), Decimal("0.10"),
         ),
         realized_return=Decimal(realized),
+        horizon_sessions=horizon_sessions,
+        model_version=model_version,
     )
 
 
@@ -60,7 +62,7 @@ def test_forecast_calibration_rejects_invalid_quantiles_and_outcomes():
         ForecastCalibrationObservation(
             date(2025, 1, 1), date(2025, 1, 22), Decimal("0"), Decimal("0.5"),
             (Decimal("-0.1"), Decimal("0"), Decimal("-0.01"), Decimal("0.1"), Decimal("0.2")),
-            Decimal("0"),
+            Decimal("0"), 21, "calibration-fixture-v1",
         )
     with pytest.raises(ValueError, match="must follow"):
         ForecastCalibrationObservation(
@@ -73,3 +75,22 @@ def test_forecast_calibration_rejects_invalid_quantiles_and_outcomes():
 def test_forecast_calibration_requires_nonempty_data_and_separate_approval():
     with pytest.raises(ValueError, match="at least one"):
         evaluate_forecast_calibration([], training_cutoff=date(2024, 12, 31))
+
+def test_forecast_calibration_rejects_mixed_horizons_or_model_versions():
+    rows = (
+        _observation(1, "0.02"),
+        _observation(2, "-0.01", horizon_sessions=63),
+    )
+    with pytest.raises(ValueError, match="single horizon and model version"):
+        evaluate_forecast_calibration(
+            rows, training_cutoff=date(2024, 12, 31)
+        )
+
+    rows = (
+        _observation(1, "0.02"),
+        _observation(2, "-0.01", model_version="other-model"),
+    )
+    with pytest.raises(ValueError, match="single horizon and model version"):
+        evaluate_forecast_calibration(
+            rows, training_cutoff=date(2024, 12, 31)
+        )
