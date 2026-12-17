@@ -236,3 +236,52 @@ def test_accepted_disposals_project_pnl_without_disposing_again():
     assert ledger.get_total_position(security_id) == Decimal("0")
     assert len(ledger._disposals) == 1
     assert len(pnl.get_closed_trades()) == 1
+
+
+def test_tax_pnl_rejects_non_finite_constructor_and_trade_values():
+    with pytest.raises(ValueError, match="total_income_excluding_cg must be a finite Decimal"):
+        TaxAwarePnLComputer(total_income_excluding_cg=Decimal("NaN"))
+    with pytest.raises(ValueError, match="surcharge_rate must be a finite Decimal"):
+        TaxAwarePnLComputer(surcharge_rate=Decimal("Infinity"))
+
+    pnl = TaxAwarePnLComputer()
+    with pytest.raises(ValueError, match="price_per_share must be a positive finite Decimal"):
+        pnl.record_buy("REL", date(2024, 1, 1), 10, Decimal("NaN"))
+    with pytest.raises(ValueError, match="quantity must be a positive integer"):
+        pnl.record_buy("REL", date(2024, 1, 1), True, Decimal("100"))
+    with pytest.raises(ValueError, match="fmv_on_grandfathering must be a finite non-negative Decimal"):
+        pnl.record_buy(
+            "REL", date(2017, 1, 2), 10, Decimal("100"),
+            fmv_on_grandfathering=Decimal("Infinity"),
+        )
+    with pytest.raises(ValueError, match="price_per_share must be a positive finite Decimal"):
+        pnl.record_sell("REL", date(2024, 7, 1), 10, Decimal("NaN"))
+    assert pnl.ledger._lots == {}
+    assert pnl.ledger._disposals == []
+
+
+def test_accepted_disposal_projection_does_not_partially_publish_fy_state():
+    from dataclasses import replace
+    from uuid import uuid4
+    from quant_next.accounting.tax_lots import TaxLotLedger
+
+    ledger = TaxLotLedger()
+    security_id = uuid4()
+    ledger.acquire(
+        security_id, date(2024, 1, 1), Decimal("100"), Decimal("20"),
+        reference_id="accepted-buy-atomic",
+    )
+    disposals = ledger.dispose(
+        security_id, date(2024, 7, 1), Decimal("20"), Decimal("120"),
+        reference_id="accepted-sell-atomic",
+    )
+    invalid_second = replace(disposals[0], proceeds_per_unit=Decimal("121"))
+    pnl = TaxAwarePnLComputer(tax_lot_ledger=ledger)
+
+    with pytest.raises(ValueError, match="does not match fill"):
+        pnl.record_accepted_disposals(
+            "REL", date(2024, 7, 1), Decimal("20"), Decimal("120"),
+            (disposals[0], invalid_second),
+        )
+    assert pnl.fy_ltcg_gains == Decimal("0")
+    assert pnl.get_closed_trades() == []
