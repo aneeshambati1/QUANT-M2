@@ -102,6 +102,12 @@ class ExtendedCorporateAction:
             value = getattr(self, field_name)
             if value is not None and type(value) is not date:
                 raise TypeError(f"{field_name} must be datetime.date or None")
+        if (
+            self.ex_date is not None
+            and self.record_date is not None
+            and self.record_date < self.ex_date
+        ):
+            raise ValueError("record_date must be on or after ex_date")
         for field_name in (
             "successor_isin", "successor_instrument_id",
             "predecessor_instrument_id", "source_url", "source_hash",
