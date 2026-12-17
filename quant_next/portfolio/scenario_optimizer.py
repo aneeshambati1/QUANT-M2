@@ -91,10 +91,17 @@ class JointReturnScenario:
                 )
         object.__setattr__(self, "instrument_returns", MappingProxyType(returns))
 
-        cash_path = tuple(self.path_cash_returns)
-        instrument_path = tuple(
-            MappingProxyType(dict(row)) for row in self.path_instrument_returns
-        )
+        if not isinstance(self.path_cash_returns, tuple):
+            raise TypeError("path_cash_returns must be a tuple")
+        if not isinstance(self.path_instrument_returns, tuple):
+            raise TypeError("path_instrument_returns must be a tuple")
+        cash_path = self.path_cash_returns
+        instrument_rows = []
+        for index, row in enumerate(self.path_instrument_returns):
+            if not isinstance(row, Mapping):
+                raise TypeError(f"path_instrument_returns[{index}] must be a mapping")
+            instrument_rows.append(MappingProxyType(dict(row)))
+        instrument_path = tuple(instrument_rows)
         if bool(cash_path) != bool(instrument_path):
             raise ValueError("cash and instrument paths must be supplied together")
         if len(cash_path) != len(instrument_path):
@@ -148,16 +155,26 @@ class JointScenarioSet:
     def __post_init__(self) -> None:
         if not isinstance(self.scenario_set_id, UUID):
             raise TypeError("scenario_set_id must be a UUID")
-        if not isinstance(self.cutoff_at, datetime) or self.cutoff_at.tzinfo is None or self.cutoff_at.utcoffset() is None:
-            raise ValueError("scenario cutoff_at must be timezone-aware")
+        if (
+            not isinstance(self.cutoff_at, datetime)
+            or self.cutoff_at.tzinfo is None
+            or self.cutoff_at.utcoffset() is None
+        ):
+            raise ValueError("scenario cutoff_at must be a timezone-aware datetime")
         if isinstance(self.horizon_sessions, bool) or not isinstance(self.horizon_sessions, int) or self.horizon_sessions <= 0:
             raise ValueError("scenario horizon_sessions must be a positive integer")
         if not isinstance(self.generator_version, str) or not self.generator_version.strip():
             raise ValueError("scenario generator_version is required")
         if not isinstance(self.provenance_ref, str) or not self.provenance_ref.strip():
             raise ValueError("scenario provenance_ref is required")
+        if not isinstance(self.generator_version, str) or not self.generator_version.strip():
+            raise ValueError("scenario generator_version is required")
+        if not isinstance(self.provenance_ref, str) or not self.provenance_ref.strip():
+            raise ValueError("scenario provenance_ref is required")
         if not isinstance(self.scenarios, tuple) or not self.scenarios:
             raise ValueError("scenarios must be a non-empty tuple")
+        if any(not isinstance(scenario, JointReturnScenario) for scenario in self.scenarios):
+            raise TypeError("scenarios must contain JointReturnScenario values")
         ids = [scenario.scenario_id for scenario in self.scenarios]
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate scenario IDs are not allowed")
@@ -318,7 +335,13 @@ class ScenarioPortfolioOptimizer:
         scenarios: JointScenarioSet,
     ) -> ScenarioOptimizationResult:
         """Optimize all candidates and incumbents together against cash."""
-        items = tuple(sorted(candidates, key=lambda item: str(item.instrument_id)))
+        if not isinstance(scenarios, JointScenarioSet):
+            raise TypeError("scenarios must be a JointScenarioSet")
+        if not isinstance(candidates, (tuple, list)):
+            raise TypeError("candidates must be a tuple or list of PortfolioCandidate values")
+        if any(not isinstance(item, PortfolioCandidate) for item in candidates):
+            raise TypeError("candidates must contain PortfolioCandidate values")
+        items = tuple(sorted(candidates, key=lambda item: item.instrument_id.hex))
         if len({item.instrument_id for item in items}) != len(items):
             raise ValueError("duplicate instrument IDs in portfolio candidates")
 
