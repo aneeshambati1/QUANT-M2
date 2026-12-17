@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 
@@ -21,6 +21,8 @@ class MarketExecutionRestrictions:
     sell_allowed: bool
     source_ref: str
     source_sha256: str
+    public_available_at: datetime
+    system_ingested_at: datetime
     lower_price_band: Optional[Decimal] = None
     upper_price_band: Optional[Decimal] = None
     auction_only: bool = False
@@ -43,6 +45,16 @@ class MarketExecutionRestrictions:
             raise ValueError("source_ref is required")
         if not isinstance(self.source_sha256, str) or not _SHA256.fullmatch(self.source_sha256):
             raise ValueError("source_sha256 must be a lowercase SHA-256 digest")
+        for name, value in (
+            ("public_available_at", self.public_available_at),
+            ("system_ingested_at", self.system_ingested_at),
+        ):
+            if (
+                not isinstance(value, datetime)
+                or value.tzinfo is None
+                or value.utcoffset() is None
+            ):
+                raise ValueError(f"{name} must be a timezone-aware datetime")
         for name, value in (
             ("lower_price_band", self.lower_price_band),
             ("upper_price_band", self.upper_price_band),
