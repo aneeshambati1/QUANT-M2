@@ -112,8 +112,14 @@ class CorporateActionEvent:
 
     @property
     def price_adjustment_factor(self) -> Decimal:
+        """Historical-price multiplier for a corporate action.
+
+        Split ratios are expressed as new shares per old share (2:1 is 2/1),
+        so historical prices move by the reciprocal. Bonus ratios are bonus
+        shares per existing share (1:1 halves the old price).
+        """
         if self.action_type == "SPLIT":
-            return Decimal(self.ratio_numerator) / Decimal(self.ratio_denominator)
+            return Decimal(self.ratio_denominator) / Decimal(self.ratio_numerator)
         if self.action_type == "BONUS":
             # numerator/denominator is bonus shares granted per existing share.
             # Price is diluted by the total post-bonus share count.
