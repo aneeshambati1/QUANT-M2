@@ -176,6 +176,123 @@ forecasts must have publication/ingestion timestamps no later than the
 decision cutoff. The hash and grade are provenance fields, not independent
 proof that a supplied calendar is official or complete.
 
+## Raw EOD to PIT feature preparation
+
+The canonical raw-data layer now has an operator-driven path into adjusted
+bars and per-session point-in-time features. It is deliberately split into
+three reviewed inputs. It does not download or license exchange data.
+
+### 1. Ingest EOD with publication evidence
+
+Register the exact source for `eod_ohlcv` and `backtest` use first. For each
+file date, the optional publication-evidence CSV has exactly these columns:
+
+~~~csv
+trade_date,public_available_at
+2024-01-02,2024-01-02T19:00:00+05:30
+2024-01-03,2024-01-03T19:00:00+05:30
+~~~
+
+Then run the local importer:
+
+~~~bash
+quant-m2-data ingest-local \
+  --exchange NSE \
+  --directory data/nse_bhavcopy \
+  --start-date 2024-01-02 \
+  --end-date 2024-01-03 \
+  --store-dir data/pit \
+  --license-tag OPERATOR_SUPPLIED \
+  --confirm-authorized-use \
+  --permission-cutoff 2026-12-18T01:00:00+00:00 \
+  --use backtest \
+  --publication-evidence-csv data/nse-publication-evidence.csv \
+  --output reports/nse-ingestion.json
+~~~
+
+The evidence CSV is raw-archived and its SHA-256 is attached to each EOD row.
+Rows without a dated evidence entry stay `availability_uncertain=true`.
+Without the evidence CSV, the provider's 19:00 IST default is a conservative
+approximation and cannot be used in `historical_public` materialization.
+The file's content hash and operator-supplied timestamp do not independently
+prove that the source is authentic or that redistribution/backtest rights exist.
+
+### 2. Ingest corporate-action revisions
+
+Register a separate source for `corporate_actions` and `backtest` use. The
+operator-supplied JSON file must be a non-empty array. Each item identifies
+the canonical instrument UUID, action ID and revision, source URL, source
+timestamps, action type and terms. A 2:1 split uses
+`ratio_numerator=2`, `ratio_denominator=1`. Publication certainty defaults
+to uncertain; explicitly setting `availability_uncertain: false` opts into
+historical-public use and should only be done when the supplied source record
+supports that timestamp.
+
+~~~bash
+quant-m2-data ingest-corporate-actions \
+  --store-dir data/pit \
+  --exchange NSE \
+  --source-id nse_corporate_actions \
+  --actions-json data/corporate-actions.json \
+  --permission-cutoff 2026-12-18T01:00:00+00:00 \
+  --use backtest \
+  --output reports/corporate-action-ingestion.json
+~~~
+
+Action revisions are persisted immutably. Source permission is re-authorized
+when the PIT timeline is loaded for materialization. Split/bonus adjustments
+are supported. Dividend/rights adjustment requires the previous exchange
+session's raw close. Merger/demerger continuity is rejected until successor
+series and valuation handling is implemented; it is not guessed.
+
+### 3. Materialize one instrument's PIT features
+
+Provide a holiday CSV with a `holiday_date` column for the exchange calendar:
+
+~~~csv
+holiday_date
+2024-03-08
+2024-03-25
+~~~
+
+The following command builds adjusted bars and the five current feature
+families for one instrument at the requested decision cutoff:
+
+~~~bash
+quant-m2-data materialize-features \
+  --store-dir data/pit \
+  --exchange NSE \
+  --instrument-id 00000000-0000-0000-0000-000000000001 \
+  --series EQ \
+  --currency INR \
+  --start-date 2023-01-02 \
+  --as-of-date 2024-01-02 \
+  --decision-cutoff 2024-01-02T20:00:00+05:30 \
+  --permission-cutoff 2026-12-18T01:00:00+00:00 \
+  --mode historical_public \
+  --use backtest \
+  --calendar-holidays-csv data/nse-holidays.csv \
+  --calendar-source-id nse_calendar_2024 \
+  --calendar-grade verified_official \
+  --output reports/pit-features.json
+~~~
+
+Strict mode requires a verified-official calendar grade and one eligible EOD
+bar per exchange session in the requested interval. The grade is supplied by
+the operator; the CLI does not authenticate the calendar or its issuer.
+`historical_public` excludes uncertain EOD/action timestamps and requires
+publication-evidence hashes. `system_replay` instead uses the actual local
+ingestion clock, which is suitable for replaying what this installation
+possessed at a given time. These clocks must not be mixed.
+
+The current materializer computes `momentum_12_1`,
+`short_term_reversal_1m`, `realized_volatility_63`,
+`average_daily_turnover_20`, and `price_vs_sma_50`, and stores the feature
+revisions in the PIT feature store. It does **not** yet train or approve the
+distributional forecaster, construct benchmark/return panels, compute the
+full tax-on-sale estimates, or produce the multi-security prepared-session
+bundle consumed by `quant-m2-backtest`.
+
 ## What is still upstream
 
 The canonical command runs already materialized PIT sessions; it does not
@@ -194,11 +311,13 @@ historical simulation, data preparation must provide:
   label matured before the relevant training/evaluation cutoff.
 - Tax-on-sale estimates and their effective-dated source/policy evidence.
 
-The current local EOD importer archives and ingests raw bars; it does not
-automatically build all of these. CanonicalHistoricalPipeline explicitly
-returns raw closes and does not apply corporate-action adjustments. The
-feature/forecast pipeline and complete canonical-session materializer are
-therefore still upstream work.
+The local importer archives raw EOD bars and the PIT materializer can now
+produce per-instrument adjusted bars and feature snapshots when the required
+publication evidence, corporate actions, and reviewed exchange calendar are
+supplied. CanonicalHistoricalPipeline's raw query APIs remain raw-price APIs;
+adjustment is performed by the separate PIT materializer. The multi-instrument
+forecast-to-prepared-session pipeline, benchmarks/return panels, and complete
+tax inputs remain upstream work.
 
 The default broker fee setup is marked unverified. The simulation assumes
 zero-yield idle cash and the result excludes final statutory capital-gains-tax
