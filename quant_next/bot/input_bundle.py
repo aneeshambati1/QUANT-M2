@@ -67,16 +67,43 @@ def _decimal(value: Any, label: str) -> Decimal:
     return result
 
 
+def _integer(value: Any, label: str, *, minimum: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise PaperBundleError(f"{label} must be an integer")
+    if minimum is not None and value < minimum:
+        raise PaperBundleError(f"{label} must be at least {minimum}")
+    return value
+
+
+def _boolean(value: Any, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise PaperBundleError(f"{label} must be a boolean")
+    return value
+
+
+def _string(value: Any, label: str, *, non_empty: bool = True) -> str:
+    if not isinstance(value, str):
+        raise PaperBundleError(f"{label} must be a string")
+    result = value.strip()
+    if non_empty and not result:
+        raise PaperBundleError(f"{label} must be a non-empty string")
+    return result
+
+
 def _date(value: Any, label: str) -> date:
+    if not isinstance(value, str):
+        raise PaperBundleError(f"{label} must be an ISO date (YYYY-MM-DD)")
     try:
-        return date.fromisoformat(str(value))
+        return date.fromisoformat(value)
     except (TypeError, ValueError) as exc:
         raise PaperBundleError(f"{label} must be an ISO date (YYYY-MM-DD)") from exc
 
 
 def _datetime(value: Any, label: str) -> datetime:
+    if not isinstance(value, str):
+        raise PaperBundleError(f"{label} must be an ISO-8601 timestamp")
     try:
-        result = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except (TypeError, ValueError) as exc:
         raise PaperBundleError(f"{label} must be an ISO-8601 timestamp") from exc
     if result.tzinfo is None or result.utcoffset() is None:
@@ -85,8 +112,10 @@ def _datetime(value: Any, label: str) -> datetime:
 
 
 def _uuid(value: Any, label: str) -> UUID:
+    if not isinstance(value, str):
+        raise PaperBundleError(f"{label} must be a UUID string")
     try:
-        return UUID(str(value))
+        return UUID(value)
     except (TypeError, ValueError, AttributeError) as exc:
         raise PaperBundleError(f"{label} must be a UUID") from exc
 
@@ -102,13 +131,13 @@ def _parse_quote(raw: Any, index: int) -> PaperMarketQuote:
     obj = _mapping(raw, label)
     return PaperMarketQuote(
         security_id=_uuid(_required(obj, "security_id", label), f"{label}.security_id"),
-        symbol=str(_required(obj, "symbol", label)),
-        exchange=str(_required(obj, "exchange", label)),
+        symbol=_string(_required(obj, "symbol", label), f"{label}.symbol"),
+        exchange=_string(_required(obj, "exchange", label), f"{label}.exchange"),
         timestamp=_datetime(_required(obj, "timestamp", label), f"{label}.timestamp"),
         last_price=_decimal(_required(obj, "last_price", label), f"{label}.last_price"),
         bid=_decimal(_required(obj, "bid", label), f"{label}.bid"),
         ask=_decimal(_required(obj, "ask", label), f"{label}.ask"),
-        volume=int(_required(obj, "volume", label)),
+        volume=_integer(_required(obj, "volume", label), f"{label}.volume", minimum=1),
         volatility=_decimal(_required(obj, "volatility", label), f"{label}.volatility"),
         tick_size=_decimal(obj.get("tick_size", "0.05"), f"{label}.tick_size"),
     )
@@ -119,9 +148,9 @@ def _parse_calibration(raw: Any, label: str):
         return None
     obj = _mapping(raw, label)
     return CalibrationMetrics(
-        sample_count=int(_required(obj, "sample_count", label)),
-        calibrated=bool(_required(obj, "calibrated", label)),
-        method=str(_required(obj, "method", label)),
+        sample_count=_integer(_required(obj, "sample_count", label), f"{label}.sample_count", minimum=0),
+        calibrated=_boolean(_required(obj, "calibrated", label), f"{label}.calibrated"),
+        method=_string(_required(obj, "method", label), f"{label}.method"),
         training_cutoff=_date(_required(obj, "training_cutoff", label), f"{label}.training_cutoff"),
         evaluation_start=_date(_required(obj, "evaluation_start", label), f"{label}.evaluation_start"),
         evaluation_end=_date(_required(obj, "evaluation_end", label), f"{label}.evaluation_end"),
@@ -172,7 +201,7 @@ def _parse_horizon(raw: Any, index: int, forecast_label: str) -> HorizonForecast
         for i, point in enumerate(_list(_required(obj, "quantiles", label), f"{label}.quantiles"))
     )
     return HorizonForecast(
-        horizon_sessions=int(_required(obj, "horizon_sessions", label)),
+        horizon_sessions=_integer(_required(obj, "horizon_sessions", label), f"{label}.horizon_sessions", minimum=1),
         expected_return=_decimal(_required(obj, "expected_return", label), f"{label}.expected_return"),
         median_return=_decimal(_required(obj, "median_return", label), f"{label}.median_return"),
         quantiles=quantiles,
@@ -205,8 +234,8 @@ def _parse_forecast(raw: Any, index: int) -> DistributionalForecast:
     forecast_values = dict(
         instrument_id=_uuid(_required(obj, "instrument_id", label), f"{label}.instrument_id"),
         cutoff_at=_datetime(_required(obj, "cutoff_at", label), f"{label}.cutoff_at"),
-        model_version=str(_required(obj, "model_version", label)),
-        feature_version=str(_required(obj, "feature_version", label)),
+        model_version=_string(_required(obj, "model_version", label), f"{label}.model_version"),
+        feature_version=_string(_required(obj, "feature_version", label), f"{label}.feature_version"),
         snapshot_id=_uuid(_required(obj, "snapshot_id", label), f"{label}.snapshot_id"),
         data_grade=grade,
         out_of_distribution_score=_decimal(
@@ -218,7 +247,10 @@ def _parse_forecast(raw: Any, index: int) -> DistributionalForecast:
             f"{label}.estimated_round_trip_cost",
         ),
         horizons=horizons,
-        invalidation_triggers=tuple(str(x) for x in obj.get("invalidation_triggers", [])),
+        invalidation_triggers=tuple(
+            _string(item, f"{label}.invalidation_triggers[{i}]")
+            for i, item in enumerate(_list(obj.get("invalidation_triggers", []), f"{label}.invalidation_triggers"))
+        ),
     )
     if obj.get("forecast_id") is not None:
         forecast_values["forecast_id"] = _uuid(obj["forecast_id"], f"{label}.forecast_id")
@@ -253,7 +285,7 @@ def _parse_panel(raw: Any) -> PITHistoricalReturnPanel:
     return PITHistoricalReturnPanel(
         snapshot_id=_uuid(_required(obj, "snapshot_id", label), f"{label}.snapshot_id"),
         cutoff_at=_datetime(_required(obj, "cutoff_at", label), f"{label}.cutoff_at"),
-        provenance_ref=str(_required(obj, "provenance_ref", label)),
+        provenance_ref=_string(_required(obj, "provenance_ref", label), f"{label}.provenance_ref"),
         instrument_ids=instrument_ids,
         observations=tuple(observations),
     )
@@ -272,9 +304,9 @@ def load_paper_cycle_bundle(path: str | Path) -> PaperCycleBundle:
         ) from exc
 
     obj = _mapping(raw, "bundle")
-    if int(_required(obj, "schema_version", "bundle")) != 1:
+    if _integer(_required(obj, "schema_version", "bundle"), "bundle.schema_version", minimum=1) != 1:
         raise PaperBundleError("unsupported bundle schema_version; expected 1")
-    exchange = str(_required(obj, "exchange", "bundle")).strip().upper()
+    exchange = _string(_required(obj, "exchange", "bundle"), "bundle.exchange").upper()
     if exchange not in {"NSE", "BSE"}:
         raise PaperBundleError("exchange must be NSE or BSE")
     as_of = _datetime(_required(obj, "as_of", "bundle"), "bundle.as_of")
@@ -290,7 +322,7 @@ def load_paper_cycle_bundle(path: str | Path) -> PaperCycleBundle:
     sectors_raw = _mapping(obj.get("sectors", {}), "bundle.sectors")
     tax_raw = _mapping(obj.get("tax_cost_rate_on_sales", {}), "bundle.tax_cost_rate_on_sales")
     sectors = {
-        _uuid(key, "bundle.sectors key"): str(value)
+        _uuid(key, "bundle.sectors key"): _string(value, f"bundle.sectors[{key}]")
         for key, value in sectors_raw.items()
     }
     taxes = {
