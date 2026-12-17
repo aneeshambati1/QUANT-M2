@@ -24,6 +24,7 @@ from quant_next.portfolio.scenario_generation import (
     HistoricalReturnObservation,
     PITHistoricalReturnPanel,
 )
+from quant_next.market_state.axes import AxisEstimate, MarketStateAxes
 
 
 class PaperBundleError(ValueError):
@@ -39,6 +40,7 @@ class PaperCycleBundle:
     return_panel: PITHistoricalReturnPanel
     sector_by_security: Mapping[UUID, str]
     tax_cost_rate_on_sales: Mapping[UUID, Decimal]
+    market_state_axes: MarketStateAxes | None = None
     bundle_sha256: str = ""
 
 
@@ -345,6 +347,76 @@ def _parse_panel(raw: Any) -> PITHistoricalReturnPanel:
     )
 
 
+def _parse_axis_estimate(raw: Any, label: str) -> AxisEstimate:
+    obj = _mapping(raw, label)
+    value = None if obj.get("value") is None else _decimal(obj["value"], f"{label}.value")
+    flags = tuple(
+        _string(item, f"{label}.quality_flags[{index}]")
+        for index, item in enumerate(
+            _list(obj.get("quality_flags", []), f"{label}.quality_flags")
+        )
+    )
+    components_raw = _mapping(obj.get("components", {}), f"{label}.components")
+    components = tuple(
+        (
+            _string(name, f"{label}.components key"),
+            _decimal(component, f"{label}.components[{name}]"),
+        )
+        for name, component in sorted(components_raw.items())
+    )
+    try:
+        return AxisEstimate(
+            value=value,
+            uncertainty=_decimal(
+                _required(obj, "uncertainty", label), f"{label}.uncertainty"
+            ),
+            sample_count=_integer(
+                _required(obj, "sample_count", label),
+                f"{label}.sample_count",
+                minimum=0,
+            ),
+            quality_flags=flags,
+            components=components,
+        )
+    except (TypeError, ValueError) as exc:
+        raise PaperBundleError(f"{label}: {exc}") from exc
+
+
+def _parse_market_state_axes(raw: Any) -> MarketStateAxes | None:
+    if raw is None:
+        return None
+    label = "market_state_axes"
+    obj = _mapping(raw, label)
+    snapshot_id = obj.get("input_snapshot_id")
+    if snapshot_id is not None:
+        snapshot_id = _string(snapshot_id, f"{label}.input_snapshot_id")
+    try:
+        return MarketStateAxes(
+            as_of=_date(_required(obj, "as_of", label), f"{label}.as_of"),
+            knowledge_cutoff=_datetime(
+                _required(obj, "knowledge_cutoff", label),
+                f"{label}.knowledge_cutoff",
+            ),
+            version=_string(_required(obj, "version", label), f"{label}.version"),
+            trend_breadth=_parse_axis_estimate(
+                _required(obj, "trend_breadth", label), f"{label}.trend_breadth"
+            ),
+            vol_stress=_parse_axis_estimate(
+                _required(obj, "vol_stress", label), f"{label}.vol_stress"
+            ),
+            dispersion_corr=_parse_axis_estimate(
+                _required(obj, "dispersion_corr", label), f"{label}.dispersion_corr"
+            ),
+            liquidity_surveillance=_parse_axis_estimate(
+                _required(obj, "liquidity_surveillance", label),
+                f"{label}.liquidity_surveillance",
+            ),
+            input_snapshot_id=snapshot_id,
+        )
+    except (TypeError, ValueError) as exc:
+        raise PaperBundleError(f"{label}: {exc}") from exc
+
+
 def load_paper_cycle_bundle(path: str | Path) -> PaperCycleBundle:
     """Read and validate a JSON bundle prepared by the licensed data/model layer."""
     bundle_path = Path(path)
@@ -377,6 +449,17 @@ def parse_paper_cycle_bundle(raw: Any) -> PaperCycleBundle:
         for i, item in enumerate(_list(_required(obj, "forecasts", "bundle"), "bundle.forecasts"))
     )
     panel = _parse_panel(_required(obj, "return_panel", "bundle"))
+    market_state_axes = _parse_market_state_axes(obj.get("market_state_axes"))
+    if market_state_axes is not None:
+        if market_state_axes.as_of != as_of.date():
+            raise PaperBundleError("market_state_axes.as_of must match bundle.as_of date")
+        if market_state_axes.knowledge_cutoff > panel.cutoff_at:
+            raise PaperBundleError("market_state_axes.knowledge_cutoff cannot exceed return_panel.cutoff_at")
+        if (
+            market_state_axes.input_snapshot_id is not None
+            and market_state_axes.input_snapshot_id != str(panel.snapshot_id)
+        ):
+            raise PaperBundleError("market_state_axes.input_snapshot_id must match return_panel.snapshot_id")
     sectors_raw = _mapping(obj.get("sectors", {}), "bundle.sectors")
     tax_raw = _mapping(obj.get("tax_cost_rate_on_sales", {}), "bundle.tax_cost_rate_on_sales")
     sectors = {
@@ -413,5 +496,6 @@ def parse_paper_cycle_bundle(raw: Any) -> PaperCycleBundle:
         return_panel=panel,
         sector_by_security=sectors,
         tax_cost_rate_on_sales=taxes,
+        market_state_axes=market_state_axes,
         bundle_sha256=bundle_sha256,
     )
