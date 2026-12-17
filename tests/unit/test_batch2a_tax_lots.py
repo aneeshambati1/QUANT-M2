@@ -660,3 +660,45 @@ def test_demerger_reference_restore_is_atomic_across_multiple_records():
         })
     assert fresh.demerger_action_references() == {}
     assert fresh._durable_dedup_acknowledged is False
+
+
+def test_split_api_rejects_boolean_ratios_and_non_string_action_ids():
+    ledger = TaxLotLedger()
+    security_id = uuid4()
+    ledger.acquire(security_id, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+    with pytest.raises(TaxLotError, match="positive integers"):
+        ledger.adjust_for_split(security_id, True, 1, "split-bool")
+    with pytest.raises(TaxLotError, match="action_id must be a non-empty string"):
+        ledger.adjust_for_split(security_id, 2, 1, 123)
+    assert ledger.get_total_position(security_id) == Decimal("10")
+    assert ledger.applied_corporate_actions() == {}
+
+
+def test_split_transformation_is_atomic_when_any_lot_cannot_be_represented(monkeypatch):
+    import quant_next.accounting.tax_lots as tax_lots_module
+
+    ledger = TaxLotLedger()
+    security_id = uuid4()
+    first = ledger.acquire(
+        security_id, date(2024, 1, 1), Decimal("100"), Decimal("10")
+    )
+    second = ledger.acquire(
+        security_id, date(2024, 1, 2), Decimal("200"), Decimal("5")
+    )
+    original_replace = tax_lots_module.replace
+    calls = {"count": 0}
+
+    def fail_on_second_lot(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise ArithmeticError("synthetic precision failure")
+        return original_replace(*args, **kwargs)
+
+    monkeypatch.setattr(tax_lots_module, "replace", fail_on_second_lot)
+    with pytest.raises(TaxLotError, match="invalid financial state"):
+        ledger.adjust_for_split(security_id, 2, 1, "split-atomic")
+
+    monkeypatch.setattr(tax_lots_module, "replace", original_replace)
+    assert ledger._lots[first.lot_id].quantity == Decimal("10")
+    assert ledger._lots[second.lot_id].quantity == Decimal("5")
+    assert ledger.applied_corporate_actions() == {}
