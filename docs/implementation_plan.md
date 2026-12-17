@@ -2,8 +2,8 @@
 
 **Status:** approved for phased implementation on 16 December 2026; each phase remains gated by its acceptance criteria.  
 **Repository review:** 17 December 2026.  
-**Latest code-tested application head observed:** abf6bb7dadd22ab1d39895af1f0637a96e27ab59.  
-**Latest full regression evidence observed:** 1,575 passed, 1 skipped; critical risk/execution CI 81 passed (push run `50088706631`).
+**Latest code-tested application head observed:** 79aa4d5d1377e0dd767dd3dcd0f819b91ae08950.  
+**Latest full regression evidence observed:** 1,587 passed, 1 skipped; critical risk/execution CI 83 passed (push run `50092389146`).
 **Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
 
 This plan turns the target architecture into an ordered programme. It separates
@@ -16,7 +16,7 @@ research/paper-only throughout this plan.
 
 This is the current verified state, not a declaration that the target programme
 is complete. The latest application-code head has a green full suite and
-critical-safety suite. Pending-sell reservation, fail-closed historical NAV quantities, effective-dated accruals, exchange-local fill-date conversion, strict order creation and broker-fill validation, strict paper-order/risk-boundary validation, orphan fill-override rejection, opening-snapshot date/history validation, unsettled-payable NAV reconciliation, read-only point-in-time cash projections, and first-paper-account preflight are included in this evidence. Pending sell reservations and fail-closed historical NAV quantity selection are included in this evidence. CI evidence applies to the exact code-tested commit
+critical-safety suite. Pending-sell reservation, fail-closed historical NAV quantities, effective-dated accruals, exchange-local fill-date conversion, strict order creation and broker-fill validation, EventStore-enforced submitted-state and chronological lifecycle transitions, strict paper-order/risk-boundary validation, orphan fill-override rejection, opening-snapshot date/history validation, unsettled-payable NAV reconciliation, read-only point-in-time cash projections, same-session return availability cutoffs, validated market-state axis contracts, optimizer input validation, and first-paper-account preflight are included in this evidence. CI evidence applies to the exact code-tested commit
 listed above. The current head also repairs opening-account snapshot validation
 and rejects future exchange-session bars even when their fact effective clock is
 incorrectly backdated.
