@@ -13,6 +13,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import Iterable, Mapping, Optional, Tuple
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from quant_next.execution.events import FillReceivedEvent, OrderSide
 
@@ -153,14 +154,23 @@ class PositionHistory:
         coverage_verified: bool,
         trade_dates_by_fill_id: Optional[Mapping[UUID, date]] = None,
         opening_positions: Optional[Mapping[UUID, Decimal]] = None,
+        session_timezone: str = "Asia/Kolkata",
     ) -> "PositionHistory":
         """Build fill rows from the execution event store.
 
         A broker-confirmed trade-date override may be supplied by fill ID.
-        Without it, the event timestamp's calendar date is used; timezone-aware
-        timestamps are required and the conversion policy remains explicit.
+        Otherwise, timezone-aware event timestamps are converted into the
+        configured exchange session timezone (Asia/Kolkata by default) before
+        deriving the trade date. Naive timestamps require an explicit override.
         """
         overrides = dict(trade_dates_by_fill_id or {})
+        if not isinstance(session_timezone, str) or not session_timezone.strip():
+            raise ValueError("session_timezone must be a non-empty IANA timezone")
+        exchange_timezone = ZoneInfo(session_timezone)
+        if any(not isinstance(fill_id, UUID) for fill_id in overrides):
+            raise TypeError("trade-date override keys must be fill UUIDs")
+        if any(type(day) is not date for day in overrides.values()):
+            raise TypeError("trade-date overrides must be datetime.date values")
         fills = []
         for event in event_store.get_all_events():
             if not isinstance(event, FillReceivedEvent):
@@ -171,12 +181,19 @@ class PositionHistory:
                     f"execution fill {event.fill_id} has no order-side metadata"
                 )
             timestamp = event.timestamp
-            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
-                if event.fill_id not in overrides:
-                    raise PositionHistoryIncompleteError(
-                        f"fill {event.fill_id} has a naive timestamp and no broker trade-date override"
-                    )
-            trade_date = overrides.get(event.fill_id, timestamp.date())
+            aware_timestamp = timestamp.tzinfo is not None and timestamp.utcoffset() is not None
+            if not aware_timestamp and event.fill_id not in overrides:
+                raise PositionHistoryIncompleteError(
+                    f"fill {event.fill_id} has a naive timestamp and no broker trade-date override"
+                )
+            if event.fill_id in overrides:
+                trade_date = overrides[event.fill_id]
+            elif aware_timestamp:
+                trade_date = timestamp.astimezone(exchange_timezone).date()
+            else:
+                raise PositionHistoryIncompleteError(
+                    f"fill {event.fill_id} has no usable exchange trade date"
+                )
             side = PositionSide.BUY if state.side is OrderSide.BUY else PositionSide.SELL
             fills.append(PositionFill(
                 fill_id=event.fill_id,
