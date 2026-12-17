@@ -292,6 +292,7 @@ class CanonicalHistoricalPipeline:
                             "trading_status": None,
                             "identity_resolved": identity.identity_resolved,
                             "source_file_hash": file_hash,
+                            "source_id": source_id,
                             "parser_version": parser_version,
                             "public_available_at": provenance.available_at if provenance else None,
                             "system_ingested_at": now,
