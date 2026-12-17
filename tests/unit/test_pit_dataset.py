@@ -366,3 +366,38 @@ def test_training_dataset_hash_includes_explicit_cutoff_schedule():
     assert baseline and shifted
     assert baseline[0].feature_snapshot_id == shifted[0].feature_snapshot_id
     assert baseline_report.dataset_sha256 != shifted_report.dataset_sha256
+
+
+def test_future_label_session_timestamp_is_rejected_when_other_clocks_are_backdated():
+    sessions = _sessions()
+    bars = list(_bars(sessions, delayed_days=0))
+    target_index = 21
+    target = bars[target_index]
+    knowledge_cutoff = datetime.combine(sessions[target_index], time(15, 45), tzinfo=IST)
+    bars[target_index] = PITAdjustedBar(
+        instrument_id=target.instrument_id,
+        session_date=datetime.combine(sessions[target_index], time(16, 0), tzinfo=IST),
+        adjusted_close=target.adjusted_close,
+        traded_price=target.traded_price,
+        volume=target.volume,
+        currency=target.currency,
+        effective_at=datetime.combine(sessions[target_index], time(15, 30), tzinfo=IST),
+        public_available_at=datetime.combine(sessions[target_index], time(15, 35), tzinfo=IST),
+        system_ingested_at=datetime.combine(sessions[target_index], time(15, 40), tzinfo=IST),
+        source_id=target.source_id,
+        source_hash=target.source_hash,
+        adjustment_basis_id=target.adjustment_basis_id,
+    )
+
+    examples, report = _build(
+        _features(sessions, indexes=(0,)),
+        bars,
+        expected_sessions=sessions,
+        training_cutoff=sessions[45] + timedelta(days=1),
+        training_knowledge_cutoff=knowledge_cutoff,
+        horizon_sessions=21,
+        required_features=FEATURE_NAMES,
+    )
+
+    assert examples == ()
+    assert report.rejected_unmatured_labels == 1
