@@ -155,6 +155,20 @@ def test_ex_top_k_attribution_must_cover_one_five_and_ten():
 
     assert any("Ex-Top-1/5/10" in reason for reason in assessment.blocking_reasons)
 
+def test_ex_top_k_attribution_must_cover_the_full_evaluation_sample():
+    evidence = _evidence(top_k_attribution=(
+        TopKAttribution(1, 800, Decimal("0.02")),
+        TopKAttribution(5, 799, Decimal("0.04")),
+        TopKAttribution(10, 800, Decimal("0.06")),
+    ))
+    assessment = assess_promotion_evidence(evidence, ledger_total_trials=12)
+
+    assert assessment.status == "BLOCKED"
+    assert any(
+        "observation counts do not match" in reason
+        for reason in assessment.blocking_reasons
+    )
+
 
 def test_policy_rejects_boolean_integer_thresholds_and_nonboolean_source_gate():
     with pytest.raises(ValueError, match="minimum_observations"):
