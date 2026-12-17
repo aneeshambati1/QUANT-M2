@@ -78,6 +78,14 @@ class TaxAwarePnLComputer:
                  tax_lot_ledger: Optional[TaxLotLedger] = None,
                  loss_pool_manager: Optional[LossPoolManager] = None,
                  surcharge_rate: Decimal = Decimal("0")):
+        for name, value in (
+            ("total_income_excluding_cg", total_income_excluding_cg),
+            ("surcharge_rate", surcharge_rate),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"{name} must be a finite Decimal")
+        if total_income_excluding_cg < 0:
+            raise ValueError("total_income_excluding_cg cannot be negative")
         if not Decimal("0") <= surcharge_rate <= SURCHARGE_CAP_RATE:
             raise ValueError("surcharge_rate must be between zero and the statutory cap")
         self._total_income = total_income_excluding_cg
@@ -104,9 +112,27 @@ class TaxAwarePnLComputer:
         Identical fills require a caller-supplied unique reference to distinguish
         legitimate separate executions from retries.
         """
-        sec_id = _symbol_to_uuid(symbol)
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("symbol must be a non-empty string")
+        if type(trade_date) is not date:
+            raise TypeError("trade_date must be a datetime.date")
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
+            raise ValueError("quantity must be a positive integer")
+        if not isinstance(price_per_share, Decimal) or not price_per_share.is_finite() or price_per_share <= 0:
+            raise ValueError("price_per_share must be a positive finite Decimal")
+        if reference_id is not None and (
+            not isinstance(reference_id, str) or not reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
+        if fmv_on_grandfathering is not None and (
+            not isinstance(fmv_on_grandfathering, Decimal)
+            or not fmv_on_grandfathering.is_finite()
+            or fmv_on_grandfathering < 0
+        ):
+            raise ValueError("fmv_on_grandfathering must be a finite non-negative Decimal")
+        sec_id = _symbol_to_uuid(symbol.strip().upper())
         ref = reference_id or (
-            f"legacy:{symbol}:{trade_date.isoformat()}:{quantity}:{price_per_share}"
+            f"legacy:{symbol.strip().upper()}:{trade_date.isoformat()}:{quantity}:{price_per_share}"
         )
         lot = self.ledger.acquire(
             sec_id, trade_date, price_per_share, Decimal(quantity), reference_id=ref
@@ -121,7 +147,19 @@ class TaxAwarePnLComputer:
                     price_per_share: Decimal,
                     reference_id: Optional[str] = None) -> List[ClosedTradePnL]:
         """Record a sell against the ledger; compatibility API for direct callers."""
-        payload = (symbol, trade_date, Decimal(quantity), price_per_share)
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("symbol must be a non-empty string")
+        if type(trade_date) is not date:
+            raise TypeError("trade_date must be a datetime.date")
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
+            raise ValueError("quantity must be a positive integer")
+        if not isinstance(price_per_share, Decimal) or not price_per_share.is_finite() or price_per_share <= 0:
+            raise ValueError("price_per_share must be a positive finite Decimal")
+        if reference_id is not None and (
+            not isinstance(reference_id, str) or not reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
+        payload = (symbol.strip().upper(), trade_date, Decimal(quantity), price_per_share)
         if reference_id is not None and reference_id in self._sale_ref_cache:
             old_payload, old_closed = self._sale_ref_cache[reference_id]
             if old_payload != payload:
@@ -129,7 +167,7 @@ class TaxAwarePnLComputer:
             return list(old_closed)
         try:
             disposals = self.ledger.dispose(
-                _symbol_to_uuid(symbol), trade_date, Decimal(quantity),
+                _symbol_to_uuid(symbol.strip().upper()), trade_date, Decimal(quantity),
                 price_per_share, reference_id=reference_id,
             )
         except InsufficientFundsError:
@@ -147,7 +185,18 @@ class TaxAwarePnLComputer:
         reference_id: Optional[str] = None,
     ) -> List[ClosedTradePnL]:
         """Project accepted ledger disposals without booking them a second time."""
-        payload = (symbol, trade_date, quantity, price_per_share)
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("symbol must be a non-empty string")
+        if type(trade_date) is not date:
+            raise TypeError("trade_date must be a datetime.date")
+        for name, value in (("quantity", quantity), ("price_per_share", price_per_share)):
+            if not isinstance(value, Decimal) or not value.is_finite() or value <= 0:
+                raise ValueError(f"{name} must be a positive finite Decimal")
+        if reference_id is not None and (
+            not isinstance(reference_id, str) or not reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
+        payload = (symbol.strip().upper(), trade_date, quantity, price_per_share)
         if reference_id is not None:
             if not reference_id.strip():
                 raise ValueError("reference_id must be non-empty when supplied")
@@ -161,15 +210,28 @@ class TaxAwarePnLComputer:
             raise ValueError("accepted disposal quantity must be positive")
         disposals = list(disposals)
         actual = sum((d.quantity for d in disposals), Decimal("0"))
-        if not disposals or actual != expected:
+        if (
+            not disposals
+            or not actual.is_finite()
+            or actual != expected
+            or any(not isinstance(disposal, Disposal) for disposal in disposals)
+        ):
             raise ValueError(f"accepted disposal quantity {actual} does not match fill {expected}")
         for disposal in disposals:
+            if (
+                not isinstance(disposal.quantity, Decimal)
+                or not disposal.quantity.is_finite()
+                or disposal.quantity <= 0
+                or not disposal.realized_gain_loss.is_finite()
+            ):
+                raise ValueError("accepted disposal contains invalid financial values")
             if disposal.disposal_date != trade_date or disposal.proceeds_per_unit != price_per_share:
                 raise ValueError("accepted disposal payload does not match fill")
             if reference_id is not None and disposal.reference_id != reference_id:
                 raise ValueError("accepted disposal reference does not match fill reference")
 
         closed: List[ClosedTradePnL] = []
+        projected_fy_ltcg_gains = self._fy_ltcg_gains
         for disposal in disposals:
             lot = self.ledger._lots.get(disposal.lot_id)
             if lot is None:
@@ -189,13 +251,13 @@ class TaxAwarePnLComputer:
                 rate = ltcg_rate_for(trade_date)
                 fy_year = trade_date.year if trade_date.month >= 4 else trade_date.year - 1
                 threshold = ltcg_threshold_for_fy(fy_year)
-                cumulative = self._fy_ltcg_gains + taxable_gain
+                cumulative = projected_fy_ltcg_gains + taxable_gain
                 taxed_gain = (
                     Decimal("0") if cumulative <= threshold else
-                    taxable_gain if self._fy_ltcg_gains >= threshold else
+                    taxable_gain if projected_fy_ltcg_gains >= threshold else
                     cumulative - threshold
                 )
-                self._fy_ltcg_gains += taxable_gain
+                projected_fy_ltcg_gains += taxable_gain
             else:
                 rate = stcg_rate_for(trade_date)
                 taxed_gain = taxable_gain
@@ -220,6 +282,9 @@ class TaxAwarePnLComputer:
                 gross_pnl=gross, gain_type=gain_type,
                 tax_computation=tc, net_pnl_after_tax=net_after_tax,
             ))
+        # Publish the FY accumulator only after every accepted disposal has
+        # passed validation and its projection has completed successfully.
+        self._fy_ltcg_gains = projected_fy_ltcg_gains
         self._closed_trades.extend(closed)
         if reference_id is not None:
             self._sale_ref_cache[reference_id] = (payload, list(closed))
