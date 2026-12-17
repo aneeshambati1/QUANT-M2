@@ -130,6 +130,8 @@ def test_cutoff_must_be_timezone_aware_and_not_after_as_of():
     _, prices = synthetic_market(n=25)
     with pytest.raises(ValueError, match="timezone-aware"):
         compute_market_state_axes(prices, date(2024, 12, 31), datetime(2024, 12, 31))
+    with pytest.raises(ValueError, match="timezone-aware"):
+        compute_market_state_axes(prices, date(2024, 12, 31), "2024-12-31T16:00:00Z")
     with pytest.raises(ValueError, match="cannot be after as_of"):
         compute_market_state_axes(
             prices, date(2024, 12, 31),
