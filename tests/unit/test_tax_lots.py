@@ -345,3 +345,53 @@ class TestDemergerCostBasisAllocation:
                     "lots_adjusted": 1,
                 }
             })
+
+
+def test_tax_lot_and_disposal_records_reject_non_finite_financial_fields():
+    from dataclasses import replace
+
+    ledger = TaxLotLedger()
+    security_id = uuid4()
+    lot = ledger.acquire(
+        security_id, date(2024, 1, 1), Decimal("100"), Decimal("10")
+    )
+    with pytest.raises(ValueError, match="split_factor must be a finite Decimal"):
+        replace(lot, split_factor=Decimal("NaN"))
+    with pytest.raises(ValueError, match="remaining_quantity cannot exceed quantity"):
+        replace(lot, remaining_quantity=Decimal("11"))
+
+    disposal = Disposal(
+        disposal_id=uuid4(),
+        lot_id=lot.lot_id,
+        disposal_date=date(2024, 7, 1),
+        quantity=Decimal("1"),
+        proceeds_per_unit=Decimal("90"),
+        disposal_costs=Decimal("0"),
+        realized_gain_loss=Decimal("-10"),
+        holding_period=HoldingPeriod.SHORT_TERM,
+    )
+    assert disposal.realized_gain_loss == Decimal("-10")
+    with pytest.raises(ValueError, match="split_factor_at_disposal must be a finite Decimal"):
+        replace(disposal, split_factor_at_disposal=Decimal("Infinity"))
+
+
+def test_tax_lot_ledger_rejects_non_finite_acquisition_and_disposal_values():
+    ledger = TaxLotLedger()
+    security_id = uuid4()
+    with pytest.raises(TaxLotError, match="price must be a finite Decimal"):
+        ledger.acquire(security_id, date(2024, 1, 1), Decimal("NaN"), Decimal("10"))
+    with pytest.raises(TaxLotError, match="quantity must be a finite Decimal"):
+        ledger.acquire(security_id, date(2024, 1, 1), Decimal("100"), Decimal("Infinity"))
+    assert ledger.get_lots_for_security(security_id) == []
+
+    lot = ledger.acquire(
+        security_id, date(2024, 1, 1), Decimal("100"), Decimal("10")
+    )
+    with pytest.raises(TaxLotError, match="proceeds_per_unit must be a finite Decimal"):
+        ledger.dispose(security_id, date(2024, 7, 1), Decimal("1"), Decimal("NaN"))
+    with pytest.raises(TaxLotError, match="disposal_costs must be a finite Decimal"):
+        ledger.dispose(
+            security_id, date(2024, 7, 1), Decimal("1"),
+            Decimal("110"), Decimal("Infinity"),
+        )
+    assert ledger.get_total_position(security_id) == Decimal("10")
