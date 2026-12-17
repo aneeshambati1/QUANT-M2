@@ -81,7 +81,7 @@ class TestCorporateActions:
         split = CorporateActionEvent(
             exchange=ExchangeCode.NSE, symbol="SPL", isin=None,
             action_type="SPLIT", ex_date=date(2024, 1, 8), record_date=None,
-            announcement_date=date(2024, 1, 1), ratio_numerator=1, ratio_denominator=2,
+            announcement_date=date(2024, 1, 1), ratio_numerator=2, ratio_denominator=1,
         )
 
         pipe = HistoricalIngestionPipeline(universe_builder=_lenient_builder())
