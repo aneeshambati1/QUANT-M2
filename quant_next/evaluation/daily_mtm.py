@@ -79,8 +79,21 @@ class DailyMTMCalculator:
         Returns:
             DailyMTMRecord
         """
-        # Get NAV snapshot
-        nav_snapshot = self.nav_calc.calculate_nav(trade_date, security_prices)
+        # This calculator advances the simulated book sequentially. Capture
+        # the current session's lot quantities explicitly so NAV does not infer
+        # historical positions from a mutable ledger with no valuation clock.
+        position_quantities: Dict[UUID, Decimal] = {}
+        for lot in self.tax_lots._lots.values():
+            if lot.remaining_quantity > 0:
+                position_quantities[lot.security_id] = (
+                    position_quantities.get(lot.security_id, Decimal("0"))
+                    + lot.remaining_quantity
+                )
+        nav_snapshot = self.nav_calc.calculate_nav(
+            trade_date,
+            security_prices,
+            position_quantities=position_quantities,
+        )
         
         # Update peak NAV
         if nav_snapshot.nav > self._peak_nav:
