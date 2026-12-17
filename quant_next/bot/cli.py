@@ -256,6 +256,15 @@ def init_paper_account(args: argparse.Namespace) -> int:
         "opening_snapshot_source_grade": (
             opening_snapshot.source.get("source_grade") if opening_snapshot else None
         ),
+        "opening_snapshot_reconciliation_reference": (
+            opening_snapshot.source.get("reconciliation_reference") if opening_snapshot else None
+        ),
+        "opening_snapshot_reconciled_by": (
+            opening_snapshot.source.get("reconciled_by") if opening_snapshot else None
+        ),
+        "opening_snapshot_reconciled_at": (
+            opening_snapshot.source.get("reconciled_at") if opening_snapshot else None
+        ),
     }
     _write_json_atomic(manifest_path, manifest)
     print(json.dumps({
@@ -593,6 +602,9 @@ def show_status(args: argparse.Namespace) -> int:
                     "market_snapshot_sha256": opening_snapshot.snapshot_sha256,
                     "provenance_ref": opening_snapshot.source.get("source_id"),
                     "source_grade": opening_snapshot.source.get("source_grade"),
+                    "reconciliation_reference": opening_snapshot.source.get("reconciliation_reference"),
+                    "reconciled_by": opening_snapshot.source.get("reconciled_by"),
+                    "reconciled_at": opening_snapshot.source.get("reconciled_at"),
                     "marked_holdings": len(positions),
                     "available_marks": len(opening_snapshot.marks),
                 }
