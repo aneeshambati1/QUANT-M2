@@ -8,6 +8,11 @@ from .cash_ledger import (
 from .tax_calculator import TaxCalculationResult, TaxCalculator
 from .policy_tax_calculator import PolicyDrivenTaxCalculator
 from .nav import NAVSnapshot, NAVCalculator
+from .fee_reconciliation import (
+    BrokerChargeLine, BrokerContractNote, FeeReconciliationResult,
+    FeeReconciliationError, parse_normalized_contract_note_csv,
+    reconcile_fee_breakdown,
+)
 
 __all__ = [
     # Tax lots
@@ -33,5 +38,8 @@ __all__ = [
     
     # NAV
     'NAVSnapshot',
-    'NAVCalculator'
+    'NAVCalculator',
+    'BrokerChargeLine', 'BrokerContractNote', 'FeeReconciliationResult',
+    'FeeReconciliationError', 'parse_normalized_contract_note_csv',
+    'reconcile_fee_breakdown'
 ]
