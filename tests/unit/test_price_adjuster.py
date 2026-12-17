@@ -158,3 +158,16 @@ def test_provider_corporate_action_rejects_invalid_ratios():
     with pytest.raises(ValueError, match="positive integers"):
         _ca("SPLIT", date(2024, 1, 5), 1, 0)
 
+
+def test_provider_corporate_action_rejects_record_date_before_ex_date():
+    with pytest.raises(ValueError, match="record_date must be on or after ex_date"):
+        CorporateActionEvent(
+            exchange=ExchangeCode.NSE,
+            symbol="ADJ",
+            isin=None,
+            action_type="DIVIDEND",
+            ex_date=date(2024, 6, 2),
+            record_date=date(2024, 6, 1),
+            announcement_date=date(2024, 5, 15),
+            provenance=None,
+        )
