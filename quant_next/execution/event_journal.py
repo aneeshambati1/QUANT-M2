@@ -112,6 +112,15 @@ class SQLiteExecutionEventJournal:
                 payload_json TEXT NOT NULL
             )
         """)
+        columns = {
+            row[1] for row in self._db.execute("PRAGMA table_info(execution_events)")
+        }
+        if "hash_version" not in columns:
+            # Existing rows were written with the original base-event digest.
+            self._db.execute(
+                "ALTER TABLE execution_events "
+                "ADD COLUMN hash_version INTEGER NOT NULL DEFAULT 1"
+            )
         self._db.execute("""
             CREATE TRIGGER IF NOT EXISTS execution_events_no_update
             BEFORE UPDATE ON execution_events
@@ -170,8 +179,8 @@ class SQLiteExecutionEventJournal:
                     )
                 self._db.execute(
                     """INSERT INTO execution_events
-                    (sequence_number,event_id,content_hash,payload_version,payload_json)
-                    VALUES (?,?,?,1,?)""",
+                    (sequence_number,event_id,content_hash,payload_version,hash_version,payload_json)
+                    VALUES (?,?,?,1,2,?)""",
                     (sequence_number, event_id, content_hash, payload_json),
                 )
                 self._db.execute("COMMIT")
@@ -186,13 +195,13 @@ class SQLiteExecutionEventJournal:
             if not integrity or integrity[0] != "ok":
                 raise ValueError(f"execution SQLite journal integrity check failed: {integrity}")
             rows = self._db.execute(
-                """SELECT sequence_number,event_id,content_hash,payload_version,payload_json
+                """SELECT sequence_number,event_id,content_hash,payload_version,hash_version,payload_json
                 FROM execution_events ORDER BY sequence_number"""
             ).fetchall()
 
         result: List[Tuple[int, str, str, str]] = []
         for expected_sequence, row in enumerate(rows, 1):
-            sequence_number, event_id, content_hash, payload_version, payload_json = row
+            sequence_number, event_id, content_hash, payload_version, hash_version, payload_json = row
             if (
                 isinstance(sequence_number, bool)
                 or not isinstance(sequence_number, int)
@@ -203,6 +212,8 @@ class SQLiteExecutionEventJournal:
                 )
             if payload_version != 1:
                 raise ValueError(f"unsupported execution journal payload version {payload_version!r}")
+            if hash_version not in (1, 2):
+                raise ValueError(f"unsupported execution journal hash version {hash_version!r}")
             try:
                 canonical_event_id = str(UUID(event_id))
             except (TypeError, ValueError, AttributeError) as exc:
@@ -220,7 +231,7 @@ class SQLiteExecutionEventJournal:
                 raise ValueError(f"execution journal contains an invalid event payload: {exc}") from exc
             if event.event_id != UUID(event_id) or event.sequence_number != sequence_number:
                 raise ValueError("execution journal row does not match its serialized event")
-            result.append((sequence_number, event_id, content_hash, payload_json))
+            result.append((sequence_number, event_id, content_hash, payload_json, hash_version))
         return result
 
     def close(self) -> None:
