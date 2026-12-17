@@ -366,6 +366,7 @@ def test_coverage_keeps_distinct_exchange_series_for_one_instrument(audit_contex
                 day=day,
                 source_hash=eod.file_sha256,
                 series=series,
+                source_id=eod.source_id,
             )
     report = _run(store, registry, calendar, universe, eod)
     assert report.expected_observations == 4
@@ -418,6 +419,7 @@ def test_multi_series_coverage_does_not_collapse_series_or_mark_it_duplicate(aud
             _insert_eod(
                 store, instrument="INS-A", day=day,
                 source_hash=eod.file_sha256, series=series,
+                source_id=eod.source_id,
             )
     report = _run(store, registry, calendar, universe, eod)
     assert report.expected_observations == 4

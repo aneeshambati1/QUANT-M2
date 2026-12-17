@@ -233,8 +233,8 @@ def test_audit_coverage_cli_uses_archived_csv_and_reports_complete_synthetic_fix
     _register_backtest_source(store, "eod_fixture", "eod_ohlcv")
 
     eod_bytes = (
-        b"trade_date,instrument_id,series,close\\n"
-        b"2025-01-02,INS-A,EQ,101\\n"
+        b"trade_date,instrument_id,series,close\n"
+        b"2025-01-02,INS-A,EQ,101\n"
     )
     eod_hash = store.store_raw_file(
         eod_bytes,
@@ -272,9 +272,9 @@ def test_audit_coverage_cli_uses_archived_csv_and_reports_complete_synthetic_fix
     )
     universe_file = tmp_path / "universe.csv"
     universe_file.write_text(
-        "session_date,instrument_id,status,series\\n"
-        "2025-01-02,INS-A,trading_required,EQ\\n"
-        "2025-01-02,INS-B,delisted,\\n",
+        "session_date,instrument_id,status,series\n"
+        "2025-01-02,INS-A,trading_required,EQ\n"
+        "2025-01-02,INS-B,delisted,\n",
         encoding="utf-8",
     )
 
