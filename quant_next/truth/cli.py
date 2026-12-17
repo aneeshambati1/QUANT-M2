@@ -29,9 +29,16 @@ from quant_next.truth.feature_engineering import PITFeatureEngineeringConfig
 from quant_next.evaluation.pit_dataset import PITTrainingDatasetBuilder
 from quant_next.evaluation.pit_linear_baseline import PITTrainingExample, PITLinearRidgeConfig
 from quant_next.evaluation.pit_distributional_forecaster import (
+    PITCalibrationApproval,
     PITDistributionalConfig,
     PITDistributionalForecaster,
 )
+from quant_next.evaluation.pit_feature_forecast_builder import (
+    PITFeatureForecastBuilder,
+    PITFeatureForecastRequest,
+    forecast_to_paper_bundle_dict,
+)
+from quant_next.discovery.forecast import DurationDistribution, ForecastDataGrade
 from quant_next.truth.pit_feature_store import PITFeatureStore
 from quant_next.truth.pit_model import TemporalMode
 from quant_next.truth.historical_coverage import (
@@ -246,6 +253,20 @@ def _parser() -> argparse.ArgumentParser:
     fit_forecaster.add_argument("--model-output", type=Path, required=True)
     fit_forecaster.add_argument("--report-output", type=Path, required=True)
 
+
+    forecast_session = commands.add_parser(
+        "forecast-pit-session",
+        help="build deterministic distributional forecasts from stored PIT features for one session",
+    )
+    forecast_session.add_argument("--store-dir", type=Path, required=True)
+    forecast_session.add_argument("--model-json", type=Path, required=True)
+    forecast_session.add_argument("--request-json", type=Path, required=True,
+                                  help="JSON containing one session and per-instrument duration/OOD/cost inputs")
+    forecast_session.add_argument("--mode", choices=tuple(x.value for x in TemporalMode),
+                                  default=TemporalMode.HISTORICAL_PUBLIC.value)
+    forecast_session.add_argument("--approval-json", type=Path,
+                                  help="optional independent reviewer attestation for the exact frozen model report")
+    forecast_session.add_argument("--output", type=Path, required=True)
 
     walk_forward = commands.add_parser(
         "walk-forward-pit-forecaster",
@@ -1009,6 +1030,157 @@ def _fit_pit_forecaster(args: argparse.Namespace) -> int:
 
 
 
+def _forecast_pit_session(args: argparse.Namespace) -> int:
+    if not args.store_dir.is_dir() or not (args.store_dir / "pit.duckdb").exists():
+        raise ValueError(f"PIT store does not exist: {args.store_dir}")
+    if not args.model_json.is_file():
+        raise ValueError(f"forecast model artifact does not exist: {args.model_json}")
+    if not args.request_json.is_file():
+        raise ValueError(f"forecast request file does not exist: {args.request_json}")
+
+    model_bytes = args.model_json.read_bytes()
+    model_sha256 = hashlib.sha256(model_bytes).hexdigest()
+    forecaster = PITDistributionalForecaster.load(args.model_json)
+    request_bytes = args.request_json.read_bytes()
+    try:
+        payload = json.loads(request_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("forecast request must be valid UTF-8 JSON") from exc
+    if not isinstance(payload, dict) or type(payload.get("schema_version")) is not int or payload["schema_version"] != 1:
+        raise ValueError("forecast request schema_version must be integer 1")
+    if payload.get("operation") != "pit_forecast_session":
+        raise ValueError("forecast request operation must be pit_forecast_session")
+    raw_requests = payload.get("requests")
+    if not isinstance(raw_requests, list) or not raw_requests:
+        raise ValueError("forecast request must contain a non-empty requests array")
+    mode = TemporalMode(args.mode)
+
+    approval = None
+    if args.approval_json is not None:
+        if not args.approval_json.is_file():
+            raise ValueError(f"approval file does not exist: {args.approval_json}")
+        try:
+            approval_raw = json.loads(args.approval_json.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("approval file must be readable UTF-8 JSON") from exc
+        if not isinstance(approval_raw, dict):
+            raise ValueError("approval file must contain a JSON object")
+        try:
+            approval = PITCalibrationApproval(
+                model_id=approval_raw["model_id"],
+                evaluation_report_sha256=approval_raw["evaluation_report_sha256"],
+                reviewer_ref=approval_raw["reviewer_ref"],
+                approved_at=_iso_datetime(approval_raw["approved_at"]),
+                rationale=approval_raw["rationale"],
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"invalid PIT calibration approval: {exc}") from exc
+
+    parsed_requests = []
+    seen = set()
+    for index, raw in enumerate(raw_requests):
+        label = f"requests[{index}]"
+        if not isinstance(raw, dict):
+            raise ValueError(f"{label} must be an object")
+        try:
+            instrument_id = UUID(raw["instrument_id"])
+            feature_as_of = _iso_date(raw["feature_as_of"])
+            cutoff_at = _iso_datetime(raw["cutoff_at"])
+            data_grade = ForecastDataGrade(raw.get("data_grade", ForecastDataGrade.UNVERIFIED.value))
+            duration_raw = raw["duration"]
+            if not isinstance(duration_raw, dict):
+                raise ValueError("duration must be an object")
+            duration = DurationDistribution(
+                expected_sessions=Decimal(str(duration_raw["expected_sessions"])),
+                q10_sessions=Decimal(str(duration_raw["q10_sessions"])),
+                q50_sessions=Decimal(str(duration_raw["q50_sessions"])),
+                q90_sessions=Decimal(str(duration_raw["q90_sessions"])),
+                probability_thesis_invalidated_before_horizon=(
+                    Decimal(str(duration_raw["probability_thesis_invalidated_before_horizon"]))
+                    if duration_raw.get("probability_thesis_invalidated_before_horizon") is not None
+                    else None
+                ),
+            )
+            request = PITFeatureForecastRequest(
+                instrument_id=instrument_id,
+                feature_as_of=feature_as_of,
+                cutoff_at=cutoff_at,
+                data_grade=data_grade,
+                out_of_distribution_score=Decimal(str(raw["out_of_distribution_score"])),
+                estimated_round_trip_cost=Decimal(str(raw["estimated_round_trip_cost"])),
+                duration=duration,
+            )
+        except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+            raise ValueError(f"invalid {label}: {exc}") from exc
+        key = (request.instrument_id, request.feature_as_of, request.cutoff_at)
+        if key in seen:
+            raise ValueError(f"duplicate forecast request for instrument/session: {label}")
+        seen.add(key)
+        parsed_requests.append(request)
+
+    session_dates = {request.feature_as_of for request in parsed_requests}
+    cutoffs = {request.cutoff_at for request in parsed_requests}
+    if len(session_dates) != 1 or len(cutoffs) != 1:
+        raise ValueError("all forecast requests must share one feature_as_of session and one cutoff_at")
+    feature_as_of = next(iter(session_dates))
+    cutoff_at = next(iter(cutoffs))
+
+    store = PersistentPITStore(args.store_dir)
+    try:
+        builder = PITFeatureForecastBuilder(PITFeatureStore(store), forecaster)
+        results = []
+        for request in sorted(parsed_requests, key=lambda item: item.instrument_id.hex):
+            built = builder.build(request, mode=mode, approval=approval)
+            forecast = built.forecast
+            horizon = forecast.horizons[0].horizon_sessions
+            eligible, eligibility_reason = forecast.allocation_eligibility(horizon)
+            results.append({
+                "forecast": forecast_to_paper_bundle_dict(forecast),
+                "provenance": {
+                    "input_snapshot_id": built.input_snapshot_id,
+                    "feature_revision_ids": list(built.feature_revision_ids),
+                    "source_ids": list(built.source_ids),
+                    "source_hashes": list(built.source_hashes),
+                    "allocation_eligible": eligible,
+                    "allocation_eligibility_reason": eligibility_reason,
+                },
+            })
+        output = {
+            "schema_version": 1,
+            "operation": "pit_forecast_session",
+            "temporal_mode": mode.value,
+            "feature_as_of": feature_as_of.isoformat(),
+            "cutoff_at": cutoff_at.isoformat(),
+            "model_id": forecaster.model_id,
+            "model_version": forecaster.model_version,
+            "model_artifact_sha256": model_sha256,
+            "request_sha256": hashlib.sha256(request_bytes).hexdigest(),
+            "approval_required": True,
+            "approval_supplied": approval is not None,
+            "promotion": "NOT_PERFORMED",
+            "real_money_execution": "NOT_PERFORMED",
+            "forecasts": results,
+            "limitations": [
+                "OOD score, estimated round-trip cost and duration distribution are explicit caller-supplied assumptions.",
+                "This command does not create quotes, ADV, restrictions, sectors, return panels, benchmarks or tax estimates.",
+                "Unapproved or non-VERIFIED_PIT forecasts remain allocation-ineligible.",
+                "A successful forecast build is not a strategy backtest, profitability claim or promotion decision.",
+            ],
+        }
+        _write_json(args.output, output)
+    finally:
+        store.close()
+    print(json.dumps({
+        "status": "completed",
+        "forecast_count": len(parsed_requests),
+        "allocation_eligible_count": sum(
+            bool(item["provenance"]["allocation_eligible"]) for item in results
+        ),
+        "output": str(args.output),
+    }, indent=2))
+    return 0
+
+
 def _walk_forward_pit_forecaster(args: argparse.Namespace) -> int:
     if not args.split_manifest_json.exists() or not args.split_manifest_json.is_file():
         raise ValueError(f"split manifest does not exist: {args.split_manifest_json}")
@@ -1575,6 +1747,8 @@ def main(argv: list[str] | None = None) -> int:
             return _build_pit_training_dataset(args)
         if args.command == "fit-pit-forecaster":
             return _fit_pit_forecaster(args)
+        if args.command == "forecast-pit-session":
+            return _forecast_pit_session(args)
         if args.command == "walk-forward-pit-forecaster":
             return _walk_forward_pit_forecaster(args)
         if args.command == "audit-coverage":
