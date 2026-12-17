@@ -139,9 +139,13 @@ class ExtendedCorporateAction:
             raise ValueError("rights issues require rights_ratio and rights_subscription_price")
         if self.action_type in {
             ExtendedCAType.SPLIT, ExtendedCAType.BONUS,
-            ExtendedCAType.DIVIDEND, ExtendedCAType.RIGHTS, ExtendedCAType.BUYBACK,
+            ExtendedCAType.DIVIDEND, ExtendedCAType.RIGHTS,
         } and self.ex_date is None:
             raise ValueError(f"{self.action_type.value} requires an ex_date")
+        if self.action_type == ExtendedCAType.BUYBACK and (
+            self.record_date is None and self.effective_date is None
+        ):
+            raise ValueError("buyback requires a record_date or effective_date")
         if self.action_type in {ExtendedCAType.MERGER, ExtendedCAType.DEMERGER} and (
             self.successor_instrument_id is None and self.successor_isin is None
         ):
