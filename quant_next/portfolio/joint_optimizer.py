@@ -98,13 +98,52 @@ class JointPortfolioOptimizer:
                  max_positions: int = MAX_POSITIONS):
         if isinstance(max_positions, bool) or not isinstance(max_positions, int) or max_positions < 1:
             raise ValueError("max_positions must be a positive integer")
+        if not isinstance(nav, Decimal) or not nav.is_finite() or nav <= 0:
+            raise ValueError("nav must be a positive finite Decimal")
+        if (
+            not isinstance(available_cash, Decimal)
+            or not available_cash.is_finite()
+            or available_cash < 0
+        ):
+            raise ValueError("available_cash must be a non-negative finite Decimal")
+        if (
+            not isinstance(min_cash_reserve, Decimal)
+            or not min_cash_reserve.is_finite()
+            or not Decimal("0") <= min_cash_reserve < Decimal("1")
+        ):
+            raise ValueError("min_cash_reserve must be a finite Decimal in [0, 1)")
+        if not isinstance(existing_positions, dict):
+            raise TypeError("existing_positions must be a mapping keyed by instrument UUID")
+        if any(
+            not isinstance(security_id, UUID) or not isinstance(position, dict)
+            for security_id, position in existing_positions.items()
+        ):
+            raise TypeError("existing_positions requires UUID keys and position mappings")
+        if sector_map is not None and (
+            not isinstance(sector_map, dict)
+            or any(
+                not isinstance(symbol, str) or not symbol.strip()
+                or not isinstance(sector, str) or not sector.strip()
+                for symbol, sector in sector_map.items()
+            )
+        ):
+            raise TypeError("sector_map must map non-empty symbols to non-empty sectors")
+        if instrument_vols is not None and (
+            not isinstance(instrument_vols, dict)
+            or any(
+                not isinstance(symbol, str) or not symbol.strip()
+                or isinstance(vol, bool) or not isinstance(vol, (int, float))
+                or not math.isfinite(float(vol)) or vol <= 0
+                for symbol, vol in instrument_vols.items()
+            )
+        ):
+            raise ValueError("instrument_vols must contain positive finite numeric values")
+
         self.max_positions = max_positions
         self.nav = nav
         self.available_cash = available_cash
         self.existing_positions = existing_positions
         self.sector_map = sector_map or {}
-        if not Decimal("0") <= min_cash_reserve < Decimal("1"):
-            raise ValueError("min_cash_reserve must be in [0, 1)")
         self.instrument_vols = instrument_vols or {}
         self.min_cash_reserve = min_cash_reserve
 
