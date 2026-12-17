@@ -41,7 +41,7 @@ class TestRiskAuthority:
             last_event_sequence=1
         )
     
-    def test_risk_nav_uses_explicit_current_lot_quantities():
+    def test_risk_nav_uses_explicit_current_lot_quantities(self):
         security_id = uuid4()
         valuation_date = date(2026, 1, 1)
         cash = CashLedger(
