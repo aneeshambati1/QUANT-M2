@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 from dataclasses import dataclass, field
 from enum import Enum
 import logging
+import math
 
 from quant_next.research.mechanism_spec import MechanismHorizon
 from quant_next.research.causal_dedup import CausalDeduplicator
