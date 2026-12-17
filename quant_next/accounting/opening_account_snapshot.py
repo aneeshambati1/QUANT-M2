@@ -627,7 +627,13 @@ class OpeningAccountSnapshot:
                 held[lot.security_id] = held.get(lot.security_id, Decimal("0")) + lot.remaining_quantity
         if set(held) - set(self.marks):
             raise OpeningAccountSnapshotError("opening marks do not cover every held security")
-        nav = cash_ledger.get_position(self.as_of).total_cash + sum(
+        restored_position = cash_ledger.get_position(self.as_of)
+        restored_net_cash = (
+            restored_position.settled_cash
+            + restored_position.unsettled_receivables
+            - restored_position.unsettled_payables
+        )
+        nav = restored_net_cash + sum(
             (quantity * self.marks[security] for security, quantity in held.items()),
             Decimal("0"),
         )
