@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from quant_next.accounting.cash_ledger import CashLedger
+from quant_next.accounting.cash_ledger import CashLedger, CashTransaction, CashTransactionType
 from quant_next.accounting.loss_pools import LossPoolManager
 from quant_next.accounting.opening_account_snapshot import (
     OpeningAccountSnapshot,
@@ -85,7 +85,7 @@ def test_opening_snapshot_round_trips_cash_lots_disposals_loss_pools_and_marks()
     assert restored_cash.get_position(AS_OF).restricted_cash == Decimal("2500")
     assert restored_cash.get_transactions() == cash.get_transactions()
     assert restored_cash.get_restriction_events() == cash.get_restriction_events()
-    assert restored_lots.get_total_position(security) == Decimal("15")
+    assert sum((lot.remaining_quantity for lot in restored_lots.get_lots_for_security(security)), Decimal("0")) == Decimal("15")
     assert restored_lots.get_lots_for_security(security) == tax_lots.get_lots_for_security(security)
     assert restored_lots.get_disposals() == tax_lots.get_disposals()
     assert restored_pools._pools == loss_pools._pools
@@ -123,7 +123,7 @@ def test_snapshot_restores_acquisition_and_disposal_idempotency_references():
         reference_id="opening-sell-1",
     )
     assert retry_disposals == original_lots.get_disposals()
-    assert restored_lots.get_total_position(security) == Decimal("15")
+    assert sum((lot.remaining_quantity for lot in restored_lots.get_lots_for_security(security)), Decimal("0")) == Decimal("15")
 
 
 def test_snapshot_checksum_detects_any_post_export_mutation():
@@ -165,12 +165,15 @@ def test_snapshot_restore_requires_fresh_ledgers_and_rejects_future_transactions
     future_cash = CashLedger(initial_balance=Decimal("10000"))
     future_cash.set_as_of(AS_OF)
     future_cash._record_transaction(
-        future_cash._new_transaction(
-            transaction_type="deposit",
+        CashTransaction(
+            transaction_id=uuid4(),
+            transaction_type=CashTransactionType.DEPOSIT,
             amount=Decimal("1"),
             transaction_date=date(2026, 12, 18),
             settlement_date=date(2026, 12, 18),
             description="future fixture",
+            reference_id="future-fixture",
+            running_balance=Decimal("10000"),
         )
     )
     with pytest.raises(OpeningAccountSnapshotError, match="after the snapshot cutoff"):
