@@ -184,3 +184,42 @@ class TestCorporateActionProcessor:
         errors = processor.validate_action_sequence(security_id)
         assert len(errors) > 0
         assert any("Record date" in e for e in errors)
+
+def test_legacy_corporate_action_rejects_invalid_ratios_and_cash_values():
+    with pytest.raises(ValueError, match="positive integers"):
+        CorporateAction(
+            action_id=uuid4(),
+            security_id=uuid4(),
+            action_type=CorporateActionType.SPLIT,
+            ex_date=date(2020, 6, 1),
+            record_date=date(2020, 6, 2),
+            announcement_date=date(2020, 5, 15),
+            ratio_numerator=2,
+            ratio_denominator=0,
+        )
+    with pytest.raises(ValueError, match="cash_amount"):
+        CorporateAction(
+            action_id=uuid4(),
+            security_id=uuid4(),
+            action_type=CorporateActionType.DIVIDEND,
+            ex_date=date(2020, 6, 1),
+            record_date=date(2020, 6, 2),
+            announcement_date=date(2020, 5, 15),
+            cash_amount=Decimal("NaN"),
+        )
+
+
+def test_legacy_corporate_action_adjustments_reject_non_finite_and_non_positive_results():
+    dividend = CorporateAction(
+        action_id=uuid4(),
+        security_id=uuid4(),
+        action_type=CorporateActionType.DIVIDEND,
+        ex_date=date(2020, 6, 1),
+        record_date=date(2020, 6, 2),
+        announcement_date=date(2020, 5, 15),
+        cash_amount=Decimal("10"),
+    )
+    with pytest.raises(ValueError, match="dividend must be less"):
+        dividend.adjust_price(Decimal("10"))
+    with pytest.raises(ValueError, match="original_qty"):
+        dividend.adjust_quantity(Decimal("NaN"))
