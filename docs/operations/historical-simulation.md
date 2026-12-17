@@ -308,13 +308,18 @@ series and valuation handling is implemented; it is not guessed.
 
 ### 3. Materialize one instrument's PIT features
 
-Provide a holiday CSV with a `holiday_date` column for the exchange calendar:
+Provide an explicit exchange-session CSV with a `session_date` column covering the full requested interval. It must list every actual trading session, including special Saturday/Sunday sessions, and omit all non-trading dates:
 
 ~~~csv
-holiday_date
-2024-03-08
-2024-03-25
+session_date
+2023-01-02
+2023-01-03
+2023-01-04
+...
+2024-01-02
 ~~~
+
+Do not generate this file by subtracting a holiday list from weekdays and then label it official. The file source and completeness need independent review.
 
 The following command builds adjusted bars and the five current feature
 families for one instrument at the requested decision cutoff:
@@ -332,15 +337,16 @@ quant-m2-data materialize-features \
   --permission-cutoff 2026-12-18T01:00:00+00:00 \
   --mode historical_public \
   --use backtest \
-  --calendar-holidays-csv data/nse-holidays.csv \
+  --calendar-sessions-csv data/nse-sessions-2023-2024.csv \
   --calendar-source-id nse_calendar_2024 \
   --calendar-grade verified_official \
   --output reports/pit-features.json
 ~~~
 
-Strict mode requires a verified-official calendar grade and one eligible EOD
-bar per exchange session in the requested interval. The grade is supplied by
-the operator; the CLI does not authenticate the calendar or its issuer.
+Strict mode requires an explicit `session_date` calendar graded
+verified-official and one eligible EOD bar per listed exchange session in the
+requested interval. The grade is supplied by the operator; the CLI does not
+authenticate the calendar, source issuer, or completeness of the session list.
 `historical_public` excludes uncertain EOD/action timestamps and requires
 publication-evidence hashes. `system_replay` instead uses the actual local
 ingestion clock, which is suitable for replaying what this installation
