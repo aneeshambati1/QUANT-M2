@@ -159,6 +159,18 @@ Each run writes `reports/paper/paper-session-YYYY-MM-DD.json` with NAV,
 scenario/optimisation metrics, target holdings, submitted orders, risk status,
 input provenance and calendar hash.
 
+
+### Broker fee reconciliation
+
+Vendor-normalised broker contract notes can be parsed with
+`parse_normalized_contract_note_csv` and reconciled by trade and charge line
+with `reconcile_fee_breakdown` or `reconcile_fee_batch`. The batch report
+retains missing, unexpected and mismatched trades in its coverage calculation.
+`assess_fee_schedule_for_independent_review` requires a minimum note sample
+(default 100 trades) and complete reconciliation before an independent review.
+It never automatically promotes a fee schedule; source rights, product coverage,
+effective dates and statutory applicability still require separate review.
+
 ## Important limitations
 
 - The operator supplies licensed exchange quotes, adjusted PIT return history,
