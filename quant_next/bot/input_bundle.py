@@ -322,6 +322,10 @@ def _parse_panel(raw: Any) -> PITHistoricalReturnPanel:
             session_date=_date(_required(row, "session_date", row_label), f"{row_label}.session_date"),
             cash_return=_decimal(_required(row, "cash_return", row_label), f"{row_label}.cash_return"),
             instrument_returns=parsed_returns,
+            available_at=(
+                _datetime(row["available_at"], f"{row_label}.available_at")
+                if row.get("available_at") is not None else None
+            ),
         ))
     return PITHistoricalReturnPanel(
         snapshot_id=_uuid(_required(obj, "snapshot_id", label), f"{label}.snapshot_id"),
