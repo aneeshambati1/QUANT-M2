@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from typing import Sequence
@@ -184,8 +184,8 @@ class PromotionAssessment:
     evidence_sha256: str
     blocking_reasons: tuple[str, ...]
     passed_checks: tuple[str, ...]
-    automatic_promotion: bool = False
-    independent_review_required: bool = True
+    automatic_promotion: bool = field(default=False, init=False)
+    independent_review_required: bool = field(default=True, init=False)
 
     def as_dict(self) -> dict:
         return {
@@ -356,7 +356,5 @@ def assess_promotion_evidence_against_ledger(
         evidence_sha256=chained,
         blocking_reasons=reasons,
         passed_checks=assessment.passed_checks,
-        automatic_promotion=False,
-        independent_review_required=True,
     )
 
