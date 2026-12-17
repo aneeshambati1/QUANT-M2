@@ -506,56 +506,48 @@ class CashLedger:
         
         return transaction_with_balance
     
-    def _update_position(self, as_of: Optional[date] = None) -> None:
-        """Update current cash position based on transactions.
-        
-        Date precedence: per-call ``as_of``, then the persistent configured
-        date (``set_as_of`` / constructor), then ``date.today()`` only when
-        neither is supplied. A per-call date does not change the persistent
-        clock.
-        """
-        settled = Decimal('0')
-        receivables = Decimal('0')
-        payables = Decimal('0')
-        
+    def _position_for_date(self, as_of: Optional[date] = None) -> CashPosition:
+        """Build a cash position for a date without mutating the current cache."""
         if as_of is not None and type(as_of) is not date:
             raise TypeError("as_of must be a datetime.date or None")
-        if as_of is not None:
-            today = as_of
-        elif self._as_of is not None:
-            today = self._as_of
-        else:
-            today = date.today()
-        
+        valuation_date = (
+            as_of if as_of is not None
+            else self._as_of if self._as_of is not None
+            else date.today()
+        )
+        settled = Decimal("0")
+        receivables = Decimal("0")
+        payables = Decimal("0")
         for txn in self._transactions:
-            if txn.settlement_date <= today:
+            if txn.settlement_date <= valuation_date:
                 settled += txn.amount
             elif txn.amount > 0:
                 receivables += txn.amount
             else:
                 payables += abs(txn.amount)
-        
-        self._position = CashPosition(
+        return CashPosition(
             settled_cash=settled,
             unsettled_receivables=receivables,
             unsettled_payables=payables,
-            restricted_cash=self._restricted_cash_as_of(today),
-            last_updated=datetime.utcnow()
+            restricted_cash=self._restricted_cash_as_of(valuation_date),
+            last_updated=datetime.utcnow(),
         )
-    
+
+    def _update_position(self, as_of: Optional[date] = None) -> None:
+        """Refresh the cached position using the persistent/current clock."""
+        self._position = self._position_for_date(as_of)
+
     def get_position(self, as_of: Optional[date] = None) -> CashPosition:
-        """Get current cash position.
-        
-        Args:
-            as_of: Optional valuation date for this call only; does not
-                change the persistent configured date.
-        
-        Returns:
-            Current cash position snapshot
+        """Get current cash or a historical/future point-in-time cash position.
+
+        A per-call date is a read-only projection and never overwrites the
+        cached current position used by transaction authorization methods.
         """
-        self._update_position(as_of=as_of)
-        return self._position
-    
+        if as_of is None:
+            self._update_position()
+            return self._position
+        return self._position_for_date(as_of)
+
     def get_buying_power(self, reserve_pct: Decimal = Decimal('0.01')) -> Decimal:
         """Calculate available buying power.
         
