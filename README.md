@@ -31,9 +31,11 @@ limits remain the only hard exposure boundaries.
 
 A callable PITDistributionalForecaster provides a research baseline with
 separate matured training, residual-calibration and later evaluation windows.
-It generates distributional forecasts but leaves them allocation-ineligible
-until a reviewer attests to the exact frozen evaluation report. It is not an
-automatic vendor-data training service and is not yet invoked by the paper CLI.
+It produces distributional forecasts and saves/reloads a versioned JSON model
+artifact with an integrity checksum (not a digital signature). Forecasts
+remain allocation-ineligible until a reviewer attests to the exact frozen
+evaluation report. It is not an automatic vendor-data training service and is
+not yet invoked by the paper CLI.
 
 ## Install
 
