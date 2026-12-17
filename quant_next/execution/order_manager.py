@@ -17,6 +17,13 @@ from quant_next.core.exceptions import OrderError, ExecutionError
 logger = logging.getLogger(__name__)
 
 
+def _next_lifecycle_timestamp(previous: datetime) -> datetime:
+    """Return a UTC-now timestamp that cannot move behind the prior event."""
+    if previous.tzinfo is None or previous.utcoffset() is None:
+        return max(datetime.utcnow(), previous)
+    return max(datetime.now(timezone.utc), previous)
+
+
 class OrderManager:
     """Manage order lifecycle through event sourcing.
     
@@ -299,7 +306,7 @@ class OrderManager:
         event = OrderCancelledEvent(
             event_id=uuid4(),
             event_type=EventType.ORDER_CANCELLED,
-            timestamp=datetime.now(timezone.utc),
+            timestamp=_next_lifecycle_timestamp(state.updated_at),
             order_id=order_id,
             security_id=state.security_id,
             sequence_number=0,
