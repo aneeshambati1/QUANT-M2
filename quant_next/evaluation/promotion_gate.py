@@ -316,3 +316,47 @@ def assess_promotion_evidence(
         blocking_reasons=tuple(reasons),
         passed_checks=tuple(passed),
     )
+
+def assess_promotion_evidence_against_ledger(
+    evidence: PromotionEvidence,
+    ledger,
+    *,
+    policy: PromotionPolicy | None = None,
+) -> PromotionAssessment:
+    """Reconcile evidence against the actual verified append-only trial ledger.
+
+    The ledger's get_events() path verifies event content hashes and legal
+    STARTED -> COMPLETED/FAILED transitions before content_fingerprint()
+    returns. All started, completed and failed trials contribute to the count.
+    A caller-supplied fingerprint or count cannot override the actual ledger.
+    """
+    from quant_next.evaluation.trial_ledger import SQLiteTrialLedger
+
+    if not isinstance(ledger, SQLiteTrialLedger):
+        raise TypeError("ledger must be a SQLiteTrialLedger")
+    ledger_count = ledger.total_trials()
+    ledger_fingerprint = ledger.content_fingerprint()
+    assessment = assess_promotion_evidence(
+        evidence,
+        ledger_total_trials=ledger_count,
+        policy=policy,
+    )
+    if evidence.trial_ledger_sha256 == ledger_fingerprint:
+        return assessment
+
+    reason = "trial ledger content fingerprint does not match the submitted evidence"
+    reasons = assessment.blocking_reasons + (reason,)
+    chained = hashlib.sha256(
+        (assessment.evidence_sha256 + ledger_fingerprint).encode("utf-8")
+    ).hexdigest()
+    return PromotionAssessment(
+        status="BLOCKED",
+        policy_version=assessment.policy_version,
+        trial_count_in_ledger=ledger_count,
+        evidence_sha256=chained,
+        blocking_reasons=reasons,
+        passed_checks=assessment.passed_checks,
+        automatic_promotion=False,
+        independent_review_required=True,
+    )
+
