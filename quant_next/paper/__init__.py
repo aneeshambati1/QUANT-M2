@@ -2,6 +2,7 @@
 
 from .portfolio import PaperPortfolio, PortfolioSnapshot
 from .broker import PaperBroker, PaperBrokerConfig
+from .market_restrictions import MarketExecutionRestrictions
 from .trading_engine import PaperTradingEngine, TradingDayResult
 
 __all__ = [
@@ -9,6 +10,7 @@ __all__ = [
     'PortfolioSnapshot',
     'PaperBroker',
     'PaperBrokerConfig',
+    'MarketExecutionRestrictions',
     'PaperTradingEngine',
     'TradingDayResult'
 ]
