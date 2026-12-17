@@ -161,6 +161,28 @@ independent audit. The model is a pooled residual-quantile research baseline;
 it is not a per-security heteroskedastic model and does not establish live
 predictive performance.
 
+Persist and reuse the fitted model through the versioned JSON artifact API:
+
+~~~python
+from quant_next.evaluation import PITDistributionalForecaster
+
+forecaster = PITDistributionalForecaster.fit(
+    examples,
+    training_cutoff=training_cutoff,
+    evaluation_start=evaluation_start,
+    evaluation_cutoff=evaluation_cutoff,
+)
+artifact_sha256 = forecaster.save("state/models/pit-distributional.json")
+forecaster = PITDistributionalForecaster.load("state/models/pit-distributional.json")
+~~~
+
+The writer atomically replaces the artifact and applies owner-only file
+permissions on POSIX systems. Its embedded SHA-256 digest detects accidental
+content changes; it is not a digital signature and does not authenticate the
+publisher. Do not treat a model artifact as a licence record or independent
+review. Keep training data, source manifests and review records in controlled
+storage separately.
+
 ## 3. Import an externally held opening account (optional)
 
 A paper account that starts with existing holdings must not be initialized by
