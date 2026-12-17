@@ -595,13 +595,17 @@ def _write_forecaster_fixture_bundle(path):
         for security in range(6):
             instrument_id = UUID(int=security + 1)
             momentum = Decimal(sample % 13 - 6) / Decimal("100")
+            reversal = Decimal((sample * 2 + security) % 9 - 4) / Decimal("100")
             volatility = Decimal((sample * 3 + security) % 11 + 1) / Decimal("100")
+            turnover = Decimal((sample * 5 + security) % 19 + 2) / Decimal("100")
             trend = Decimal((sample * 7 + security * 2) % 17 - 8) / Decimal("100")
             noise = Decimal((sample * 5 + security * 3) % 9 - 4) / Decimal("10000")
             target = (
                 Decimal("0.08") * momentum
                 - Decimal("0.05") * volatility
                 + Decimal("0.03") * trend
+                + Decimal("0.02") * reversal
+                + Decimal("0.001") * turnover
                 + noise
             )
             examples.append({
@@ -618,9 +622,11 @@ def _write_forecaster_fixture_bundle(path):
                 ).hexdigest(),
                 "feature_version": "pit-feature-v1",
                 "features": {
+                    "average_daily_turnover_20": str(turnover),
                     "momentum_12_1": str(momentum),
-                    "realized_volatility_63": str(volatility),
                     "price_vs_sma_50": str(trend),
+                    "realized_volatility_63": str(volatility),
+                    "short_term_reversal_1m": str(reversal),
                 },
                 "target_return": str(target),
             })
@@ -833,3 +839,98 @@ def test_download_nse_range_cli_reports_failed_dates_with_nonzero_exit(tmp_path,
     report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
     assert report["failed"] == 1
     assert report["failed_dates"] == ["2024-01-01"]
+
+
+def test_forecast_pit_session_cli_builds_paper_compatible_forecasts(tmp_path):
+    from datetime import time
+    from zoneinfo import ZoneInfo
+
+    from quant_next.evaluation.pit_distributional_forecaster import PITDistributionalForecaster
+    from quant_next.truth.pit_feature_store import PITFeatureSnapshot, PITFeatureStore
+
+    dataset = tmp_path / "dataset.json"
+    model_path = tmp_path / "model.json"
+    report = tmp_path / "fit-report.json"
+    _write_forecaster_fixture_bundle(dataset)
+    assert main([
+        "fit-pit-forecaster",
+        "--dataset-json", str(dataset),
+        "--training-cutoff", "2022-01-01",
+        "--evaluation-start", "2023-07-01",
+        "--evaluation-cutoff", "2026-01-01",
+        "--minimum-training-samples", "30",
+        "--minimum-residual-samples", "40",
+        "--minimum-evaluation-samples", "40",
+        "--model-output", str(model_path),
+        "--report-output", str(report),
+    ]) == 0
+    model = PITDistributionalForecaster.load(model_path)
+    feature_day = model.evaluation_end + timedelta(days=10)
+    ist = ZoneInfo("Asia/Kolkata")
+    close = datetime.combine(feature_day, time(15, 30), ist)
+    cutoff = datetime.combine(feature_day, time(17, 0), ist)
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    feature_store = PITFeatureStore(store)
+    input_id = sha256(b"forecast-session-input").hexdigest()
+    values = {
+        "average_daily_turnover_20": Decimal("1000000"),
+        "momentum_12_1": Decimal("0.08"),
+        "price_vs_sma_50": Decimal("0.03"),
+        "realized_volatility_63": Decimal("0.04"),
+        "short_term_reversal_1m": Decimal("-0.01"),
+    }
+    for name, value in values.items():
+        feature_store.append(PITFeatureSnapshot(
+            instrument_id=UUID(int=101),
+            feature_name=name,
+            value=value,
+            unit="fixture_unit",
+            feature_version=model.point_model.feature_version,
+            input_snapshot_id=input_id,
+            effective_at=close,
+            public_available_at=close + timedelta(minutes=5),
+            system_ingested_at=close + timedelta(minutes=10),
+            source_id="reviewed-feature-pipeline",
+        ))
+    store.close()
+
+    request_path = tmp_path / "forecast-request.json"
+    request_path.write_text(json.dumps({
+        "schema_version": 1,
+        "operation": "pit_forecast_session",
+        "requests": [{
+            "instrument_id": str(UUID(int=101)),
+            "feature_as_of": feature_day.isoformat(),
+            "cutoff_at": cutoff.isoformat(),
+            "data_grade": "unverified",
+            "out_of_distribution_score": "0.05",
+            "estimated_round_trip_cost": "0.002",
+            "duration": {
+                "expected_sessions": "63",
+                "q10_sessions": "21",
+                "q50_sessions": "63",
+                "q90_sessions": "126",
+            },
+        }],
+    }), encoding="utf-8")
+    output = tmp_path / "forecasts.json"
+    rc = main([
+        "forecast-pit-session",
+        "--store-dir", str(store_dir),
+        "--model-json", str(model_path),
+        "--request-json", str(request_path),
+        "--mode", "historical_public",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["operation"] == "pit_forecast_session"
+    assert result["approval_supplied"] is False
+    assert result["promotion"] == "NOT_PERFORMED"
+    assert len(result["forecasts"]) == 1
+    forecast = result["forecasts"][0]["forecast"]
+    assert forecast["instrument_id"] == str(UUID(int=101))
+    assert forecast["data_grade"] == "unverified"
+    assert len(forecast["horizons"][0]["quantiles"]) == 5
+    assert result["forecasts"][0]["provenance"]["allocation_eligible"] is False
