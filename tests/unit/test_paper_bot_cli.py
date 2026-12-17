@@ -194,6 +194,37 @@ def test_calendar_validation_checks_weekends_and_records_hash(tmp_path):
         _validate_calendar(weekend_bundle, calendar_path, "date", attest_official=True)
 
 
+def test_paper_runtime_pins_exact_configuration_bytes_and_blocks_drift(tmp_path):
+    from quant_next.bot.cli import _pin_paper_configuration
+
+    config = tmp_path / "paper.yaml"
+    config.write_text("risk_aversion: '2.0'\nmax_participation_rate: '0.01'\n", encoding="utf-8")
+    manifest = {}
+    first_hash = _pin_paper_configuration(manifest, config)
+
+    assert len(first_hash) == 64
+    assert manifest["paper_config_sha256"] == first_hash
+    assert manifest["paper_config_path"] == str(config)
+    assert _pin_paper_configuration(manifest, config) == first_hash
+
+    config.write_text("risk_aversion: '1.0'\nmax_participation_rate: '0.01'\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="differs from the version pinned"):
+        _pin_paper_configuration(manifest, config)
+
+
+def test_paper_runtime_blocks_configuration_path_change(tmp_path):
+    from quant_next.bot.cli import _pin_paper_configuration
+
+    original = tmp_path / "paper.yaml"
+    alternate = tmp_path / "paper-copy.yaml"
+    original.write_text("risk_aversion: '2.0'\n", encoding="utf-8")
+    alternate.write_text("risk_aversion: '2.0'\n", encoding="utf-8")
+    manifest = {}
+    _pin_paper_configuration(manifest, original)
+    with pytest.raises(ValueError, match="path differs"):
+        _pin_paper_configuration(manifest, alternate)
+
+
 def test_operator_cli_exposes_run_and_status_commands():
     parser = build_parser()
     run_args = parser.parse_args([
