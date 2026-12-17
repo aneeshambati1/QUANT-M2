@@ -79,10 +79,6 @@ class PITTrainingDatasetBuilder:
             raise ValueError("expected_sessions must be a non-empty sequence of datetime.date values")
         if tuple(sorted(set(sessions))) != sessions:
             raise ValueError("expected_sessions must be unique and strictly increasing")
-        if sessions[-1] >= training_cutoff:
-            # The calendar can extend beyond the cutoff, but future sessions
-            # are excluded below; keep this check intentionally non-fatal.
-            pass
         feature_names = tuple(required_features)
         if not feature_names or len(feature_names) != len(set(feature_names)):
             raise ValueError("required_features must be a non-empty unique sequence")
@@ -180,7 +176,7 @@ class PITTrainingDatasetBuilder:
             decision_close = datetime.combine(
                 decision_day, time(23, 59, 59), tzinfo=IST
             )
-            if first.effective_at > decision_close or first.effective_at.date() > decision_day:
+            if first.effective_at > decision_close or first.effective_at.astimezone(IST).date() > decision_day:
                 counters["unavailable_features"] += 1
                 continue
             if latest_available_at > decision_close:
