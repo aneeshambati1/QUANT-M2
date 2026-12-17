@@ -303,3 +303,24 @@ def test_bundle_rejects_coercive_json_fields(tmp_path, mutate, message):
 
     with pytest.raises(PaperBundleError, match=message):
         load_paper_cycle_bundle(bundle_path)
+
+
+def test_unresolved_session_attempt_blocks_replay():
+    from quant_next.bot.cli import _assert_session_attempt_reconciled
+
+    with pytest.raises(ValueError, match="unresolved prior attempt"):
+        _assert_session_attempt_reconciled({
+            "session_attempt": {"session_date": "2025-01-03", "state": "failed"}
+        })
+    with pytest.raises(ValueError, match="unresolved prior attempt"):
+        _assert_session_attempt_reconciled({
+            "session_attempt": {"session_date": "2025-01-03", "state": "running"}
+        })
+
+
+def test_completed_session_attempt_allows_next_session():
+    from quant_next.bot.cli import _assert_session_attempt_reconciled
+
+    _assert_session_attempt_reconciled({
+        "session_attempt": {"session_date": "2025-01-03", "state": "completed"}
+    })

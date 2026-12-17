@@ -245,6 +245,23 @@ def _cycle_report(result) -> dict[str, Any]:
     }
 
 
+def _assert_session_attempt_reconciled(manifest: dict[str, Any]) -> None:
+    """Refuse to replay a session whose previous execution may have side effects."""
+    attempt = manifest.get("session_attempt")
+    if attempt is None:
+        return
+    if not isinstance(attempt, dict) or attempt.get("state") != "completed":
+        attempted_date = (
+            attempt.get("session_date", "unknown")
+            if isinstance(attempt, dict) else "unknown"
+        )
+        state = attempt.get("state", "unknown") if isinstance(attempt, dict) else "invalid"
+        raise ValueError(
+            f"paper session {attempted_date} has an unresolved prior attempt "
+            f"(state={state}); reconcile the journal and operator report before retrying"
+        )
+
+
 def run_paper_session(args: argparse.Namespace) -> int:
     if args.bundle is not None:
         bundle = load_paper_cycle_bundle(args.bundle)
@@ -270,6 +287,7 @@ def run_paper_session(args: argparse.Namespace) -> int:
     state_dir.mkdir(parents=True, exist_ok=True)
     journal_path, manifest_path = _manifest_paths(state_dir)
     manifest = _read_manifest(manifest_path, args.initial_cash)
+    _assert_session_attempt_reconciled(manifest)
     previous_session = manifest.get("last_completed_session")
     if previous_session and bundle.as_of.date() <= date.fromisoformat(previous_session):
         raise ValueError(
@@ -280,25 +298,34 @@ def run_paper_session(args: argparse.Namespace) -> int:
     if report_path.exists():
         raise ValueError(f"report already exists for session {bundle.as_of.date()}: {report_path}")
 
-    engine = PaperTradingEngine(
-        initial_cash=args.initial_cash,
-        execution_journal_path=str(journal_path),
-    )
-    reconciliation = engine.portfolio.reconcile_accounting()
-    if reconciliation:
-        raise ValueError(
-            "execution journal accounting reconciliation failed: "
-            + "; ".join(reconciliation[:10])
-        )
-    if engine.portfolio.event_store.has_critical_failures():
-        raise ValueError("execution journal has unresolved critical accounting deliveries")
+    attempt_started = datetime.now(timezone.utc).isoformat()
+    manifest["session_attempt"] = {
+        "session_date": bundle.as_of.date().isoformat(),
+        "state": "running",
+        "started_at": attempt_started,
+    }
+    _write_json_atomic(manifest_path, manifest)
 
-    if manifest.get("risk_halted"):
-        engine.portfolio.risk_authority.emergency_halt(
-            str(manifest.get("risk_halt_reason") or "Persisted risk halt")
-        )
-    bot = PaperTradingBot(engine, config)
+    engine = None
     try:
+        engine = PaperTradingEngine(
+            initial_cash=args.initial_cash,
+            execution_journal_path=str(journal_path),
+        )
+        reconciliation = engine.portfolio.reconcile_accounting()
+        if reconciliation:
+            raise ValueError(
+                "execution journal accounting reconciliation failed: "
+                + "; ".join(reconciliation[:10])
+            )
+        if engine.portfolio.event_store.has_critical_failures():
+            raise ValueError("execution journal has unresolved critical accounting deliveries")
+
+        if manifest.get("risk_halted"):
+            engine.portfolio.risk_authority.emergency_halt(
+                str(manifest.get("risk_halt_reason") or "Persisted risk halt")
+            )
+        bot = PaperTradingBot(engine, config)
         result = bot.run_cycle(
             as_of=bundle.as_of, quotes=bundle.quotes, forecasts=bundle.forecasts,
             return_panel=bundle.return_panel, sector_by_security=bundle.sector_by_security,
@@ -309,50 +336,66 @@ def run_paper_session(args: argparse.Namespace) -> int:
             raise ValueError(
                 "paper account failed post-session integrity checks: " + "; ".join(integrity_errors[:10])
             )
-    except Exception:
-        manifest.update({
+
+        report = _cycle_report(result)
+        report["market_data"] = {
+            "exchange": bundle.exchange,
+            "calendar_operator_attestation": True,
+            "quote_count": len(bundle.quotes),
+            "forecast_count": len(bundle.forecasts),
+            "return_observation_count": len(bundle.return_panel.observations),
+            "return_panel_snapshot_id": str(bundle.return_panel.snapshot_id),
+            "return_panel_provenance": bundle.return_panel.provenance_ref,
+            "calendar_grade": CalendarGrade.OPERATOR_ATTESTED.value,
+            "calendar_sha256": calendar_hash,
+        }
+        report["account_health"] = {
             "risk_halted": engine.portfolio.risk_authority.is_halted,
             "risk_halt_reason": engine.portfolio.risk_authority.halt_reason,
+            "active_orders": len(engine.portfolio.order_manager.get_active_orders()),
+            "accounting_reconciliation": "passed",
+            "portfolio_integrity": "passed",
+        }
+        _write_json_atomic(report_path, report)
+        completed_at = datetime.now(timezone.utc).isoformat()
+        manifest.update({
+            "initial_cash": str(args.initial_cash),
+            "last_completed_session": result.trade_date.isoformat(),
+            "last_report": str(report_path),
+            "last_calendar_sha256": calendar_hash,
+            "execution_journal": str(journal_path),
+            "risk_halted": engine.portfolio.risk_authority.is_halted,
+            "risk_halt_reason": engine.portfolio.risk_authority.halt_reason,
+            "session_attempt": {
+                "session_date": result.trade_date.isoformat(),
+                "state": "completed",
+                "started_at": attempt_started,
+                "completed_at": completed_at,
+            },
         })
         _write_json_atomic(manifest_path, manifest)
-        engine.close()
+        print(json.dumps({"report": str(report_path), "result": report}, indent=2))
+        return 0
+    except Exception:
+        failed_at = datetime.now(timezone.utc).isoformat()
+        if engine is not None:
+            manifest.update({
+                "risk_halted": engine.portfolio.risk_authority.is_halted,
+                "risk_halt_reason": engine.portfolio.risk_authority.halt_reason,
+            })
+        manifest["session_attempt"] = {
+            "session_date": bundle.as_of.date().isoformat(),
+            "state": "failed",
+            "started_at": attempt_started,
+            "failed_at": failed_at,
+            "failure": "paper session failed; reconcile the execution journal before retrying",
+        }
+        _write_json_atomic(manifest_path, manifest)
         raise
+    finally:
+        if engine is not None:
+            engine.close()
 
-    report = _cycle_report(result)
-    report["market_data"] = {
-        "exchange": bundle.exchange,
-        "calendar_operator_attestation": True,
-        "quote_count": len(bundle.quotes),
-        "forecast_count": len(bundle.forecasts),
-        "return_observation_count": len(bundle.return_panel.observations),
-        "return_panel_snapshot_id": str(bundle.return_panel.snapshot_id),
-        "return_panel_provenance": bundle.return_panel.provenance_ref,
-        "calendar_grade": CalendarGrade.OPERATOR_ATTESTED.value,
-        "calendar_sha256": calendar_hash,
-    }
-    report["account_health"] = {
-        "risk_halted": engine.portfolio.risk_authority.is_halted,
-        "risk_halt_reason": engine.portfolio.risk_authority.halt_reason,
-        "active_orders": len(engine.portfolio.order_manager.get_active_orders()),
-        "accounting_reconciliation": "passed",
-        "portfolio_integrity": "passed",
-    }
-    _write_json_atomic(report_path, report)
-    manifest.update({
-        "initial_cash": str(args.initial_cash),
-        "last_completed_session": result.trade_date.isoformat(),
-        "last_report": str(report_path),
-        "last_calendar_sha256": calendar_hash,
-        "execution_journal": str(journal_path),
-    })
-    manifest.update({
-        "risk_halted": engine.portfolio.risk_authority.is_halted,
-        "risk_halt_reason": engine.portfolio.risk_authority.halt_reason,
-    })
-    _write_json_atomic(manifest_path, manifest)
-    engine.close()
-    print(json.dumps({"report": str(report_path), "result": report}, indent=2))
-    return 0
 
 
 def show_status(args: argparse.Namespace) -> int:
@@ -378,13 +421,21 @@ def show_status(args: argparse.Namespace) -> int:
     health_critical = bool(
         reconciliation_errors or integrity_errors or critical_delivery_failures
     )
+    session_attempt = manifest.get("session_attempt")
+    unresolved_attempt = bool(
+        session_attempt is not None
+        and (not isinstance(session_attempt, dict) or session_attempt.get("state") != "completed")
+    )
     account_health = (
-        "CRITICAL" if health_critical else ("HALTED" if risk_halted else "HEALTHY")
+        "CRITICAL" if health_critical else (
+            "HALTED" if risk_halted or unresolved_attempt else "HEALTHY"
+        )
     )
     status = {
         "execution_mode": "PAPER",
         "last_completed_session": manifest.get("last_completed_session"),
         "last_report": manifest.get("last_report"),
+        "session_attempt": session_attempt,
         "journal_events": len(engine.portfolio.event_store.get_all_events()),
         "active_orders": [
             {
@@ -434,7 +485,8 @@ def show_status(args: argparse.Namespace) -> int:
         },
     }
     print(json.dumps(status, indent=2))
-    return 2 if health_critical or risk_halted else 0
+    engine.close()
+    return 2 if health_critical or risk_halted or unresolved_attempt else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
