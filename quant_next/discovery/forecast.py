@@ -20,6 +20,12 @@ REQUIRED_QUANTILE_LEVELS: Tuple[Decimal, ...] = tuple(
     Decimal(value) for value in ("0.05", "0.25", "0.50", "0.75", "0.95")
 )
 
+def _require_finite_decimal(name: str, value: Decimal) -> None:
+    if not isinstance(value, Decimal) or not value.is_finite():
+        raise ValueError(f"{name} must be a finite Decimal")
+
+
+
 
 class ForecastDataGrade(str, Enum):
     VERIFIED_PIT = "verified_pit"
@@ -36,6 +42,8 @@ class QuantileEstimate:
     value: Decimal
 
     def __post_init__(self) -> None:
+        _require_finite_decimal("quantile level", self.level)
+        _require_finite_decimal("quantile value", self.value)
         if not Decimal("0") < self.level < Decimal("1"):
             raise ValueError("quantile level must be strictly between 0 and 1")
 
@@ -56,10 +64,20 @@ class CalibrationMetrics:
     mean_absolute_calibration_error: Optional[Decimal] = None
 
     def __post_init__(self) -> None:
-        if self.sample_count < 0:
-            raise ValueError("sample_count cannot be negative")
-        if not self.method.strip():
+        if isinstance(self.sample_count, bool) or not isinstance(self.sample_count, int) or self.sample_count < 0:
+            raise ValueError("sample_count must be a non-negative integer")
+        if not isinstance(self.calibrated, bool):
+            raise ValueError("calibrated must be a boolean")
+        if not isinstance(self.method, str) or not self.method.strip():
             raise ValueError("calibration method must be named")
+        for name, value in (
+            ("brier_score", self.brier_score),
+            ("conformal_interval_coverage", self.conformal_interval_coverage),
+            ("nominal_interval_coverage", self.nominal_interval_coverage),
+            ("mean_absolute_calibration_error", self.mean_absolute_calibration_error),
+        ):
+            if value is not None:
+                _require_finite_decimal(name, value)
         if self.evaluation_end < self.evaluation_start:
             raise ValueError("calibration evaluation interval is reversed")
         if self.training_cutoff >= self.evaluation_start:
@@ -89,6 +107,13 @@ class DurationDistribution:
     probability_thesis_invalidated_before_horizon: Optional[Decimal] = None
 
     def __post_init__(self) -> None:
+        for name, value in (
+            ("expected_sessions", self.expected_sessions),
+            ("q10_sessions", self.q10_sessions),
+            ("q50_sessions", self.q50_sessions),
+            ("q90_sessions", self.q90_sessions),
+        ):
+            _require_finite_decimal(name, value)
         if self.q10_sessions <= 0:
             raise ValueError("duration quantiles must be positive")
         if not self.q10_sessions <= self.q50_sessions <= self.q90_sessions:
@@ -118,6 +143,17 @@ class HorizonForecast:
     def __post_init__(self) -> None:
         if self.horizon_sessions not in SUPPORTED_HORIZONS:
             raise ValueError(f"unsupported forecast horizon: {self.horizon_sessions}")
+        for name, value in (
+            ("expected_return", self.expected_return),
+            ("median_return", self.median_return),
+            ("expected_shortfall_05", self.expected_shortfall_05),
+            ("probability_positive", self.probability_positive),
+        ):
+            _require_finite_decimal(name, value)
+        if self.probability_right_tail is not None:
+            _require_finite_decimal("probability_right_tail", self.probability_right_tail)
+        if self.right_tail_threshold is not None:
+            _require_finite_decimal("right_tail_threshold", self.right_tail_threshold)
         if not Decimal("0") <= self.probability_positive <= Decimal("1"):
             raise ValueError("probability_positive must be in [0, 1]")
         if len(self.quantiles) != len(REQUIRED_QUANTILE_LEVELS):
@@ -160,10 +196,18 @@ class DistributionalForecast:
     forecast_id: UUID = field(default_factory=uuid4)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.instrument_id, UUID) or not isinstance(self.snapshot_id, UUID):
+            raise TypeError("forecast instrument_id and snapshot_id must be UUIDs")
         if self.cutoff_at.tzinfo is None or self.cutoff_at.utcoffset() is None:
             raise ValueError("forecast cutoff_at must be timezone-aware")
-        if not self.model_version.strip() or not self.feature_version.strip():
-            raise ValueError("model_version and feature_version must be non-empty")
+        if not isinstance(self.model_version, str) or not self.model_version.strip():
+            raise ValueError("model_version must be non-empty")
+        if not isinstance(self.feature_version, str) or not self.feature_version.strip():
+            raise ValueError("feature_version must be non-empty")
+        if not isinstance(self.data_grade, ForecastDataGrade):
+            raise ValueError("data_grade must be a ForecastDataGrade")
+        _require_finite_decimal("out_of_distribution_score", self.out_of_distribution_score)
+        _require_finite_decimal("estimated_round_trip_cost", self.estimated_round_trip_cost)
         if not Decimal("0") <= self.out_of_distribution_score <= Decimal("1"):
             raise ValueError("out_of_distribution_score must be in [0, 1]")
         if self.estimated_round_trip_cost < 0:
