@@ -349,16 +349,16 @@ class TestRiskAuthorityEventIdentity:
     [Decimal("NaN"), Decimal("Infinity"), Decimal("0"), 10.0],
 )
 def test_risk_authority_rejects_invalid_reference_price(bad_price):
-    order = TestRiskAuthority()._create_order_state(quantity=Decimal("1"))
     harness = TestRiskAuthority()
-    harness.setUp()
+    harness.setup_method()
+    order = harness._create_order_state(quantity=Decimal("1"))
     with pytest.raises(ValueError, match="current_price"):
         harness.authority.authorize_order(order, current_price=bad_price)
 
 
 def test_risk_authority_rejects_invalid_market_marks_before_checks():
     harness = TestRiskAuthority()
-    harness.setUp()
+    harness.setup_method()
     order = harness._create_order_state(quantity=Decimal("1"))
     with pytest.raises(ValueError, match="positive finite Decimals"):
         harness.authority.authorize_order(
