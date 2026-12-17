@@ -263,6 +263,8 @@ def test_operator_attestation_does_not_claim_verified_official_calendar(tmp_path
         (lambda p: p["forecasts"][0].update(invalidation_triggers="bad"), "invalidation_triggers must be a JSON array"),
         (lambda p: p.update(schema_version=True), "schema_version must be an integer"),
         (lambda p: p["quotes"][0].update(symbol=123), "symbol must be a string"),
+        (lambda p: p["quotes"][0].pop("tick_size"), "quotes\\[0\\].tick_size is required"),
+        (lambda p: p["quotes"][0].update(last_price="100.03"), "last_price is not aligned to the instrument tick size"),
     ],
 )
 def test_bundle_rejects_coercive_json_fields(tmp_path, mutate, message):
