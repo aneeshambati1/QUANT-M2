@@ -25,6 +25,10 @@ from .forecast_calibration import (
     ForecastCalibrationObservation, ForecastCalibrationReport,
     evaluate_forecast_calibration,
 )
+from .pit_distributional_forecaster import (
+    PITDistributionalConfig, PITCalibrationApproval,
+    PITDistributionalTrainingReport, PITDistributionalForecaster,
+)
 from .spa_test import SPATestResult, hansen_spa_test
 from .promotion_gate import (
     PromotionPolicy, PromotionEvidence, PromotionAssessment, TopKAttribution,
@@ -90,4 +94,6 @@ __all__ = [
     'PITDatasetBuildReport', 'PITTrainingDatasetBuilder',
     'PITTrainingExample', 'PITLinearRidgeConfig',
     'PITLinearRidgeBaseline', 'PITLinearBaselinePrediction',
+    'PITDistributionalConfig', 'PITCalibrationApproval',
+    'PITDistributionalTrainingReport', 'PITDistributionalForecaster',
 ]
