@@ -332,9 +332,39 @@ class EventStore:
                     )
             
             elif event.event_type == EventType.ORDER_CANCELLED:
-                if order_state.is_terminal:
+                if not isinstance(event, OrderCancelledEvent):
+                    raise ExecutionError("ORDER_CANCELLED must use OrderCancelledEvent")
+                if not order_state.can_transition_to(OrderStatus.CANCELLED):
                     raise ExecutionError(
-                        f"Cannot cancel terminal order {event.order_id}"
+                        f"Cannot cancel order in status {order_state.status.value}"
+                    )
+                previous = order_state.updated_at
+                if (
+                    (event.timestamp.tzinfo is None)
+                    != (previous.tzinfo is None)
+                    or event.timestamp < previous
+                ):
+                    raise ExecutionError(
+                        "Cancellation timestamp cannot precede the latest order event"
+                    )
+
+            elif event.event_type == EventType.ORDER_REJECTED:
+                if not isinstance(event, OrderRejectedEvent):
+                    raise ExecutionError("ORDER_REJECTED must use OrderRejectedEvent")
+                if order_state.status not in {
+                    OrderStatus.CREATED, OrderStatus.SUBMITTED
+                }:
+                    raise ExecutionError(
+                        f"Cannot reject order in status {order_state.status.value}"
+                    )
+                previous = order_state.updated_at
+                if (
+                    (event.timestamp.tzinfo is None)
+                    != (previous.tzinfo is None)
+                    or event.timestamp < previous
+                ):
+                    raise ExecutionError(
+                        "Rejection timestamp cannot precede the latest order event"
                     )
     
     def _assign_sequence(self, event: ExecutionEvent, seq: int) -> ExecutionEvent:
