@@ -542,6 +542,12 @@ class PaperTradingEngine:
             allow_nan=False, default=str,
         )
         envelope = {
+            # Retain legacy top-level status fields for existing operator tooling.
+            "schema_version": state["schema_version"],
+            "artifact_type": state["artifact_type"],
+            "restorable_account_state": False,
+            "saved_at": state["saved_at"],
+            "portfolio_summary": state["portfolio_summary"],
             "payload": state,
             "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         }
