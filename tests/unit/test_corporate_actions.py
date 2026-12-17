@@ -125,6 +125,28 @@ class TestCorporateActionProcessor:
         )
         assert factor == Decimal('2')
     
+    def test_adjust_historical_prices_divides_by_split_share_multiplier(self):
+        processor = CorporateActionProcessor()
+        security_id = uuid4()
+        processor.record_action(CorporateAction(
+            action_id=uuid4(),
+            security_id=security_id,
+            action_type=CorporateActionType.SPLIT,
+            ex_date=date(2020, 6, 1),
+            record_date=date(2020, 5, 28),
+            announcement_date=date(2020, 5, 15),
+            ratio_numerator=2,
+            ratio_denominator=1,
+        ))
+
+        adjusted = processor.adjust_historical_prices(
+            security_id,
+            [{"date": date(2020, 5, 29), "close": "100"}],
+            as_of=date(2020, 6, 2),
+        )
+        assert adjusted[0]["adjusted_close"] == 50.0
+        assert adjusted[0]["adjustment_factor"] == 2.0
+
     def test_validate_action_sequence(self):
         """Test action sequence validation."""
         processor = CorporateActionProcessor()
