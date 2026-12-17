@@ -551,3 +551,40 @@ class TestPersistenceBoundary:
         ledger.adjust_for_split(sec, 2, 1, action_id="s1")
         assert ledger.applied_corporate_actions() is not None
         assert ledger.bonus_action_references() is not None
+
+
+def test_restore_split_snapshot_rejects_boolean_integer_coercion():
+    fresh = TaxLotLedger()
+    with pytest.raises(TaxLotError, match="ratios and lots_adjusted must be integers"):
+        fresh.restore_applied_corporate_actions({
+            "bad-split": {
+                "security_id": str(uuid4()),
+                "ratio_numerator": True,
+                "ratio_denominator": 2,
+                "lots_adjusted": 1,
+            }
+        })
+    assert fresh.applied_corporate_actions() == {}
+
+
+def test_restore_demerger_snapshot_rejects_truthy_string_boolean():
+    fresh = TaxLotLedger()
+    source, child, lot_id = uuid4(), uuid4(), uuid4()
+    with pytest.raises(TaxLotError, match="child_stt_paid must be a boolean"):
+        fresh.restore_demerger_action_references({
+            "bad-demerger": {
+                "source_security_id": str(source),
+                "target_security_id": str(child),
+                "effective_date": "2024-06-01",
+                "ratio_numerator": 1,
+                "ratio_denominator": 1,
+                "child_cost_allocation_pct": "0.25",
+                "child_acquisition_date": "2024-06-01",
+                "child_stt_paid": "false",
+                "eligible_lot_ids": [str(lot_id)],
+                "source_id": "official-circular",
+                "source_sha256": "a" * 64,
+                "child_lot_ids": [],
+            }
+        })
+    assert fresh.demerger_action_references() == {}
