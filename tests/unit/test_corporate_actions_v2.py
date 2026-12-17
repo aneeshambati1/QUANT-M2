@@ -303,3 +303,68 @@ def test_record_date_must_not_precede_ex_date():
             record_date=date(2024, 5, 31),
             effective_date=None,
         )
+
+
+def test_historical_price_factor_applies_only_actions_after_bar_and_known_by_cutoff():
+    timeline = CorporateActionTimeline()
+    timeline.add(_ca(
+        "split-known", "I1", ExtendedCAType.SPLIT,
+        date(2024, 6, 1), dt(2024, 5, 15), 2, 1,
+    ))
+    timeline.add(_ca(
+        "split-future-known", "I1", ExtendedCAType.SPLIT,
+        date(2024, 7, 1), dt(2024, 6, 25), 3, 1,
+    ))
+    timeline.add(_ca(
+        "split-not-yet-ingested", "I1", ExtendedCAType.SPLIT,
+        date(2024, 8, 1), dt(2024, 6, 20), 4, 1,
+        ingested=dt(2024, 7, 5),
+    ))
+    factor = timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 7, 10), dt(2024, 7, 1),
+    )
+    assert factor == Decimal("0.5") * Decimal("0.3333333333333333333333333333")
+
+
+def test_historical_price_factor_uses_prior_close_for_dividend_and_rights():
+    timeline = CorporateActionTimeline()
+    dividend = ExtendedCorporateAction(
+        action_id="div", instrument_id="I1", issuer_id=None,
+        action_type=ExtendedCAType.DIVIDEND,
+        announced_at=dt(2024, 5, 1), public_available_at=dt(2024, 5, 1),
+        system_ingested_at=dt(2024, 5, 1), ex_date=date(2024, 6, 1),
+        record_date=date(2024, 6, 1), effective_date=None,
+        cash_amount_per_share=Decimal("5"),
+    )
+    timeline.add(dividend)
+    factor = timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 6, 10),
+        previous_close_by_ex_date={date(2024, 6, 1): Decimal("100")},
+    )
+    assert factor == Decimal("0.95")
+
+
+def test_historical_price_factor_fails_closed_on_missing_reference_and_merger():
+    timeline = CorporateActionTimeline()
+    timeline.add(ExtendedCorporateAction(
+        action_id="div", instrument_id="I1", issuer_id=None,
+        action_type=ExtendedCAType.DIVIDEND,
+        announced_at=dt(2024, 5, 1), public_available_at=dt(2024, 5, 1),
+        system_ingested_at=dt(2024, 5, 1), ex_date=date(2024, 6, 1),
+        record_date=date(2024, 6, 1), effective_date=None,
+        cash_amount_per_share=Decimal("5"),
+    ))
+    with pytest.raises(ValueError, match="missing prior-session raw close"):
+        timeline.historical_price_factor(
+            "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 6, 10),
+        )
+    timeline.add(_ca(
+        "demerger", "I1", ExtendedCAType.DEMERGER,
+        date(2024, 6, 5), dt(2024, 5, 1), successor="I2",
+        alloc_pct=Decimal("0.3"),
+    ))
+    with pytest.raises(ValueError, match="requires explicit successor-series"):
+        timeline.historical_price_factor(
+            "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 6, 10),
+            previous_close_by_ex_date={date(2024, 6, 1): Decimal("100")},
+        )
