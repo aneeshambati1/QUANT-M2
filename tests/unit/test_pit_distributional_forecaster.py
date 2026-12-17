@@ -1,5 +1,7 @@
 """Tests for a three-period point-in-time distributional forecast pipeline."""
 from dataclasses import replace
+import json
+import stat
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -275,3 +277,53 @@ def test_forecaster_is_available_through_lazy_evaluation_package_export():
     from quant_next.evaluation import PITDistributionalForecaster as Exported
 
     assert Exported is PITDistributionalForecaster
+
+
+
+def test_forecast_model_artifact_roundtrips_as_private_digest_checked_json(tmp_path):
+    model = _fit()
+    artifact_path = tmp_path / "models" / "pit-model.json"
+    digest = model.save(artifact_path)
+
+    assert len(digest) == 64
+    assert stat.S_IMODE(artifact_path.stat().st_mode) == 0o600
+    restored = PITDistributionalForecaster.load(artifact_path)
+    assert restored.model_id == model.model_id
+    assert restored.model_version == model.model_version
+    assert restored.residuals == model.residuals
+    assert restored.training_report.evaluation_report_sha256 == (
+        model.training_report.evaluation_report_sha256
+    )
+
+    original_forecast = _predict(model)
+    restored_forecast = _predict(restored)
+    original_horizon = original_forecast.horizon(21)
+    restored_horizon = restored_forecast.horizon(21)
+    assert original_horizon.expected_return == restored_horizon.expected_return
+    assert original_horizon.expected_shortfall_05 == restored_horizon.expected_shortfall_05
+    assert tuple(point.value for point in original_horizon.quantiles) == tuple(
+        point.value for point in restored_horizon.quantiles
+    )
+    assert restored_horizon.calibration.calibrated is False
+
+
+def test_forecast_model_artifact_detects_payload_tampering(tmp_path):
+    model = _fit()
+    payload = model.to_dict()
+    payload["residuals"][0] = str(Decimal(payload["residuals"][0]) + Decimal("0.01"))
+
+    with pytest.raises(ValueError, match="integrity digest is invalid"):
+        PITDistributionalForecaster.from_dict(payload)
+
+
+def test_forecast_model_artifact_rejects_unsupported_schema(tmp_path):
+    model = _fit()
+    payload = model.to_dict()
+    payload["schema_version"] = 99
+    # Recompute the digest to exercise version rejection rather than integrity.
+    payload.pop("artifact_sha256")
+    from quant_next.evaluation.pit_distributional_forecaster import _sha256
+    payload["artifact_sha256"] = _sha256(payload)
+
+    with pytest.raises(ValueError, match="unsupported forecast artifact schema_version"):
+        PITDistributionalForecaster.from_dict(payload)
