@@ -338,3 +338,35 @@ def test_high_quantile_calibration_error_is_not_allocation_eligible():
     eligible, reason = forecast(record).allocation_eligibility(63)
     assert not eligible
     assert "exceeds the configured tolerance" in reason
+
+def test_allocation_requires_calibration_horizon_and_model_provenance():
+    valid = forecast(calibration())
+    original = valid.horizons[0]
+
+    missing_horizon = replace(
+        original,
+        calibration=replace(original.calibration, horizon_sessions=None),
+    )
+    missing_model = replace(
+        original,
+        calibration=replace(original.calibration, model_version=None),
+    )
+    assert not replace(valid, horizons=(missing_horizon,)).allocation_eligibility(63)[0]
+    assert not replace(valid, horizons=(missing_model,)).allocation_eligibility(63)[0]
+
+    with pytest.raises(ValueError, match="calibration horizon does not match"):
+        replace(
+            valid,
+            horizons=(replace(
+                original,
+                calibration=replace(original.calibration, horizon_sessions=21),
+            ),),
+        )
+    with pytest.raises(ValueError, match="calibration model version does not match"):
+        replace(
+            valid,
+            horizons=(replace(
+                original,
+                calibration=replace(original.calibration, model_version="different-model"),
+            ),),
+        )
