@@ -216,20 +216,53 @@ class PaperPortfolio:
         """
         from quant_next.execution.events import OrderSide, OrderType
 
+        # Validate the complete request before creating even a CREATED order.
+        # Decimal NaN/Infinity and malformed valuation maps must never reach risk
+        # calculations or leave audit events behind.
+        if not isinstance(security_id, UUID):
+            raise TypeError("security_id must be a canonical instrument UUID")
+        if not isinstance(side, str):
+            raise TypeError("side must be a string")
+        if not isinstance(order_type, str):
+            raise TypeError("order_type must be a string")
         side_key = side.lower()
         type_key = order_type.lower()
         if side_key not in {"buy", "sell"}:
             raise ValueError("side must be 'buy' or 'sell'")
         if type_key not in {"limit", "market"}:
             raise ValueError("order_type must be 'limit' or 'market'")
-        if quantity <= 0 or price <= 0:
-            raise ValueError("quantity and reference price must be positive")
+        if (
+            not isinstance(quantity, Decimal)
+            or not quantity.is_finite()
+            or quantity <= 0
+        ):
+            raise ValueError("quantity must be a positive finite Decimal")
+        if (
+            not isinstance(price, Decimal)
+            or not price.is_finite()
+            or price <= 0
+        ):
+            raise ValueError("reference price must be a positive finite Decimal")
+        if as_of is not None and type(as_of) is not date:
+            raise TypeError("as_of must be a datetime.date or None")
 
         side_enum = OrderSide.BUY if side_key == "buy" else OrderSide.SELL
         type_enum = OrderType.LIMIT if type_key == "limit" else OrderType.MARKET
-        valuation_prices = dict(
+        raw_valuation_prices = (
             self._valuation_prices if security_prices is None else security_prices
         )
+        if not isinstance(raw_valuation_prices, dict):
+            raise TypeError("security_prices must be a mapping keyed by instrument UUID")
+        valuation_prices = dict(raw_valuation_prices)
+        for mark_id, mark_price in valuation_prices.items():
+            if not isinstance(mark_id, UUID):
+                raise TypeError("security_prices keys must be instrument UUIDs")
+            if (
+                not isinstance(mark_price, Decimal)
+                or not mark_price.is_finite()
+                or mark_price <= 0
+            ):
+                raise ValueError("security_prices values must be positive finite Decimals")
         valuation_date = as_of or self._valuation_date or date.today()
 
         # First create a non-routable CREATED order. Risk must approve it
