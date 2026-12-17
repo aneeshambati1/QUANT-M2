@@ -11,6 +11,7 @@ it is ultimately traded, rejected, or missed. This enables:
 from datetime import datetime, date
 from decimal import Decimal
 from typing import Dict, List, Optional, Any, Set
+import json
 from uuid import UUID, uuid4
 from dataclasses import dataclass, field
 from enum import Enum
@@ -80,7 +81,91 @@ class OpportunityRecord:
     model_version: str = ""
     
     metadata: Dict[str, Any] = field(default_factory=dict)
-    
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("opportunity_id", self.opportunity_id),
+            ("security_id", self.security_id),
+            ("mechanism_spec_id", self.mechanism_spec_id),
+        ):
+            if not isinstance(value, UUID):
+                raise TypeError(f"{name} must be a UUID")
+        if not isinstance(self.family, str) or not self.family.strip():
+            raise ValueError("family must be a non-empty string")
+        if not isinstance(self.discovered_at, datetime) or self.discovered_at.tzinfo is None or self.discovered_at.utcoffset() is None:
+            raise ValueError("discovered_at must be a timezone-aware datetime")
+        if type(self.discovery_date) is not date:
+            raise TypeError("discovery_date must be a datetime.date")
+        for name, value in (
+            ("thesis", self.thesis),
+            ("bear_case", self.bear_case),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        for name, values in (
+            ("supporting_evidence", self.supporting_evidence),
+            ("contradicting_evidence", self.contradicting_evidence),
+        ):
+            if not isinstance(values, list) or any(
+                not isinstance(item, str) or not item.strip() for item in values
+            ):
+                raise ValueError(f"{name} must be a list of non-empty strings")
+        if not isinstance(self.expected_horizon, MechanismHorizon):
+            raise TypeError("expected_horizon must be a MechanismHorizon")
+        if not isinstance(self.estimated_capacity, Decimal) or not self.estimated_capacity.is_finite() or self.estimated_capacity <= 0:
+            raise ValueError("estimated_capacity must be a positive finite Decimal")
+        if self.estimated_edge is not None and (
+            not isinstance(self.estimated_edge, Decimal) or not self.estimated_edge.is_finite()
+        ):
+            raise ValueError("estimated_edge must be a finite Decimal or None")
+        for name, value in (
+            ("confidence_score", self.confidence_score),
+            ("liquidity_score", self.liquidity_score),
+        ):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or not 0.0 <= float(value) <= 1.0
+            ):
+                raise ValueError(f"{name} must be finite and in [0, 1], or None")
+        if not isinstance(self.executability_assessment, str):
+            raise TypeError("executability_assessment must be a string")
+        if not isinstance(self.circuit_risk, bool):
+            raise TypeError("circuit_risk must be a boolean")
+        if not isinstance(self.outcome, OpportunityOutcome):
+            raise TypeError("outcome must be an OpportunityOutcome")
+        if not isinstance(self.outcome_reason, str):
+            raise TypeError("outcome_reason must be a string")
+        if self.outcome_date is not None and type(self.outcome_date) is not date:
+            raise TypeError("outcome_date must be a datetime.date or None")
+        if self.outcome is OpportunityOutcome.PENDING:
+            if self.outcome_date is not None:
+                raise ValueError("pending opportunity cannot have an outcome_date")
+            if self.actual_return is not None or self.actual_hold_days is not None:
+                raise ValueError("pending opportunity cannot have realized outcome metrics")
+        elif self.outcome_date is None or self.outcome_date < self.discovery_date:
+            raise ValueError("resolved opportunity requires an outcome_date on/after discovery_date")
+        if self.actual_return is not None and (
+            not isinstance(self.actual_return, Decimal) or not self.actual_return.is_finite()
+        ):
+            raise ValueError("actual_return must be a finite Decimal or None")
+        if self.actual_hold_days is not None and (
+            isinstance(self.actual_hold_days, bool)
+            or not isinstance(self.actual_hold_days, int)
+            or self.actual_hold_days < 0
+        ):
+            raise ValueError("actual_hold_days must be a non-negative integer or None")
+        if self.causal_source_id is not None and not isinstance(self.causal_source_id, UUID):
+            raise TypeError("causal_source_id must be a UUID or None")
+        if not isinstance(self.data_snapshot_id, str) or not isinstance(self.model_version, str):
+            raise TypeError("data_snapshot_id and model_version must be strings")
+        if not isinstance(self.metadata, dict):
+            raise TypeError("metadata must be a dictionary")
+        try:
+            json.dumps(self.metadata, sort_keys=True, allow_nan=False, default=str)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"metadata must be finite JSON-compatible data: {exc}") from exc
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             'opportunity_id': str(self.opportunity_id),
@@ -95,14 +180,19 @@ class OpportunityRecord:
             'bear_case': self.bear_case,
             'expected_horizon': self.expected_horizon.value,
             'estimated_capacity': str(self.estimated_capacity),
-            'estimated_edge': str(self.estimated_edge) if self.estimated_edge else None,
+            'estimated_edge': str(self.estimated_edge) if self.estimated_edge is not None else None,
             'confidence_score': self.confidence_score,
             'executability_assessment': self.executability_assessment,
             'circuit_risk': self.circuit_risk,
             'outcome': self.outcome.value,
             'outcome_reason': self.outcome_reason,
-            'actual_return': str(self.actual_return) if self.actual_return else None,
-            'causal_source_id': str(self.causal_source_id) if self.causal_source_id else None
+            'actual_return': str(self.actual_return) if self.actual_return is not None else None,
+            'causal_source_id': str(self.causal_source_id) if self.causal_source_id else None,
+            'outcome_date': self.outcome_date.isoformat() if self.outcome_date else None,
+            'actual_hold_days': self.actual_hold_days,
+            'data_snapshot_id': self.data_snapshot_id,
+            'model_version': self.model_version,
+            'metadata': self.metadata,
         }
 
 
@@ -135,24 +225,31 @@ class OpportunityRegistry:
         Returns:
             opportunity_id
         """
+        if not isinstance(record, OpportunityRecord):
+            raise TypeError("record must be an OpportunityRecord")
         opp_id = record.opportunity_id
+        existing = self._opportunities.get(opp_id)
+        if existing is not None:
+            # Repeated scans may occur after restarts. Treat the same discovery
+            # payload as idempotent, but never overwrite an existing outcome or
+            # silently repurpose an ID for a different opportunity.
+            existing_payload = existing.to_dict()
+            new_payload = record.to_dict()
+            for key in ("discovered_at", "outcome", "outcome_reason", "outcome_date", "actual_return", "actual_hold_days"):
+                existing_payload.pop(key, None)
+                new_payload.pop(key, None)
+            if existing_payload != new_payload:
+                raise ValueError(
+                    f"opportunity_id {opp_id} is already registered with conflicting discovery content"
+                )
+            return opp_id
+
         self._opportunities[opp_id] = record
-        
-        # Update indexes
+
         sec_id = record.security_id
-        if sec_id not in self._security_index:
-            self._security_index[sec_id] = []
-        self._security_index[sec_id].append(opp_id)
-        
-        family = record.family
-        if family not in self._family_index:
-            self._family_index[family] = []
-        self._family_index[family].append(opp_id)
-        
-        disc_date = record.discovery_date
-        if disc_date not in self._date_index:
-            self._date_index[disc_date] = []
-        self._date_index[disc_date].append(opp_id)
+        self._security_index.setdefault(sec_id, []).append(opp_id)
+        self._family_index.setdefault(record.family, []).append(opp_id)
+        self._date_index.setdefault(record.discovery_date, []).append(opp_id)
         
         logger.debug(
             f"Registered opportunity {opp_id}: {record.family} | "
@@ -161,19 +258,47 @@ class OpportunityRegistry:
         
         return opp_id
     
-    def update_outcome(self, opportunity_id: UUID,
-                      outcome: OpportunityOutcome,
-                      reason: str = "",
-                      actual_return: Optional[Decimal] = None,
-                      actual_hold_days: Optional[int] = None) -> None:
-        """Update opportunity outcome."""
+    def update_outcome(
+        self,
+        opportunity_id: UUID,
+        outcome: OpportunityOutcome,
+        outcome_date: date,
+        reason: str = "",
+        actual_return: Optional[Decimal] = None,
+        actual_hold_days: Optional[int] = None,
+    ) -> None:
+        """Resolve an opportunity using an explicit, replayable event date."""
+        if not isinstance(opportunity_id, UUID):
+            raise TypeError("opportunity_id must be a UUID")
+        if not isinstance(outcome, OpportunityOutcome) or outcome is OpportunityOutcome.PENDING:
+            raise ValueError("outcome must be a terminal OpportunityOutcome")
+        if type(outcome_date) is not date:
+            raise TypeError("outcome_date must be a datetime.date")
+        if not isinstance(reason, str):
+            raise TypeError("reason must be a string")
+        if actual_return is not None and (
+            not isinstance(actual_return, Decimal) or not actual_return.is_finite()
+        ):
+            raise ValueError("actual_return must be a finite Decimal or None")
+        if actual_hold_days is not None and (
+            isinstance(actual_hold_days, bool)
+            or not isinstance(actual_hold_days, int)
+            or actual_hold_days < 0
+        ):
+            raise ValueError("actual_hold_days must be a non-negative integer or None")
         if opportunity_id not in self._opportunities:
             raise KeyError(f"Opportunity {opportunity_id} not found")
-        
+
         record = self._opportunities[opportunity_id]
+        if record.outcome is not OpportunityOutcome.PENDING:
+            raise ValueError(f"opportunity {opportunity_id} already has terminal outcome {record.outcome.value}")
+        if outcome_date < record.discovery_date:
+            raise ValueError("outcome_date cannot precede discovery_date")
+
+        # Validate first, then publish the terminal transition atomically.
         record.outcome = outcome
         record.outcome_reason = reason
-        record.outcome_date = date.today()
+        record.outcome_date = outcome_date
         record.actual_return = actual_return
         record.actual_hold_days = actual_hold_days
     
