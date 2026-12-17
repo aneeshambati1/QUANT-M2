@@ -229,3 +229,25 @@ def test_status_reports_account_health_and_missing_mark_boundary(tmp_path, capsy
     assert payload["valuation"]["status"] == "NOT_RECONSTRUCTED"
     assert "do not treat cash-only valuation" in payload["valuation"]["reason"]
     assert payload["last_report"] == "reports/paper-session-2025-01-03.json"
+
+def test_operator_attestation_does_not_claim_verified_official_calendar(tmp_path, monkeypatch):
+    from quant_next.bot import cli
+    from quant_next.truth.exchange_calendar import CalendarGrade
+
+    bundle_path = tmp_path / "paper-cycle.json"
+    bundle_path.write_text(json.dumps(_bundle_payload()), encoding="utf-8")
+    bundle = load_paper_cycle_bundle(bundle_path)
+    calendar_path = tmp_path / "operator-calendar.csv"
+    calendar_path.write_text("date\\n2025-01-01\\n", encoding="utf-8")
+
+    observed = {}
+    original = cli.ExchangeCalendar.load_holiday_csv
+
+    def capture_grade(self, *args, **kwargs):
+        observed["grade"] = kwargs["grade"]
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(cli.ExchangeCalendar, "load_holiday_csv", capture_grade)
+    cli._validate_calendar(bundle, calendar_path, "date", attest_official=True)
+
+    assert observed["grade"] is CalendarGrade.OPERATOR_ATTESTED
