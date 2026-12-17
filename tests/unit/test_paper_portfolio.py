@@ -247,3 +247,47 @@ class TestPaperPortfolio:
         state = portfolio.order_manager.get_order(order_id)
         assert state.status.value == 'cancelled'
         assert portfolio.tax_lots.get_total_position(security_id) == Decimal('0')
+
+@pytest.mark.parametrize(
+    "quantity,price",
+    [
+        (Decimal("NaN"), Decimal("10")),
+        (Decimal("Infinity"), Decimal("10")),
+        (Decimal("1"), Decimal("NaN")),
+        (Decimal("1"), Decimal("Infinity")),
+        (1.0, Decimal("10")),
+        (Decimal("1"), 10.0),
+    ],
+)
+def test_invalid_order_decimals_are_rejected_before_event_creation(quantity, price):
+    portfolio = PaperPortfolio()
+    with pytest.raises(ValueError):
+        portfolio.submit_order(
+            security_id=uuid4(), side="buy", quantity=quantity, price=price
+        )
+    assert portfolio.event_store.get_all_events() == []
+
+
+def test_invalid_valuation_marks_are_rejected_before_order_creation():
+    portfolio = PaperPortfolio()
+    with pytest.raises(ValueError, match="positive finite Decimals"):
+        portfolio.submit_order(
+            security_id=uuid4(),
+            side="buy",
+            quantity=Decimal("1"),
+            price=Decimal("10"),
+            security_prices={uuid4(): Decimal("Infinity")},
+        )
+    assert portfolio.event_store.get_all_events() == []
+
+
+def test_non_uuid_security_id_is_rejected_before_order_creation():
+    portfolio = PaperPortfolio()
+    with pytest.raises(TypeError, match="canonical instrument UUID"):
+        portfolio.submit_order(
+            security_id="RELIANCE",
+            side="buy",
+            quantity=Decimal("1"),
+            price=Decimal("10"),
+        )
+    assert portfolio.event_store.get_all_events() == []
