@@ -16,6 +16,7 @@ from typing import Iterable, Optional
 
 class CalendarGrade(str, Enum):
     WEEKEND_ONLY = "weekend_only"
+    OPERATOR_ATTESTED = "operator_attested"
     RECONSTRUCTED = "reconstructed"
     VERIFIED_OFFICIAL = "verified_official"
 
@@ -94,6 +95,7 @@ class ExchangeCalendar:
         self._sources[source_id.strip()] = grade
         ranks = {
             CalendarGrade.WEEKEND_ONLY: 0,
+            CalendarGrade.OPERATOR_ATTESTED: 1,
             CalendarGrade.RECONSTRUCTED: 1,
             CalendarGrade.VERIFIED_OFFICIAL: 2,
         }
