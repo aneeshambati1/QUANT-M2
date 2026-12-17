@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from quant_next.truth.corporate_actions import CorporateAction, CorporateActionProcessor
 from quant_next.core.enums import CorporateActionType
+from quant_next.core.exceptions import CorporateActionError
 
 
 class TestCorporateAction:
@@ -223,3 +224,19 @@ def test_legacy_corporate_action_adjustments_reject_non_finite_and_non_positive_
         dividend.adjust_price(Decimal("10"))
     with pytest.raises(ValueError, match="original_qty"):
         dividend.adjust_quantity(Decimal("NaN"))
+
+def test_legacy_adjusted_price_pipeline_rejects_future_and_non_finite_rows():
+    processor = CorporateActionProcessor()
+    security_id = uuid4()
+    with pytest.raises(CorporateActionError, match="future price row"):
+        processor.adjust_historical_prices(
+            security_id,
+            [{"date": date(2020, 6, 3), "close": "100"}],
+            as_of=date(2020, 6, 2),
+        )
+    with pytest.raises(CorporateActionError, match="positive finite"):
+        processor.adjust_historical_prices(
+            security_id,
+            [{"date": date(2020, 6, 1), "close": "NaN"}],
+            as_of=date(2020, 6, 2),
+        )
