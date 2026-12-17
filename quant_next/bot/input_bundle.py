@@ -129,18 +129,21 @@ def _optional_decimal(obj: Mapping[str, Any], key: str, label: str):
 def _parse_quote(raw: Any, index: int) -> PaperMarketQuote:
     label = f"quotes[{index}]"
     obj = _mapping(raw, label)
-    return PaperMarketQuote(
-        security_id=_uuid(_required(obj, "security_id", label), f"{label}.security_id"),
-        symbol=_string(_required(obj, "symbol", label), f"{label}.symbol"),
-        exchange=_string(_required(obj, "exchange", label), f"{label}.exchange"),
-        timestamp=_datetime(_required(obj, "timestamp", label), f"{label}.timestamp"),
-        last_price=_decimal(_required(obj, "last_price", label), f"{label}.last_price"),
-        bid=_decimal(_required(obj, "bid", label), f"{label}.bid"),
-        ask=_decimal(_required(obj, "ask", label), f"{label}.ask"),
-        volume=_integer(_required(obj, "volume", label), f"{label}.volume", minimum=1),
-        volatility=_decimal(_required(obj, "volatility", label), f"{label}.volatility"),
-        tick_size=_decimal(_required(obj, "tick_size", label), f"{label}.tick_size"),
-    )
+    try:
+        return PaperMarketQuote(
+            security_id=_uuid(_required(obj, "security_id", label), f"{label}.security_id"),
+            symbol=_string(_required(obj, "symbol", label), f"{label}.symbol"),
+            exchange=_string(_required(obj, "exchange", label), f"{label}.exchange"),
+            timestamp=_datetime(_required(obj, "timestamp", label), f"{label}.timestamp"),
+            last_price=_decimal(_required(obj, "last_price", label), f"{label}.last_price"),
+            bid=_decimal(_required(obj, "bid", label), f"{label}.bid"),
+            ask=_decimal(_required(obj, "ask", label), f"{label}.ask"),
+            volume=_integer(_required(obj, "volume", label), f"{label}.volume", minimum=1),
+            volatility=_decimal(_required(obj, "volatility", label), f"{label}.volatility"),
+            tick_size=_decimal(_required(obj, "tick_size", label), f"{label}.tick_size"),
+        )
+    except (TypeError, ValueError) as exc:
+        raise PaperBundleError(f"{label}: {exc}") from exc
 
 
 def _parse_calibration(raw: Any, label: str):
