@@ -1,6 +1,7 @@
 """Tests for the non-automatic research promotion review gate."""
 from datetime import datetime, timezone
 from decimal import Decimal
+from dataclasses import replace
 
 import pytest
 
@@ -9,7 +10,10 @@ from quant_next.evaluation.promotion_gate import (
     PromotionPolicy,
     TopKAttribution,
     assess_promotion_evidence,
+    assess_promotion_evidence_against_ledger,
 )
+from quant_next.evaluation.experiment_manifest import ManifestBuilder
+from quant_next.evaluation.trial_ledger import SQLiteTrialLedger
 
 
 UTC = timezone.utc
@@ -145,3 +149,66 @@ def test_assessment_rejects_negative_or_boolean_ledger_count():
         assess_promotion_evidence(_evidence(), ledger_total_trials=True)
     with pytest.raises(ValueError, match="ledger_total_trials"):
         assess_promotion_evidence(_evidence(), ledger_total_trials=-1)
+
+def _make_trial_ledger(path, count=12):
+    ledger = SQLiteTrialLedger(path)
+    for index in range(count):
+        manifest = (
+            ManifestBuilder(f"trial-{index}")
+            .with_code_version("code-sha-fixture")
+            .with_data_snapshot(f"snapshot-{index}")
+            .with_parameters({"trial": index})
+            .build()
+        )
+        trial_id = ledger.start_trial(manifest, metadata={"family": "baseline"})
+        ledger.fail_trial(
+            trial_id,
+            error_type="FixtureOnly",
+            message="Failed fixture remains part of multiple-testing count",
+        )
+    return ledger
+
+
+def test_promotion_assessment_reconciles_count_and_fingerprint_to_real_trial_ledger(tmp_path):
+    ledger = _make_trial_ledger(tmp_path / "promotion.sqlite", count=12)
+    evidence = replace(
+        _evidence(),
+        trial_ledger_sha256=ledger.content_fingerprint(),
+    )
+    assessment = assess_promotion_evidence_against_ledger(evidence, ledger)
+
+    assert ledger.total_trials() == 12
+    assert assessment.status == "ELIGIBLE_FOR_INDEPENDENT_REVIEW"
+    assert "complete trial count reconciled to ledger" in assessment.passed_checks
+    assert assessment.automatic_promotion is False
+    ledger.close()
+
+
+def test_promotion_assessment_blocks_forged_or_stale_ledger_fingerprint(tmp_path):
+    ledger = _make_trial_ledger(tmp_path / "promotion-mismatch.sqlite", count=12)
+    evidence = _evidence()
+    assessment = assess_promotion_evidence_against_ledger(evidence, ledger)
+
+    assert assessment.status == "BLOCKED"
+    assert any("fingerprint does not match" in reason for reason in assessment.blocking_reasons)
+    assert assessment.trial_count_in_ledger == 12
+    ledger.close()
+
+
+def test_trial_ledger_fingerprint_changes_when_failed_trial_is_added(tmp_path):
+    ledger = _make_trial_ledger(tmp_path / "promotion-growth.sqlite", count=1)
+    first = ledger.content_fingerprint()
+    manifest = (
+        ManifestBuilder("later-failed-trial")
+        .with_code_version("code-sha-fixture")
+        .with_data_snapshot("snapshot-later")
+        .build()
+    )
+    trial_id = ledger.start_trial(manifest)
+    ledger.fail_trial(trial_id, error_type="Expected", message="included in full trial count")
+    second = ledger.content_fingerprint()
+
+    assert first != second
+    assert ledger.total_trials() == 2
+    ledger.close()
+
