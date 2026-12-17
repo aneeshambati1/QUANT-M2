@@ -225,7 +225,7 @@ class OrderManager:
         event = OrderCancelledEvent(
             event_id=uuid4(),
             event_type=EventType.ORDER_CANCELLED,
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc),
             order_id=order_id,
             security_id=state.security_id,
             sequence_number=0,

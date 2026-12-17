@@ -514,6 +514,17 @@ def resolve_session_attempt(args: argparse.Namespace) -> int:
         execution_journal_path=str(journal_path),
     )
     try:
+        active_orders = engine.portfolio.order_manager.get_active_orders()
+        if active_orders and not getattr(args, "cancel_active_orders", False):
+            raise ValueError(
+                f"{len(active_orders)} active order(s) remain; inspect them and rerun with "
+                "--cancel-active-orders to record explicit paper cancellations"
+            )
+        for order in active_orders:
+            engine.portfolio.order_manager.cancel_order(
+                order.order_id,
+                reason=f"operator session recovery: {reason}",
+            )
         reconciliation = engine.portfolio.reconcile_accounting()
         critical_failures = engine.portfolio.event_store.get_failed_deliveries()
         if reconciliation or critical_failures:
@@ -529,6 +540,7 @@ def resolve_session_attempt(args: argparse.Namespace) -> int:
             "state": "acknowledged",
             "acknowledged_at": now,
             "resolution_reason": reason,
+        "cancelled_active_orders": len(active_orders),
             "resolution": "operator_reviewed_journal_and_skipped_replay",
         })
         manifest["session_attempt"] = attempt
@@ -587,6 +599,10 @@ def build_parser() -> argparse.ArgumentParser:
     resolve_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
     resolve_parser.add_argument("--session-date", type=date.fromisoformat, required=True)
     resolve_parser.add_argument("--reason", required=True)
+    resolve_parser.add_argument(
+        "--cancel-active-orders", action="store_true",
+        help="explicitly cancel any remaining active paper orders before acknowledging and skipping replay",
+    )
     resolve_parser.add_argument(
         "--confirm-journal-reconciled", action="store_true", required=True,
         help="confirm the paper execution journal and any partial session effects were reviewed",

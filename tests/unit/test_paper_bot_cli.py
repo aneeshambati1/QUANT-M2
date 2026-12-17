@@ -345,7 +345,7 @@ def test_resolve_failed_session_attempt_requires_reconciliation_and_skips_replay
     args = Namespace(
         state_dir=tmp_path, initial_cash=Decimal("250000"),
         session_date=date(2025, 1, 3), reason="Reviewed journal; no duplicate replay",
-        confirm_journal_reconciled=True,
+        confirm_journal_reconciled=True, cancel_active_orders=False,
     )
 
     assert resolve_session_attempt(args) == 0
@@ -363,3 +363,44 @@ def test_session_attempt_acknowledgement_allows_progression_without_unhalting_ri
     _assert_session_attempt_reconciled({
         "session_attempt": {"session_date": "2025-01-03", "state": "acknowledged"}
     })
+
+
+def test_failed_session_recovery_refuses_active_orders_until_explicit_cancel(tmp_path):
+    from argparse import Namespace
+    from quant_next.bot.cli import _manifest_paths, _write_json_atomic, resolve_session_attempt
+    from quant_next.execution.events import OrderSide, OrderType
+    from quant_next.paper.trading_engine import PaperTradingEngine
+
+    init_paper_account(Namespace(state_dir=tmp_path, initial_cash=Decimal("250000")))
+    journal_path, manifest_path = _manifest_paths(tmp_path)
+    engine = PaperTradingEngine(
+        initial_cash=Decimal("250000"), execution_journal_path=str(journal_path)
+    )
+    sid = uuid4()
+    order_id = engine.portfolio.order_manager.create_order(
+        security_id=sid, side=OrderSide.BUY, order_type=OrderType.LIMIT,
+        quantity=Decimal("1"), price=Decimal("100"),
+    )
+    engine.portfolio.order_manager.submit_order(order_id)
+    engine.close()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["session_attempt"] = {
+        "session_date": "2025-01-03", "state": "failed",
+        "started_at": "2025-01-03T10:00:00+00:00",
+    }
+    _write_json_atomic(manifest_path, manifest)
+    base_args = dict(
+        state_dir=tmp_path, initial_cash=Decimal("250000"),
+        session_date=date(2025, 1, 3), reason="Reviewed pending order state",
+        confirm_journal_reconciled=True,
+    )
+    with pytest.raises(ValueError, match="active order"):
+        resolve_session_attempt(Namespace(**base_args, cancel_active_orders=False))
+
+    assert resolve_session_attempt(Namespace(**base_args, cancel_active_orders=True)) == 0
+    recovered = PaperTradingEngine(
+        initial_cash=Decimal("250000"), execution_journal_path=str(journal_path)
+    )
+    assert recovered.portfolio.order_manager.get_order(order_id).status.value == "cancelled"
+    assert recovered.portfolio.order_manager.get_active_orders() == []
+    recovered.close()
