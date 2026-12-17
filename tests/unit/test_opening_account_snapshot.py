@@ -174,6 +174,9 @@ def test_snapshot_rejects_unreconciled_source_grade_and_missing_position_marks()
         create_opening_account_snapshot(
             account_id="A", as_of=AS_OF, source_id="fixture",
             source_sha256=_source_hash(), source_grade="OPERATOR_ATTESTED",
+            reconciliation_reference="reconciliation:fixture",
+            reconciled_by="reviewer:finance",
+            reconciled_at=datetime(2026, 12, 17, 16, 0, tzinfo=timezone.utc),
             cash_ledger=cash, tax_lot_ledger=tax_lots,
             loss_pool_manager=loss_pools, marks={security: Decimal("95")},
         )
@@ -181,6 +184,9 @@ def test_snapshot_rejects_unreconciled_source_grade_and_missing_position_marks()
         create_opening_account_snapshot(
             account_id="A", as_of=AS_OF, source_id="fixture",
             source_sha256=_source_hash(), source_grade="BROKER_RECONCILED",
+            reconciliation_reference="reconciliation:fixture",
+            reconciled_by="reviewer:finance",
+            reconciled_at=datetime(2026, 12, 17, 16, 0, tzinfo=timezone.utc),
             cash_ledger=cash, tax_lot_ledger=tax_lots,
             loss_pool_manager=loss_pools, marks={},
         )
