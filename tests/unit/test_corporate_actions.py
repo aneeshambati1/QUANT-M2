@@ -39,6 +39,22 @@ class TestCorporateAction:
         adjusted_price = action.adjust_price(original_price)
         assert adjusted_price == Decimal('500')
     
+    def test_bonus_adjustment(self):
+        """A 1:1 bonus doubles shares and halves the historical price."""
+        action = CorporateAction(
+            action_id=uuid4(),
+            security_id=uuid4(),
+            action_type=CorporateActionType.BONUS,
+            ex_date=date(2020, 6, 1),
+            record_date=date(2020, 6, 2),
+            announcement_date=date(2020, 5, 15),
+            ratio_numerator=1,
+            ratio_denominator=1,
+        )
+        assert action.adjustment_factor == Decimal("2")
+        assert action.adjust_quantity(Decimal("100")) == Decimal("200")
+        assert action.adjust_price(Decimal("1000")) == Decimal("500")
+
     def test_dividend_adjustment(self):
         """Test dividend adjustment calculations."""
         action = CorporateAction(
