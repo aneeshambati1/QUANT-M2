@@ -326,3 +326,26 @@ def test_invalid_fill_facts_are_rejected_before_event_creation(
 
     assert len(portfolio.event_store.get_all_events()) == event_count
     assert portfolio.order_manager.get_order(order_id).filled_quantity == Decimal("0")
+
+def test_paper_order_event_timestamps_follow_session_lifecycle_order():
+    from datetime import date, timedelta
+    from zoneinfo import ZoneInfo
+
+    portfolio = PaperPortfolio()
+    order_id = portfolio.submit_order(
+        security_id=uuid4(),
+        side="buy",
+        quantity=Decimal("1"),
+        price=Decimal("10"),
+        as_of=date(2026, 12, 17),
+    )
+    assert order_id is not None
+    state = portfolio.order_manager.get_order(order_id)
+    expected_submission = datetime.combine(
+        date(2026, 12, 17),
+        datetime.min.time().replace(hour=15, minute=30),
+        tzinfo=ZoneInfo("Asia/Kolkata"),
+    )
+    assert state.created_at == expected_submission - timedelta(microseconds=1)
+    assert state.updated_at == expected_submission
+    assert state.created_at < state.updated_at
