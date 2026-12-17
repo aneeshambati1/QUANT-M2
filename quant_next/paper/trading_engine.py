@@ -444,6 +444,8 @@ class PaperTradingEngine:
                         "market_restriction_sha256": result.get("market_restriction_sha256"),
                         "market_restriction_public_available_at": result.get("market_restriction_public_available_at"),
                         "market_restriction_system_ingested_at": result.get("market_restriction_system_ingested_at"),
+                        "market_restriction_public_available_at": result.get("market_restriction_public_available_at"),
+                        "market_restriction_system_ingested_at": result.get("market_restriction_system_ingested_at"),
                         "execution_timestamp_basis": "daily_bar_eod_proxy",
                         "pricing_basis": "next_session_side_specific_bid_ask" if order.security_id in self._security_bids else "next_session_supplied_reference_bar",
                         "execution_reference_price": str(result.get("reference_price")),
