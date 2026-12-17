@@ -211,71 +211,106 @@ class PaperTradingEngine:
                           market_restrictions: Optional[Dict[UUID, MarketExecutionRestrictions]] = None,
                           bids: Optional[Dict[UUID, Decimal]] = None,
                           asks: Optional[Dict[UUID, Decimal]] = None) -> None:
-        """Update market data for a trading day.
-        
-        Must be called before process_day().
-        
-        Args:
-            trade_date: Trading date
-            prices: Security prices
-            volumes: Daily volumes (optional)
-            volatilities: Recent volatilities (optional)
+        """Validate a complete market-data update before mutating engine state.
+
+        Last prices are NAV marks; optional bid/ask maps are executable reference
+        prices. Missing liquidity remains unknown and never receives a default.
         """
         if type(trade_date) is not date:
             raise TypeError("trade_date must be a datetime.date")
-        self._current_date = trade_date
-        self._security_prices = dict(prices)
+        if not isinstance(prices, dict) or not prices:
+            raise ValueError("prices must be a non-empty mapping")
+        price_map = dict(prices)
+        for security_id, price in price_map.items():
+            if not isinstance(security_id, UUID):
+                raise TypeError("price map keys must be instrument UUIDs")
+            if not isinstance(price, Decimal) or not price.is_finite() or price <= 0:
+                raise ValueError("NAV mark prices must be positive finite Decimals")
+
+        volume_map = dict(volumes or {})
+        volatility_map = dict(volatilities or {})
+        exchange_map_raw = dict(exchanges or {})
+        tick_map = dict(tick_sizes or {})
+        restriction_map = dict(market_restrictions or {})
         bid_map = dict(bids or {})
         ask_map = dict(asks or {})
+
+        for name, values in (
+            ("volume", volume_map), ("volatility", volatility_map),
+            ("exchange", exchange_map_raw), ("tick-size", tick_map),
+            ("market restriction", restriction_map), ("bid", bid_map), ("ask", ask_map),
+        ):
+            if set(values) - set(price_map):
+                raise ValueError(f"{name} map contains instruments without current NAV marks")
+            if any(not isinstance(key, UUID) for key in values):
+                raise TypeError(f"{name} map keys must be instrument UUIDs")
+
+        for security_id, volume in volume_map.items():
+            if isinstance(volume, bool) or not isinstance(volume, int) or volume < 0:
+                raise ValueError(f"volume for {security_id} must be a non-negative integer")
+        for security_id, volatility in volatility_map.items():
+            if (
+                not isinstance(volatility, Decimal)
+                or not volatility.is_finite()
+                or volatility < 0
+            ):
+                raise ValueError(f"volatility for {security_id} must be a finite non-negative Decimal")
+        normalized_exchanges: Dict[UUID, str] = {}
+        for security_id, exchange in exchange_map_raw.items():
+            if not isinstance(exchange, str) or not exchange.strip():
+                raise ValueError(f"exchange for {security_id} must be non-empty")
+            normalized_exchanges[security_id] = exchange.strip().upper()
+        for security_id, tick_size in tick_map.items():
+            if (
+                not isinstance(tick_size, Decimal)
+                or not tick_size.is_finite()
+                or tick_size <= 0
+            ):
+                raise ValueError(f"tick size for {security_id} must be a positive finite Decimal")
+
         if set(bid_map) != set(ask_map):
             raise ValueError("bid and ask maps must contain identical instrument coverage")
-        if set(bid_map) - set(self._security_prices):
-            raise ValueError("bid/ask maps contain instruments without current NAV marks")
         for security_id in bid_map:
             bid, ask = bid_map[security_id], ask_map[security_id]
-            if not isinstance(security_id, UUID):
-                raise TypeError("bid/ask maps must use instrument UUID keys")
-            if any(not isinstance(value, Decimal) or not value.is_finite() or value <= 0 for value in (bid, ask)):
+            if any(
+                not isinstance(value, Decimal) or not value.is_finite() or value <= 0
+                for value in (bid, ask)
+            ):
                 raise ValueError("bid and ask quotes must be positive finite Decimals")
             if bid > ask:
                 raise ValueError("crossed quote rejected: bid exceeds ask")
-        self._security_bids = bid_map
-        self._security_asks = ask_map
-        # Missing volume/volatility is unknown, never silently replaced by a
-        # fabricated liquid market or volatility estimate.
-        self._security_volumes = dict(volumes or {})
-        self._security_volatilities = dict(volatilities or {})
-        self._security_exchanges = {
-            security_id: exchange.strip().upper()
-            for security_id, exchange in (exchanges or {}).items()
-            if exchange and exchange.strip()
-        }
-        tick_sizes = dict(tick_sizes or {})
-        if set(tick_sizes) - set(self._security_prices):
-            raise ValueError("tick-size map contains instruments without current prices")
-        for security_id, tick_size in tick_sizes.items():
-            if not isinstance(security_id, UUID) or not isinstance(tick_size, Decimal) or not tick_size.is_finite() or tick_size <= 0:
-                raise ValueError("tick sizes must map instrument UUIDs to positive finite Decimals")
-        self._security_tick_sizes = tick_sizes
-        restrictions = dict(market_restrictions or {})
-        if set(restrictions) - set(self._security_prices):
-            raise ValueError("market restriction map contains instruments without current prices")
-        for security_id, restriction in restrictions.items():
-            if not isinstance(security_id, UUID) or not isinstance(restriction, MarketExecutionRestrictions):
+
+        for security_id, restriction in restriction_map.items():
+            if not isinstance(restriction, MarketExecutionRestrictions):
                 raise ValueError("market restrictions must map instrument UUIDs to typed restriction snapshots")
             if restriction.trade_date != trade_date:
                 raise ValueError("market restriction date does not match market data session")
-        self._security_market_restrictions = restrictions
-        self.portfolio.update_market_prices(self._security_prices, trade_date)
+
         if (market_snapshot_id is None) != (market_provenance_ref is None):
             raise ValueError("market snapshot ID and provenance reference must be supplied together")
+        if market_snapshot_id is not None and (
+            not isinstance(market_snapshot_id, str) or not market_snapshot_id.strip()
+            or not isinstance(market_provenance_ref, str) or not market_provenance_ref.strip()
+        ):
+            raise ValueError("market snapshot ID and provenance reference must be non-empty")
+
+        # All input checks have passed. Mutate the engine and portfolio only now.
+        self._current_date = trade_date
+        self._security_prices = price_map
+        self._security_bids = bid_map
+        self._security_asks = ask_map
+        self._security_volumes = volume_map
+        self._security_volatilities = volatility_map
+        self._security_exchanges = normalized_exchanges
+        self._security_tick_sizes = tick_map
+        self._security_market_restrictions = restriction_map
+        self.portfolio.update_market_prices(price_map, trade_date)
         if market_snapshot_id is not None:
             self.portfolio.event_store.save_market_snapshot(
-                trade_date, market_snapshot_id, market_provenance_ref, self._security_prices
+                trade_date, market_snapshot_id, market_provenance_ref, price_map
             )
-        
-        logger.debug(f"Market data updated for {trade_date}: {len(prices)} securities")
-    
+        logger.debug("Market data updated for %s: %s securities", trade_date, len(price_map))
+
     def submit_order(self, security_id: UUID, side: str,
                     quantity: Decimal, price: Decimal,
                     order_type: str = "limit") -> Optional[UUID]:
