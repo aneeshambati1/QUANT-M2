@@ -37,10 +37,24 @@ class PositionFill:
     sequence_number: int
 
     def __post_init__(self) -> None:
-        if self.quantity <= 0:
-            raise ValueError("fill quantity must be positive")
-        if self.sequence_number < 0:
-            raise ValueError("sequence_number cannot be negative")
+        if not isinstance(self.fill_id, UUID) or not isinstance(self.security_id, UUID):
+            raise TypeError("fill_id and security_id must be canonical UUIDs")
+        if type(self.trade_date) is not date:
+            raise TypeError("trade_date must be a datetime.date")
+        if not isinstance(self.side, PositionSide):
+            raise TypeError("side must be a PositionSide")
+        if (
+            not isinstance(self.quantity, Decimal)
+            or not self.quantity.is_finite()
+            or self.quantity <= 0
+        ):
+            raise ValueError("fill quantity must be a positive finite Decimal")
+        if (
+            isinstance(self.sequence_number, bool)
+            or not isinstance(self.sequence_number, int)
+            or self.sequence_number < 0
+        ):
+            raise ValueError("sequence_number must be a non-negative integer")
 
 
 @dataclass(frozen=True)
@@ -63,10 +77,26 @@ class PositionCorporateAction:
     source_hash: Optional[str] = None
 
     def __post_init__(self) -> None:
-        if not self.action_id.strip() or not self.source_id.strip():
-            raise ValueError("corporate action ID and source ID are required")
-        if self.quantity_ratio <= 0:
-            raise ValueError("corporate-action quantity ratio must be positive")
+        if not isinstance(self.action_id, str) or not self.action_id.strip():
+            raise ValueError("corporate action ID is required")
+        if not isinstance(self.source_id, str) or not self.source_id.strip():
+            raise ValueError("corporate action source ID is required")
+        if type(self.effective_date) is not date:
+            raise TypeError("corporate-action effective_date must be a datetime.date")
+        if not isinstance(self.source_security_id, UUID) or not isinstance(self.target_security_id, UUID):
+            raise TypeError("corporate-action security IDs must be canonical UUIDs")
+        if (
+            not isinstance(self.quantity_ratio, Decimal)
+            or not self.quantity_ratio.is_finite()
+            or self.quantity_ratio <= 0
+        ):
+            raise ValueError("corporate-action quantity ratio must be a positive finite Decimal")
+        if not isinstance(self.retain_source, bool):
+            raise TypeError("retain_source must be a boolean")
+        if self.source_hash is not None and (
+            not isinstance(self.source_hash, str) or not self.source_hash.strip()
+        ):
+            raise ValueError("source_hash must be a non-empty string or None")
 
 
 @dataclass(frozen=True)
@@ -107,10 +137,18 @@ class PositionHistory:
         coverage_verified: bool,
         opening_positions: Optional[Mapping[UUID, Decimal]] = None,
     ) -> None:
+        if type(coverage_start) is not date or type(coverage_end) is not date:
+            raise TypeError("position-history coverage bounds must be datetime.date values")
         if coverage_end < coverage_start:
             raise ValueError("position-history coverage interval is reversed")
+        if not isinstance(coverage_verified, bool):
+            raise TypeError("coverage_verified must be a boolean")
         fill_list = tuple(fills)
         action_list = tuple(corporate_actions)
+        if any(not isinstance(item, PositionFill) for item in fill_list):
+            raise TypeError("fills must contain PositionFill values")
+        if any(not isinstance(item, PositionCorporateAction) for item in action_list):
+            raise TypeError("corporate_actions must contain PositionCorporateAction values")
         fill_ids = [item.fill_id for item in fill_list]
         action_ids = [item.action_id for item in action_list]
         if len(set(fill_ids)) != len(fill_ids):
@@ -142,7 +180,7 @@ class PositionHistory:
         self._opening_positions = seed_positions
         self.coverage_start = coverage_start
         self.coverage_end = coverage_end
-        self.coverage_verified = bool(coverage_verified)
+        self.coverage_verified = coverage_verified
 
     @classmethod
     def from_event_store(
