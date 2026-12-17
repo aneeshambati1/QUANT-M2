@@ -8,6 +8,10 @@ from .cash_ledger import (
 from .tax_calculator import TaxCalculationResult, TaxCalculator
 from .policy_tax_calculator import PolicyDrivenTaxCalculator
 from .nav import NAVSnapshot, NAVCalculator
+from .opening_account_snapshot import (
+    OpeningAccountSnapshot, OpeningAccountSnapshotError,
+    create_opening_account_snapshot,
+)
 from .fee_reconciliation import (
     BrokerChargeLine, BrokerContractNote, FeeReconciliationResult, FeeBatchReconciliationReport,
     FeeReconciliationError, FeeScheduleReviewAssessment,
@@ -40,6 +44,8 @@ __all__ = [
     # NAV
     'NAVSnapshot',
     'NAVCalculator',
+    'OpeningAccountSnapshot', 'OpeningAccountSnapshotError',
+    'create_opening_account_snapshot',
     'BrokerChargeLine', 'BrokerContractNote', 'FeeReconciliationResult',
     'FeeReconciliationError', 'FeeScheduleReviewAssessment',
     'assess_fee_schedule_for_independent_review', 'parse_normalized_contract_note_csv',
