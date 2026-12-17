@@ -210,3 +210,33 @@ def test_axis_inputs_reject_non_finite_values_and_malformed_price_series():
             as_of,
             cutoff,
         )
+
+
+def test_liquidity_inputs_reject_non_finite_and_untyped_metrics():
+    as_of, prices = synthetic_market(n=3)
+    cutoff = datetime(2024, 12, 31, 16, tzinfo=timezone.utc)
+    ids = list(prices)
+
+    with pytest.raises(ValueError, match="positive finite Decimals"):
+        compute_market_state_axes(
+            prices,
+            as_of,
+            cutoff,
+            turnover_by_instrument={ids[0]: Decimal("Infinity")},
+        )
+
+    with pytest.raises(ValueError, match="delivery percentages"):
+        compute_market_state_axes(
+            prices,
+            as_of,
+            cutoff,
+            delivery_pct_by_instrument={ids[0]: Decimal("NaN")},
+        )
+
+    with pytest.raises(TypeError, match="must be booleans"):
+        compute_market_state_axes(
+            prices,
+            as_of,
+            cutoff,
+            surveillance_restricted={ids[0]: 1},
+        )
