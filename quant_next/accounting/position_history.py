@@ -210,9 +210,11 @@ class PositionHistory:
         if any(type(day) is not date for day in overrides.values()):
             raise TypeError("trade-date overrides must be datetime.date values")
         fills = []
+        observed_fill_ids = set()
         for event in event_store.get_all_events():
             if not isinstance(event, FillReceivedEvent):
                 continue
+            observed_fill_ids.add(event.fill_id)
             state = event_store.get_order_state(event.order_id)
             if state is None:
                 raise PositionHistoryIncompleteError(
@@ -241,6 +243,12 @@ class PositionHistory:
                 quantity=event.fill_quantity,
                 sequence_number=event.sequence_number,
             ))
+        unknown_overrides = set(overrides) - observed_fill_ids
+        if unknown_overrides:
+            raise PositionHistoryIncompleteError(
+                "broker trade-date overrides reference unknown fill IDs: "
+                + ", ".join(sorted(str(item) for item in unknown_overrides))
+            )
         return cls(
             fills=fills,
             corporate_actions=corporate_actions,
