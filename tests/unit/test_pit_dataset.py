@@ -105,7 +105,7 @@ def _features(sessions, indexes=(0, 10, 21)):
 def test_builder_joins_features_to_only_matured_non_overlapping_labels():
     sessions = _sessions()
     cutoff = sessions[45] + timedelta(days=1)
-    examples, report = PITTrainingDatasetBuilder().build(
+    examples, report = _build(
         _features(sessions),
         _bars(sessions, delayed_days=1),
         expected_sessions=sessions,
@@ -148,7 +148,7 @@ def test_builder_rejects_features_not_available_at_their_historical_cutoff():
         )
         for row in rows
     ]
-    _, report = PITTrainingDatasetBuilder().build(
+    _, report = _build(
         rows, _bars(sessions), expected_sessions=sessions,
         training_cutoff=sessions[45] + timedelta(days=1),
         horizon_sessions=21, required_features=FEATURE_NAMES,
@@ -176,7 +176,7 @@ def test_feature_effective_date_is_not_used_before_public_availability():
         )
         for row in rows
     ]
-    examples, report = PITTrainingDatasetBuilder().build(
+    examples, report = _build(
         delayed,
         _bars(sessions),
         expected_sessions=sessions,
@@ -194,7 +194,7 @@ def test_feature_effective_date_is_not_used_before_public_availability():
 
 def test_builder_does_not_use_labels_that_have_not_matured_by_training_cutoff():
     sessions = _sessions()
-    examples, report = PITTrainingDatasetBuilder().build(
+    examples, report = _build(
         _features(sessions, indexes=(0,)),
         _bars(sessions),
         expected_sessions=sessions,
@@ -208,7 +208,7 @@ def test_builder_does_not_use_labels_that_have_not_matured_by_training_cutoff():
 
 def test_builder_requires_complete_label_window_and_stable_adjustment_basis():
     sessions = _sessions()
-    _, missing_report = PITTrainingDatasetBuilder().build(
+    _, missing_report = _build(
         _features(sessions, indexes=(0,)),
         _bars(sessions, missing={8}),
         expected_sessions=sessions,
@@ -218,7 +218,7 @@ def test_builder_requires_complete_label_window_and_stable_adjustment_basis():
     )
     assert missing_report.rejected_missing_label_bars == 1
 
-    _, basis_report = PITTrainingDatasetBuilder().build(
+    _, basis_report = _build(
         _features(sessions, indexes=(0,)),
         _bars(sessions, basis_change=8),
         expected_sessions=sessions,
@@ -233,7 +233,7 @@ def test_builder_requires_verified_exchange_sessions_and_supported_horizon():
     sessions = _sessions()
     builder = PITTrainingDatasetBuilder()
     with pytest.raises(ValueError, match="strictly increasing"):
-        builder.build(
+        _build(
             _features(sessions), _bars(sessions),
             expected_sessions=(sessions[0], sessions[0]),
             training_cutoff=sessions[45],
@@ -241,7 +241,7 @@ def test_builder_requires_verified_exchange_sessions_and_supported_horizon():
             required_features=FEATURE_NAMES,
         )
     with pytest.raises(ValueError, match="supported"):
-        builder.build(
+        _build(
             _features(sessions), _bars(sessions),
             expected_sessions=sessions,
             training_cutoff=sessions[45],
@@ -254,7 +254,7 @@ def test_system_replay_uses_ingestion_clock_for_features_and_labels():
     sessions = _sessions()
     features = _features(sessions, indexes=(0,))
     bars = _bars(sessions, delayed_days=1)
-    examples, report = PITTrainingDatasetBuilder().build(
+    examples, report = _build(
         features, bars,
         expected_sessions=sessions,
         training_cutoff=sessions[45] + timedelta(days=2),
@@ -283,7 +283,7 @@ def test_builder_rejects_mixed_feature_snapshot_versions():
         source_id=first.source_id,
     )
     with pytest.raises(ValueError, match="share snapshot, version"):
-        PITTrainingDatasetBuilder().build(
+        _build(
             rows, _bars(sessions),
             expected_sessions=sessions,
             training_cutoff=sessions[45] + timedelta(days=1),
@@ -351,13 +351,13 @@ def test_training_dataset_hash_includes_explicit_cutoff_schedule():
     training_cutoff = sessions[45] + timedelta(days=1)
     features = _features(sessions, indexes=(0,))
     bars = _bars(sessions)
-    baseline, _ = _build(
+    baseline, baseline_report = _build(
         features, bars, expected_sessions=sessions,
         training_cutoff=training_cutoff,
         horizon_sessions=21, required_features=FEATURE_NAMES,
     )
     shifted_cutoffs = _session_cutoffs(sessions, close_time=time(15, 46))
-    shifted, _ = _build(
+    shifted, shifted_report = _build(
         features, bars, expected_sessions=sessions,
         session_cutoffs=shifted_cutoffs,
         training_cutoff=training_cutoff,
@@ -365,3 +365,4 @@ def test_training_dataset_hash_includes_explicit_cutoff_schedule():
     )
     assert baseline and shifted
     assert baseline[0].feature_snapshot_id == shifted[0].feature_snapshot_id
+    assert baseline_report.dataset_sha256 != shifted_report.dataset_sha256
