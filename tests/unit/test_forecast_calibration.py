@@ -68,7 +68,7 @@ def test_forecast_calibration_rejects_invalid_quantiles_and_outcomes():
         ForecastCalibrationObservation(
             date(2025, 1, 2), date(2025, 1, 2), Decimal("0"), Decimal("0.5"),
             (Decimal("-0.1"), Decimal("-0.05"), Decimal("0"), Decimal("0.05"), Decimal("0.1")),
-            Decimal("0"),
+            Decimal("0"), 21, "calibration-fixture-v1",
         )
 
 
