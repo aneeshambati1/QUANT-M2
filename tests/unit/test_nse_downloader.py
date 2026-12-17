@@ -137,3 +137,26 @@ class TestRawArchiveRetention:
         assert path.name == "daily.raw"
         assert path.read_bytes() == SAMPLE_CSV.encode()
 
+
+
+def test_download_sessions_uses_only_supplied_ordered_exchange_sessions(tmp_path, monkeypatch):
+    dl = NSEArchiveDownloader(tmp_path, delay_sec=0)
+    calls = []
+    def fake_download_day(day):
+        calls.append(day)
+        return DownloadResult(day, "failed", None, 0, "fixture failure")
+    monkeypatch.setattr(dl, "download_day", fake_download_day)
+    sessions = (date(2024, 1, 1), date(2024, 1, 3))
+    report = dl.download_sessions(sessions)
+    assert calls == list(sessions)
+    assert report.requested == 2
+    assert report.failed == 2
+    assert report.failed_dates == list(sessions)
+
+
+def test_download_sessions_rejects_duplicate_or_unsorted_dates(tmp_path):
+    dl = NSEArchiveDownloader(tmp_path, delay_sec=0)
+    with pytest.raises(ValueError, match="unique and strictly increasing"):
+        dl.download_sessions((date(2024, 1, 2), date(2024, 1, 1)))
+    with pytest.raises(ValueError, match="unique and strictly increasing"):
+        dl.download_sessions((date(2024, 1, 1), date(2024, 1, 1)))

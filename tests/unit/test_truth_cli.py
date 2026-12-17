@@ -744,3 +744,86 @@ def test_walk_forward_pit_forecaster_cli_rejects_overlapping_oos_windows(tmp_pat
     ])
     assert rc == 2
     assert "OOS evaluation windows must not overlap" in capsys.readouterr().err
+
+
+def test_download_nse_range_cli_requires_attestation_and_emits_archive_hashes(tmp_path, monkeypatch):
+    from quant_next.truth.providers.nse_downloader import DownloadReport, DownloadResult
+    from quant_next.truth.cli import NSEArchiveDownloader
+
+    captured = {}
+    def fake_download_sessions(self, sessions):
+        captured["sessions"] = sessions
+        day = sessions[0]
+        return DownloadReport(
+            requested=1,
+            downloaded=1,
+            failed=0,
+            skipped_existing=0,
+            results=[DownloadResult(
+                day, "downloaded", str(tmp_path / "PR010124.csv"), 120,
+                archive_path=str(tmp_path / "archives" / "bhav.zip"),
+                archive_sha256="a" * 64,
+                csv_sha256="b" * 64,
+            )],
+        )
+    monkeypatch.setattr(NSEArchiveDownloader, "download_sessions", fake_download_sessions)
+    holidays = tmp_path / "holidays.csv"
+    holidays.write_text("holiday_date
+2023-12-25
+", encoding="utf-8")
+    output = tmp_path / "download.json"
+
+    common = [
+        "download-nse-range",
+        "--start-date", "2024-01-01",
+        "--end-date", "2024-01-03",
+        "--directory", str(tmp_path / "downloads"),
+        "--calendar-holidays-csv", str(holidays),
+        "--calendar-source-id", "fixture:nse-calendar",
+        "--calendar-grade", "verified_official",
+        "--output", str(output),
+    ]
+    rc = main(common)
+    assert rc == 2
+    assert "requires --confirm-public-report-use" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 0
+    assert captured["sessions"] == (
+        date(2024, 1, 1), date(2024, 1, 2), date(2024, 1, 3)
+    )
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["operator_use_attestation"] == "CONFIRMED_NOT_INDEPENDENTLY_VERIFIED"
+    assert report["files"][0]["archive_sha256"] == "a" * 64
+    assert report["files"][0]["csv_sha256"] == "b" * 64
+
+
+def test_download_nse_range_cli_reports_failed_dates_with_nonzero_exit(tmp_path, monkeypatch):
+    from quant_next.truth.providers.nse_downloader import DownloadReport, DownloadResult
+    from quant_next.truth.cli import NSEArchiveDownloader
+
+    def fake_download_sessions(self, sessions):
+        return DownloadReport(
+            requested=len(sessions), downloaded=0, failed=len(sessions), skipped_existing=0,
+            failed_dates=list(sessions),
+            results=[DownloadResult(day, "failed", None, 0, "fixture failure") for day in sessions],
+        )
+    monkeypatch.setattr(NSEArchiveDownloader, "download_sessions", fake_download_sessions)
+    holidays = tmp_path / "holidays.csv"
+    holidays.write_text("holiday_date
+", encoding="utf-8")
+    rc = main([
+        "download-nse-range",
+        "--start-date", "2024-01-01",
+        "--end-date", "2024-01-01",
+        "--directory", str(tmp_path / "downloads"),
+        "--calendar-holidays-csv", str(holidays),
+        "--calendar-source-id", "fixture:nse-calendar",
+        "--confirm-public-report-use",
+        "--output", str(tmp_path / "report.json"),
+    ])
+    assert rc == 1
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert report["failed"] == 1
+    assert report["failed_dates"] == ["2024-01-01"]
