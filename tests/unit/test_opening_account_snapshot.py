@@ -1,5 +1,6 @@
 """Checksummed opening-account snapshot round trip and replay ordering."""
 from copy import deepcopy
+import json
 from datetime import date
 from decimal import Decimal
 from hashlib import sha256
@@ -216,6 +217,60 @@ def test_in_memory_engine_reset_restores_opening_snapshot_not_nav_as_cash():
         assert engine.portfolio.cash_ledger.get_position(AS_OF).settled_cash == snapshot.opening_cash
     finally:
         engine.close()
+
+
+def test_cli_initializes_and_reports_nav_from_pinned_opening_snapshot(tmp_path, capsys):
+    from argparse import Namespace
+    from quant_next.bot.cli import init_paper_account, show_status
+
+    snapshot, *_ = _snapshot()
+    source_path = tmp_path / "broker-reconciled-opening.json"
+    snapshot.write(source_path)
+    state_dir = tmp_path / "paper-state"
+
+    result = init_paper_account(Namespace(
+        state_dir=state_dir,
+        initial_cash=snapshot.opening_cash,
+        opening_account_snapshot=source_path,
+    ))
+    assert result == 0
+    initialized = json.loads(capsys.readouterr().out)
+    assert initialized["opening_snapshot_sha256"] == snapshot.snapshot_sha256
+
+    manifest = json.loads((state_dir / "runtime-manifest.json").read_text())
+    assert manifest["opening_snapshot_file"] == "opening-account-snapshot.json"
+    assert manifest["opening_snapshot_sha256"] == snapshot.snapshot_sha256
+    assert manifest["last_completed_session"] == AS_OF.isoformat()
+    assert (state_dir / "opening-account-snapshot.json").exists()
+
+    status_code = show_status(Namespace(
+        state_dir=state_dir,
+        initial_cash=snapshot.opening_cash,
+    ))
+    status = json.loads(capsys.readouterr().out)
+    assert status_code == 0
+    assert status["valuation"]["status"] == "RECONSTRUCTED"
+    assert status["valuation"]["as_of"] == AS_OF.isoformat()
+    assert status["valuation"]["nav_inr"] == str(snapshot.opening_nav)
+    assert status["valuation"]["market_snapshot_sha256"] == snapshot.snapshot_sha256
+    assert status["account_health"]["status"] == "HEALTHY"
+
+
+def test_cli_refuses_manifest_snapshot_checksum_mismatch(tmp_path):
+    from argparse import Namespace
+    from quant_next.bot.cli import _load_opening_snapshot
+
+    snapshot, *_ = _snapshot()
+    state_dir = tmp_path / "paper-state"
+    state_dir.mkdir()
+    snapshot.write(state_dir / "opening-account-snapshot.json")
+    manifest = {
+        "opening_snapshot_file": "opening-account-snapshot.json",
+        "opening_snapshot_sha256": "0" * 64,
+        "last_completed_session": AS_OF.isoformat(),
+    }
+    with pytest.raises(ValueError, match="checksum"):
+        _load_opening_snapshot(state_dir, manifest, snapshot.opening_cash)
 
 
 def test_snapshot_file_round_trip_is_atomic_and_hash_pinned(tmp_path):
