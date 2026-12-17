@@ -626,7 +626,6 @@ class CanonicalEngineBacktester:
                     fee_schedule_grade=fee_grade,
                     tax_policy_grade=";".join(sorted({row.tax_policy_grade for row in rows})),
                     tax_estimate_source_refs=tuple(sorted({row.tax_estimate_source_ref for row in rows})),
-                    delisted_security_counts=tuple(row.delisted_security_count for row in rows),
                     tax_disclosure=tax_disclosure,
                     pre_registration_survived=survived,
                     promotion_eligible=False,
