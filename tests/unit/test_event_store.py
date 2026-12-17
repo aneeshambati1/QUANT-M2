@@ -172,33 +172,31 @@ class TestEventStore:
         assert exposure[security_id] == Decimal('200')
     
     def test_invalid_state_transition_rejected(self):
-        """Test that invalid state transitions are rejected."""
+        """Direct fill events cannot bypass the submitted-order gate."""
         store = EventStore()
         order_id = uuid4()
         security_id = uuid4()
-        
-        # Create and immediately try to fill (without submit)
+
         store.append(OrderCreatedEvent(
             event_id=uuid4(), event_type=EventType.ORDER_CREATED,
-            timestamp=datetime.utcnow(), order_id=order_id,
+            timestamp=datetime.now(timezone.utc), order_id=order_id,
             security_id=security_id, sequence_number=0,
             side=OrderSide.BUY, order_type=OrderType.MARKET,
-            quantity=Decimal('100')
+            quantity=Decimal("100"),
         ))
-        
-        # Try to fill without submitting - should work in this implementation
-        # but in production you might want stricter validation
+
         fill_event = FillReceivedEvent(
             event_id=uuid4(), event_type=EventType.FILL_RECEIVED,
-            timestamp=datetime.utcnow(), order_id=order_id,
+            timestamp=datetime.now(timezone.utc), order_id=order_id,
             security_id=security_id, sequence_number=0,
-            fill_quantity=Decimal('100'), fill_price=Decimal('50')
+            fill_quantity=Decimal("100"), fill_price=Decimal("50"),
         )
-        
-        # This should succeed since CREATED -> PARTIALLY_FILLED isn't explicitly blocked
-        # In stricter implementation, you'd require SUBMITTED first
-        store.append(fill_event)
-    
+        with pytest.raises(ExecutionError, match="before submission"):
+            store.append(fill_event)
+
+        assert len(store.get_all_events()) == 1
+        assert store.get_order_state(order_id).status == OrderStatus.CREATED
+
     def test_event_replay(self):
         """Test event replay functionality."""
         store = EventStore()
