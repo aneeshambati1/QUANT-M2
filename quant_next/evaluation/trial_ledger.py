@@ -167,7 +167,8 @@ class SQLiteTrialLedger:
             raise TypeError("trial_id and manifest_id must be UUIDs")
         if state not in {TrialState.STARTED, TrialState.COMPLETED, TrialState.FAILED}:
             raise ValueError(f"unsupported trial state: {state}")
-        payload_json = _canonical_json(dict(payload))
+        payload_data = dict(payload)
+        _canonical_json(payload_data)  # Validate before opening the transaction.
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
@@ -182,6 +183,10 @@ class SQLiteTrialLedger:
                 if last is None:
                     if state != TrialState.STARTED:
                         raise TrialLedgerError("a trial must start before it can finish")
+                    trial_count = self._db.execute(
+                        "SELECT COUNT(DISTINCT trial_id) FROM trial_events"
+                    ).fetchone()[0]
+                    payload_data["trial_number"] = int(trial_count) + 1
                     sequence_number = 1
                 else:
                     if last[1] != TrialState.STARTED:
@@ -192,6 +197,7 @@ class SQLiteTrialLedger:
                         raise TrialLedgerError("terminal event manifest does not match start event")
                     sequence_number = int(last[0]) + 1
 
+                payload_json = _canonical_json(payload_data)
                 occurred_at = datetime.now(timezone.utc).isoformat()
                 event_id = str(uuid4())
                 trial_id_text = str(trial_id)
@@ -212,11 +218,6 @@ class SQLiteTrialLedger:
                         manifest_id_text, manifest_hash, payload_json, digest,
                     ),
                 )
-                if state == TrialState.STARTED:
-                    self._db.execute(
-                        "UPDATE trial_events SET payload_json = payload_json WHERE event_id = ?",
-                        (event_id,),
-                    )
                 self._db.execute("COMMIT")
                 return {
                     "event_id": event_id,
@@ -226,7 +227,7 @@ class SQLiteTrialLedger:
                     "occurred_at": occurred_at,
                     "manifest_id": manifest_id_text,
                     "manifest_hash": manifest_hash,
-                    "payload": dict(payload),
+                    "payload": payload_data,
                     "event_hash": digest,
                 }
             except Exception:
