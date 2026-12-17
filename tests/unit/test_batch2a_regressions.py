@@ -640,6 +640,13 @@ class TestD6DailyMTM:
         assert r2.daily_return == 0.0
         assert len(self.mtm._mtm_history) == 2
 
+    def test_daily_mtm_rejects_duplicate_and_backdated_sessions(self):
+        self.mtm.calculate_daily_mtm(date(2020, 1, 1), {})
+        with pytest.raises(ValueError, match="strictly increasing and unique"):
+            self.mtm.calculate_daily_mtm(date(2020, 1, 1), {})
+        with pytest.raises(ValueError, match="strictly increasing and unique"):
+            self.mtm.calculate_daily_mtm(date(2019, 12, 31), {})
+
     def test_return_arithmetic_unchanged(self):
         self.mtm.calculate_daily_mtm(date(2020, 1, 1), {})
         self.cash.deposit(Decimal('10000'), date(2020, 1, 2), date(2020, 1, 2))
