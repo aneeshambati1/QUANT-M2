@@ -103,19 +103,19 @@ class NSEIngestionEngine:
             for o in result.observations:
                 res = resolve_identity(o.exchange.value, o.isin, o.symbol)
                 self.identity_resolver.register(res, o.trade_date, source_file_hash=file_hash)
-                if self.pit_store.insert_eod(self._eod_row(o, res, file_hash, now)): rows_persisted += 1
+                if self.pit_store.insert_eod(self._eod_row(o, res, file_hash, now, source_id)): rows_persisted += 1
         return IngestResult(file_hash=file_hash, requested_date=requested_date, internal_date=internal_date,
             observations=len(result.observations), parse_errors=len(result.parse_errors),
             skipped_duplicate=False, date_mismatch=date_mismatch, error_details=[e.detail for e in result.parse_errors],
             rows_persisted=rows_persisted, quarantined=date_mismatch, identity_unresolved=unresolved)
     @staticmethod
-    def _eod_row(o, res, file_hash, now):
+    def _eod_row(o, res, file_hash, now, source_id):
         return {"instrument_id": res.instrument_id, "issuer_id": res.issuer_id, "isin": res.isin,
             "exchange": o.exchange.value, "symbol": o.symbol, "trade_date": o.trade_date, "series": o.series,
             "prev_close": o.prev_close, "open": o.open, "high": o.high, "low": o.low, "close": o.close,
             "last_price": o.last, "volume": o.volume, "turnover": o.turnover, "num_trades": o.trades,
             "deliverable_qty": o.delivery_qty, "delivery_pct": o.delivery_pct, "trading_status": None,
-            "identity_resolved": res.identity_resolved, "source_file_hash": file_hash, "parser_version": PARSER_VERSION,
+            "identity_resolved": res.identity_resolved, "source_file_hash": file_hash, "source_id": source_id, "parser_version": PARSER_VERSION,
             "public_available_at": o.provenance.available_at if o.provenance else None, "system_ingested_at": now}
     def ingest_directory(self, directory, start_date, end_date, source_id="nse_bhavcopy"):
         results = []
