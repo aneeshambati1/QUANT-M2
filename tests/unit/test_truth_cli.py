@@ -318,8 +318,8 @@ def test_local_nse_ingestion_can_attach_archived_publication_evidence(tmp_path, 
     (input_dir / "PR010124.csv").write_text(NSE_FIXTURE, encoding="utf-8")
     evidence = tmp_path / "publication.csv"
     evidence.write_text(
-        "trade_date,public_available_at\\n"
-        "2024-01-01,2024-01-01T19:00:00+05:30\\n",
+        "trade_date,public_available_at\n"
+        "2024-01-01,2024-01-01T19:00:00+05:30\n",
         encoding="utf-8",
     )
     store_dir = tmp_path / "pit"
@@ -456,7 +456,7 @@ def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys)
     store.close()
 
     holiday_file = tmp_path / "holidays.csv"
-    holiday_file.write_text("holiday_date\\n2023-12-25\\n", encoding="utf-8")
+    holiday_file.write_text("holiday_date\n2023-12-25\n", encoding="utf-8")
     as_of = sessions[-1]
     rc = main([
         "materialize-features",
