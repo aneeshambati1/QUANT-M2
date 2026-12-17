@@ -1,6 +1,7 @@
 """Validation tests for distributional forecast contracts and fail-closed gates."""
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -100,6 +101,27 @@ def test_unverified_data_and_ood_forecasts_are_blocked():
     ood = forecast(calibration(), ood=Decimal("0.35"))
     assert not unverified.allocation_eligibility(63)[0]
     assert not ood.allocation_eligibility(63)[0]
+
+def test_non_verified_data_grades_are_not_allocation_eligible():
+    reconstructed = forecast(calibration(), grade=ForecastDataGrade.RECONSTRUCTED)
+    conservative_lag = forecast(calibration(), grade=ForecastDataGrade.CONSERVATIVE_LAG)
+    assert not reconstructed.allocation_eligibility(63)[0]
+    assert not conservative_lag.allocation_eligibility(63)[0]
+
+
+def test_forecast_contract_rejects_invalid_ids_and_mutable_or_malformed_collections():
+    valid = forecast(calibration())
+    with pytest.raises(TypeError, match="IDs must be UUIDs"):
+        replace(valid, forecast_id="not-a-uuid")
+    with pytest.raises(ValueError, match="non-empty tuple"):
+        replace(valid, horizons=list(valid.horizons))
+    with pytest.raises(TypeError, match="non-empty strings"):
+        replace(valid, invalidation_triggers=("valid", 7))
+
+
+def test_horizon_contract_rejects_float_session_counts():
+    with pytest.raises(ValueError, match="unsupported forecast horizon"):
+        replace(horizon(calibration_record=calibration()), horizon_sessions=63.0)
 
 
 def test_naive_cutoff_is_rejected():
