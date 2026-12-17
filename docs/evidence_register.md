@@ -4,7 +4,7 @@ Last reviewed: 2026-12-17
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `8720f48303afe3687e9b5c7bb03b673ab5192add`
+Latest code-tested head: `954cc1ff4f42decf9f98ab410ca70556a0d36a4a`
 
 ## Evidence policy
 
@@ -20,10 +20,10 @@ Latest code-tested head: `8720f48303afe3687e9b5c7bb03b673ab5192add`
 
 <badge color="success">Latest full suite passed</badge>
 
-At code head `8720f48303afe3687e9b5c7bb03b673ab5192add`, GitHub Actions push run [`50100395919`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50100395919) and pull-request run [`50100411735`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50100411735) completed successfully on 17 December 2026:
+At code head `954cc1ff4f42decf9f98ab410ca70556a0d36a4a`, GitHub Actions push run [`50101179968`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50101179968) and pull-request run [`50101198574`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50101198574) completed successfully on 17 December 2026:
 
-- Full regression suite: **1,652 passed, 1 skipped** on both runs.
-- Critical risk/execution suite: **86 passed** on both runs.
+- Full regression suite: **1,654 passed, 1 skipped** on both runs.
+- Critical risk/execution suite: **87 passed** on both runs.
 - Cash point-in-time projections do not mutate cached current buying power; withdrawals recheck cash against the configured current valuation clock.
 - Opening-account restore rejects future-dated cash transactions, restrictions, acquisitions and disposals, and rejects missing/duplicate acquisition-history records even when snapshot checksums are recomputed.
 - Opening-account NAV subtracts unsettled payables while retaining restricted cash as an asset.
