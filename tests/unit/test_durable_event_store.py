@@ -110,8 +110,5 @@ class TestStatistics:
             store.append_event("GOOD", {"value": 1})
             with open(jp, "a", encoding="utf-8") as handle:
                 handle.write("{invalid-json}\\n")
-            recovered = DurableEventStore(jp, Path(td) / "snaps")
             with pytest.raises(JournalIntegrityError):
-                recovered.recover()
-            assert recovered.is_recovered is False
-            assert recovered.get_events() == []
+                DurableEventStore(jp, Path(td) / "snaps")
