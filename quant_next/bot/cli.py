@@ -250,7 +250,7 @@ def _assert_session_attempt_reconciled(manifest: dict[str, Any]) -> None:
     attempt = manifest.get("session_attempt")
     if attempt is None:
         return
-    if not isinstance(attempt, dict) or attempt.get("state") != "completed":
+    if not isinstance(attempt, dict) or attempt.get("state") not in {"completed", "acknowledged"}:
         attempted_date = (
             attempt.get("session_date", "unknown")
             if isinstance(attempt, dict) else "unknown"
@@ -424,7 +424,10 @@ def show_status(args: argparse.Namespace) -> int:
     session_attempt = manifest.get("session_attempt")
     unresolved_attempt = bool(
         session_attempt is not None
-        and (not isinstance(session_attempt, dict) or session_attempt.get("state") != "completed")
+        and (
+            not isinstance(session_attempt, dict)
+            or session_attempt.get("state") not in {"completed", "acknowledged"}
+        )
     )
     account_health = (
         "CRITICAL" if health_critical else (
@@ -519,6 +522,76 @@ def build_parser() -> argparse.ArgumentParser:
     init_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))
     init_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
     init_parser.set_defaults(handler=init_paper_account)
+
+def resolve_session_attempt(args: argparse.Namespace) -> int:
+    """Acknowledge a failed session only after journal reconciliation and no-replay review."""
+    journal_path, manifest_path = _manifest_paths(args.state_dir)
+    if not manifest_path.exists() or not journal_path.exists():
+        raise ValueError("paper account manifest and execution journal are both required")
+    manifest = _read_manifest(manifest_path, args.initial_cash)
+    attempt = manifest.get("session_attempt")
+    if not isinstance(attempt, dict) or attempt.get("state") not in {"running", "failed"}:
+        raise ValueError("there is no unresolved running or failed paper session attempt")
+    if attempt.get("session_date") != args.session_date.isoformat():
+        raise ValueError("session_date does not match the unresolved paper session attempt")
+    reason = args.reason.strip()
+    if not reason or len(reason) > 500:
+        raise ValueError("resolution reason must contain 1 to 500 non-whitespace characters")
+    if not args.confirm_journal_reconciled:
+        raise ValueError("explicit journal-reconciliation confirmation is required")
+
+    engine = PaperTradingEngine(
+        initial_cash=args.initial_cash,
+        execution_journal_path=str(journal_path),
+    )
+    try:
+        reconciliation = engine.portfolio.reconcile_accounting()
+        critical_failures = engine.portfolio.event_store.get_failed_deliveries()
+        if reconciliation or critical_failures:
+            raise ValueError(
+                "cannot acknowledge session while accounting reconciliation or event delivery is failing"
+            )
+        prior_completed = manifest.get("last_completed_session")
+        if prior_completed and args.session_date <= date.fromisoformat(prior_completed):
+            raise ValueError("unresolved session date is not after the last completed session")
+        now = datetime.now(timezone.utc).isoformat()
+        manifest["last_completed_session"] = args.session_date.isoformat()
+        attempt.update({
+            "state": "acknowledged",
+            "acknowledged_at": now,
+            "resolution_reason": reason,
+            "resolution": "operator_reviewed_journal_and_skipped_replay",
+        })
+        manifest["session_attempt"] = attempt
+        _write_json_atomic(manifest_path, manifest)
+    finally:
+        engine.close()
+
+    print(json.dumps({
+        "execution_mode": "PAPER",
+        "session_date": args.session_date.isoformat(),
+        "session_attempt": "acknowledged",
+        "last_completed_session": manifest["last_completed_session"],
+        "risk_halted": bool(manifest.get("risk_halted", False)),
+        "risk_halt_reason": manifest.get("risk_halt_reason", ""),
+        "resolution_reason": reason,
+    }, indent=2))
+    return 0
+
+
+    resolve_parser = subparsers.add_parser(
+        "resolve-session-attempt",
+        help="acknowledge a failed session after manual journal reconciliation; never replays it",
+    )
+    resolve_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))
+    resolve_parser.add_argument("--initial-cash", type=_decimal_argument, default=Decimal("1000000"))
+    resolve_parser.add_argument("--session-date", type=date.fromisoformat, required=True)
+    resolve_parser.add_argument("--reason", required=True)
+    resolve_parser.add_argument(
+        "--confirm-journal-reconciled", action="store_true", required=True,
+        help="confirm the paper execution journal and any partial session effects were reviewed",
+    )
+    resolve_parser.set_defaults(handler=resolve_session_attempt)
 
     status_parser = subparsers.add_parser("status", help="inspect the persisted paper account")
     status_parser.add_argument("--state-dir", type=Path, default=Path("state/paper"))

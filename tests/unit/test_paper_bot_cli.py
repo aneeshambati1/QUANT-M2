@@ -324,3 +324,41 @@ def test_completed_session_attempt_allows_next_session():
     _assert_session_attempt_reconciled({
         "session_attempt": {"session_date": "2025-01-03", "state": "completed"}
     })
+
+
+def test_resolve_failed_session_attempt_requires_reconciliation_and_skips_replay(tmp_path, capsys):
+    from argparse import Namespace
+    from quant_next.bot.cli import _manifest_paths, _write_json_atomic, init_paper_account, resolve_session_attempt
+
+    init_paper_account(Namespace(state_dir=tmp_path, initial_cash=Decimal("250000")))
+    journal_path, manifest_path = _manifest_paths(tmp_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["session_attempt"] = {
+        "session_date": "2025-01-03",
+        "state": "failed",
+        "started_at": "2025-01-03T10:00:00+00:00",
+    }
+    manifest["risk_halted"] = True
+    manifest["risk_halt_reason"] = "operator risk stop"
+    _write_json_atomic(manifest_path, manifest)
+    args = Namespace(
+        state_dir=tmp_path, initial_cash=Decimal("250000"),
+        session_date=date(2025, 1, 3), reason="Reviewed journal; no duplicate replay",
+        confirm_journal_reconciled=True,
+    )
+
+    assert resolve_session_attempt(args) == 0
+    payload = json.loads(capsys.readouterr().out)
+    updated = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert payload["session_attempt"] == "acknowledged"
+    assert updated["last_completed_session"] == "2025-01-03"
+    assert updated["session_attempt"]["state"] == "acknowledged"
+    assert updated["risk_halted"] is True
+
+
+def test_session_attempt_acknowledgement_allows_progression_without_unhalting_risk():
+    from quant_next.bot.cli import _assert_session_attempt_reconciled
+
+    _assert_session_attempt_reconciled({
+        "session_attempt": {"session_date": "2025-01-03", "state": "acknowledged"}
+    })
