@@ -318,3 +318,16 @@ def test_position_history_rejects_untyped_coverage_attestation():
             coverage_end=END,
             coverage_verified="yes",
         )
+
+def test_event_store_rejects_trade_date_override_for_unknown_fill():
+    from quant_next.execution.event_store import EventStore
+
+    with pytest.raises(PositionHistoryIncompleteError, match="unknown fill IDs"):
+        PositionHistory.from_event_store(
+            EventStore(),
+            corporate_actions=(),
+            coverage_start=START,
+            coverage_end=END,
+            coverage_verified=True,
+            trade_dates_by_fill_id={uuid4(): date(2024, 1, 2)},
+        )
