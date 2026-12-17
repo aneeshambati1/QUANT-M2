@@ -1,7 +1,7 @@
 """Checksummed opening-account snapshot round trip and replay ordering."""
 from copy import deepcopy
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
 from uuid import uuid4
