@@ -502,9 +502,9 @@ class EventStore:
         return {'retried': retried, 'succeeded': succeeded}
     
     def latest_market_snapshot(self):
-        """Read and verify the newest immutable market-mark snapshot."""
+        """Read and verify the newest immutable market-mark snapshot, if journaled."""
         if self._journal is None:
-            raise ExecutionError("Market snapshot recovery requires a durable execution journal")
+            return None
         return self._journal.latest_market_snapshot()
 
     def close(self) -> None:
