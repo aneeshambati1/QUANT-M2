@@ -505,7 +505,13 @@ class TradingOrchestrator:
         # Step 4: Joint optimization
         nav = self._engine.portfolio.current_nav
         cash = self._engine.portfolio.available_cash
-        vols = {sym: st.realized_vol_20d for sym, st in instrument_states.items()}
+        # Missing/zero realised volatility is not a valid measured risk input.
+        # Omit it so the optimizer uses its conservative documented fallback.
+        vols = {
+            sym: st.realized_vol_20d
+            for sym, st in instrument_states.items()
+            if st.realized_vol_20d is not None and st.realized_vol_20d > 0
+        }
 
         optimizer = JointPortfolioOptimizer(
             nav=nav, available_cash=cash, existing_positions=existing,
