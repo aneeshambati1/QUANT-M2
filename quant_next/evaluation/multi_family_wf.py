@@ -71,7 +71,25 @@ class MultiFamilyWalkForwardValidator:
                  step_days: int = 63,
                  sector_map: Optional[Dict[str, str]] = None,
                  config: Optional[OrchestratorConfig] = None):
-        self.families = families
+        if not isinstance(families, (list, tuple)) or not families:
+            raise ValueError("families must be a non-empty sequence")
+        if any(not isinstance(family, DiscoveryFamily) for family in families):
+            raise TypeError("families must contain DiscoveryFamily instances")
+        family_names = [family.family_name for family in families]
+        if any(not isinstance(name, str) or not name.strip() for name in family_names):
+            raise ValueError("every discovery family must have a non-empty family_name")
+        if len(set(family_names)) != len(family_names):
+            raise ValueError("discovery family names must be unique")
+        for name, value in (
+            ("train_days", train_days),
+            ("test_days", test_days),
+            ("step_days", step_days),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if config is not None and not isinstance(config, OrchestratorConfig):
+            raise TypeError("config must be an OrchestratorConfig or None")
+        self.families = list(families)
         self.train_days = train_days
         self.test_days = test_days
         self.step_days = step_days
