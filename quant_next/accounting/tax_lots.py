@@ -311,7 +311,7 @@ class TaxLotLedger:
         """
         if not isinstance(snapshot, dict):
             raise TypeError("corporate-action snapshot must be a dictionary")
-        restored = 0
+        pending: Dict[str, Tuple[Tuple, int]] = {}
         with self._lock:
             for action_id, rec in snapshot.items():
                 if not isinstance(action_id, str) or not action_id.strip():
@@ -342,14 +342,16 @@ class TaxLotLedger:
                 if numerator <= 0 or denominator <= 0 or lots_adjusted < 0:
                     raise TaxLotError("restored split ratios must be positive and lot count non-negative")
                 payload = (security_id, numerator, denominator)
-                existing = self._applied_ca_actions.get(action_id)
                 restored_record = (payload, lots_adjusted)
+                existing = self._applied_ca_actions.get(action_id)
                 if existing is not None and existing != restored_record:
                     raise TaxLotError(f"conflicting restored split reference {action_id!r}")
-                self._applied_ca_actions[action_id] = restored_record
-                restored += 1
+                if action_id in pending and pending[action_id] != restored_record:
+                    raise TaxLotError(f"conflicting duplicate split reference {action_id!r}")
+                pending[action_id] = restored_record
+            self._applied_ca_actions.update(pending)
             self._durable_dedup_acknowledged = True
-        return restored
+        return len(pending)
 
     def bonus_action_references(self) -> Dict[str, Dict[str, Any]]:
         """Serializable snapshot of bonus action references."""
@@ -375,7 +377,7 @@ class TaxLotLedger:
         """
         if not isinstance(snapshot, dict):
             raise TypeError("bonus-action snapshot must be a dictionary")
-        restored = 0
+        pending: Dict[str, Tuple[Tuple, List[UUID]]] = {}
         with self._lock:
             for ref, rec in snapshot.items():
                 if not isinstance(ref, str) or not ref.strip():
@@ -421,9 +423,9 @@ class TaxLotLedger:
                 existing = self._bonus_refs.get(ref)
                 if existing is not None and existing != restored_record:
                     raise TaxLotError(f"conflicting restored bonus reference {ref!r}")
-                self._bonus_refs[ref] = restored_record
-                restored += 1
-        return restored
+                pending[ref] = restored_record
+            self._bonus_refs.update(pending)
+        return len(pending)
 
     def demerger_action_references(self) -> Dict[str, Dict[str, Any]]:
         """Serializable dedup snapshot for source-attributed demerger actions."""
@@ -458,7 +460,7 @@ class TaxLotLedger:
         """Restore caller-persisted demerger dedup state after lots are restored."""
         if not isinstance(snapshot, dict):
             raise TypeError("demerger-action snapshot must be a dictionary")
-        restored = 0
+        pending: Dict[str, Tuple[Tuple, List[UUID]]] = {}
         with self._lock:
             for action_id, record in snapshot.items():
                 if not isinstance(action_id, str) or not action_id.strip():
@@ -555,10 +557,10 @@ class TaxLotLedger:
                     raise TaxLotError(
                         f"conflicting restored demerger reference {action_id!r}"
                     )
-                self._demerger_refs[action_id] = (payload, child_lot_ids)
-                restored += 1
+                pending[action_id] = (payload, child_lot_ids)
+            self._demerger_refs.update(pending)
             self._durable_dedup_acknowledged = True
-        return restored
+        return len(pending)
 
     def apply_demerger(
         self,
