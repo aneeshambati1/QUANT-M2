@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -109,7 +110,7 @@ def _document() -> dict:
         "schema_version": 1,
         "experiment": {
             "experiment_name": "fixture-historical-run",
-            "code_version": "test-commit",
+            "code_version": "a" * 40,
             "data_snapshot_id": "fixture-data-snapshot",
             "random_seeds": {"scenario": 0},
         },
@@ -122,7 +123,13 @@ def _document() -> dict:
         "exchange_calendar": {
             "source_ref": "fixture-calendar",
             "grade": "SYNTHETIC_FIXTURE",
-            "sha256": "a" * 64,
+            "sha256": hashlib.sha256(
+                json.dumps(
+                    [d.isoformat() for d in days],
+                    separators=(",", ":"),
+                    ensure_ascii=True,
+                ).encode("utf-8")
+            ).hexdigest(),
             "sessions": [d.isoformat() for d in days],
         },
         "aum_levels": ["1000000", "2000000"],
@@ -154,6 +161,8 @@ def test_historical_bundle_materializes_chronological_sessions(tmp_path):
     assert bundle["sessions"][1].decision_at.date() == date(2025, 1, 13)
     assert len(digest) == 64
     assert bundle["sessions"][0].quotes[0].average_daily_volume == Decimal("150000")
+    assert bundle["manifest"].parameters["input_bundle_sha256"] == digest
+    assert bundle["manifest"].parameters["exchange_calendar_sha256"] == bundle["exchange_calendar"]["sha256"]
 
 
 def test_historical_bundle_rejects_missing_adv(tmp_path):
@@ -177,6 +186,13 @@ def test_historical_bundle_rejects_non_chronological_sessions(tmp_path):
 def test_historical_bundle_rejects_calendar_gaps(tmp_path):
     data = _document()
     data["exchange_calendar"]["sessions"].insert(1, "2025-01-11")
+    data["exchange_calendar"]["sha256"] = hashlib.sha256(
+        json.dumps(
+            data["exchange_calendar"]["sessions"],
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("utf-8")
+    ).hexdigest()
     path = tmp_path / "bundle.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(HistoricalBacktestBundleError, match="gaps"):
@@ -189,4 +205,23 @@ def test_historical_bundle_rejects_missing_benchmark_reference(tmp_path):
     path = tmp_path / "bundle.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(HistoricalBacktestBundleError, match="nifty_500_tri_source_ref"):
+        load_historical_backtest_bundle(path)
+
+
+
+def test_historical_bundle_rejects_calendar_hash_mismatch(tmp_path):
+    data = _document()
+    data["exchange_calendar"]["sha256"] = "0" * 64
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="does not match"):
+        load_historical_backtest_bundle(path)
+
+
+def test_historical_bundle_rejects_non_commit_code_version(tmp_path):
+    data = _document()
+    data["experiment"]["code_version"] = "floating-main"
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="exact 40-character"):
         load_historical_backtest_bundle(path)

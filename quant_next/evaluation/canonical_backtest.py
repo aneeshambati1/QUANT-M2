@@ -293,6 +293,23 @@ class CanonicalBacktestSession:
             "market_state_axes": self.market_state_axes,
         })
 
+    def evaluation_metadata_hash(self) -> str:
+        """Hash evidence used to score a trial, separate from decision-time inputs."""
+        return _sha256({
+            "data_snapshot_id": self.data_snapshot_id,
+            "market_snapshot_id": self.market_snapshot_id,
+            "market_provenance_ref": self.market_provenance_ref,
+            "coverage_grade": self.coverage_grade,
+            "delisted_security_count": self.delisted_security_count,
+            "cash_return_label": self.cash_return_label,
+            "nifty_500_tri_return": self.nifty_500_tri_return,
+            "nifty_500_tri_source_ref": self.nifty_500_tri_source_ref,
+            "investable_universe_return": self.investable_universe_return,
+            "investable_universe_source_ref": self.investable_universe_source_ref,
+            "tax_policy_grade": self.tax_policy_grade,
+            "tax_estimate_source_ref": self.tax_estimate_source_ref,
+        })
+
 
 @dataclass(frozen=True)
 class BacktestPreRegistration:
@@ -505,6 +522,9 @@ class CanonicalEngineBacktester:
 
         snapshot_digest = _sha256({
             "decision_input_hashes": tuple(row.decision_input_hash() for row in rows),
+            "evaluation_metadata_hashes": tuple(
+                row.evaluation_metadata_hash() for row in rows
+            ),
             "return_panel_decision_hashes": tuple(
                 pit_panel_decision_hash(row.return_panel) for row in rows
             ),

@@ -46,8 +46,11 @@ contract. Every session contains:
   data snapshot IDs, coverage grade and delisted-security count.
 
 The top-level document also includes an experiment manifest, pre-registration,
-exchange calendar, AUM levels, cost multipliers and sessions. Decimal
-amounts/returns should be strings.
+exchange calendar, AUM levels, cost multipliers and sessions. The calendar
+SHA-256 is computed from the compact canonical UTF-8 JSON array of ordered ISO
+session dates; this checks the supplied date array's integrity, not its official
+source. The experiment code version must be the exact 40-character lowercase
+Git commit SHA. Decimal amounts/returns should be strings.
 
 ~~~json
 {
@@ -76,7 +79,7 @@ amounts/returns should be strings.
   "exchange_calendar": {
     "source_ref": "reviewed-exchange-calendar",
     "grade": "VERIFIED_OR_OPERATOR_REVIEWED",
-    "sha256": "64_CHARACTER_SHA256_OF_THE_SOURCE_FILE",
+    "sha256": "SHA256_OF_CANONICAL_COMPACT_JSON_ARRAY_OF_SESSION_DATES",
     "sessions": ["2025-01-10", "2025-01-13"]
   },
   "aum_levels": ["1000000", "2000000"],

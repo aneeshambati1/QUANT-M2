@@ -82,6 +82,16 @@ def _calendar(raw: Any) -> tuple[tuple[date, ...], dict]:
     result = tuple(dates)
     if tuple(sorted(set(result))) != result:
         raise HistoricalBacktestBundleError("exchange calendar dates must be unique and strictly increasing")
+    canonical_dates = json.dumps(
+        [day.isoformat() for day in result],
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
+    expected_digest = hashlib.sha256(canonical_dates).hexdigest()
+    if digest != expected_digest:
+        raise HistoricalBacktestBundleError(
+            "exchange_calendar.sha256 does not match the canonical ordered session-date array"
+        )
     return result, {"source_ref": source_ref, "grade": grade, "sha256": digest}
 
 
@@ -165,7 +175,10 @@ def load_historical_backtest_bundle(path: str | Path) -> tuple[dict, str]:
         raise HistoricalBacktestBundleError("experiment.hypothesis must be a non-empty string or null")
     if not isinstance(manifest.notes, str):
         raise HistoricalBacktestBundleError("experiment.notes must be a string")
-    manifest.config_hash = manifest.compute_hash()
+    if not re.fullmatch(r"[0-9a-f]{40}", manifest.code_version):
+        raise HistoricalBacktestBundleError(
+            "experiment.code_version must be the exact 40-character lowercase Git commit SHA"
+        )
 
     pre = _obj(_req(obj, "pre_registration", "bundle"), "pre_registration")
     budget = _req(pre, "trial_budget", "pre_registration")
@@ -207,6 +220,14 @@ def load_historical_backtest_bundle(path: str | Path) -> tuple[dict, str]:
     indexes = [calendar_idx[day] for day in decision_dates]
     if indexes != list(range(indexes[0], indexes[0] + len(indexes))):
         raise HistoricalBacktestBundleError("sessions has gaps against exchange_calendar; incomplete periods are rejected")
+
+    # Pin evaluation metadata and the exact input bytes in each trial manifest.
+    manifest.parameters = {
+        **dict(manifest.parameters),
+        "input_bundle_sha256": digest,
+        "exchange_calendar_sha256": calendar_meta["sha256"],
+    }
+    manifest.config_hash = manifest.compute_hash()
     return {
         "manifest": manifest,
         "preregistration": prereg,

@@ -425,3 +425,27 @@ def test_backtest_report_discloses_pre_capital_gains_tax_return_basis():
         pre_registration_survived=True,
     )
     assert "excludes final statutory capital-gains-tax settlement" in result.return_basis
+
+
+
+def test_evaluation_metadata_hash_is_separate_from_strategy_decision_hash():
+    original = _runner_session(date(2025, 1, 10), UUID(int=901))
+    changed_benchmark = replace(
+        original,
+        nifty_500_tri_return=Decimal("0.006"),
+        nifty_500_tri_source_ref="fixture:revised-benchmark-source",
+    )
+    assert original.decision_input_hash() == changed_benchmark.decision_input_hash()
+    assert original.evaluation_metadata_hash() != changed_benchmark.evaluation_metadata_hash()
+
+
+def test_evaluation_metadata_hash_includes_coverage_and_tax_evidence():
+    original = _runner_session(date(2025, 1, 10), UUID(int=902))
+    changed_evidence = replace(
+        original,
+        coverage_grade="REVIEWED_DIFFERENT_COVERAGE",
+        tax_policy_grade="REVIEWED_POLICY",
+        tax_estimate_source_ref="fixture:reconciled-tax-source",
+    )
+    assert original.decision_input_hash() == changed_evidence.decision_input_hash()
+    assert original.evaluation_metadata_hash() != changed_evidence.evaluation_metadata_hash()
