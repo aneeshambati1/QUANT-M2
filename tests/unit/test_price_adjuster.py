@@ -18,11 +18,12 @@ def _obs(td, close):
     )
 
 
-def _ca(action, ex_date, num, den):
+def _ca(action, ex_date, num, den, announcement_date=date(2023, 1, 1)):
     return CorporateActionEvent(
         exchange=ExchangeCode.NSE, symbol="ADJ", isin=None,
         action_type=action, ex_date=ex_date, record_date=None,
-        announcement_date=None, ratio_numerator=num, ratio_denominator=den,
+        announcement_date=announcement_date,
+        ratio_numerator=num, ratio_denominator=den,
         provenance=None,
     )
 
@@ -48,7 +49,9 @@ class TestSplitAdjustment:
         obs = [_obs(date(2024, 1, d), "1000") for d in range(1, 11)]
         pa.add_observations("ADJ", obs)
         # Split effective Feb 15 — but we ask as_of Jan 10 (before CA known)
-        pa.add_corporate_actions("ADJ", [_ca("SPLIT", date(2024, 2, 15), 1, 2)])
+        pa.add_corporate_actions("ADJ", [
+            _ca("SPLIT", date(2024, 2, 15), 1, 2, announcement_date=date(2024, 1, 20))
+        ])
         result = pa.get_adjusted_prices("ADJ", as_of=date(2024, 1, 10),
                                         start_date=date(2024, 1, 1),
                                         end_date=date(2024, 1, 10))
@@ -68,14 +71,9 @@ class TestBonusAdjustment:
                                         start_date=date(2023, 12, 1),
                                         end_date=date(2024, 1, 5))
         vals = dict(result)
-        # Old * 2 = 400? No: bonus 1:1 means shares double, price halves.
-        # Factor = numerator/denominator = 1/1 = 1... wait spec says factor=num/den.
-        # For 1:1 bonus, existing holders get 1 extra share per share held.
-        # Economic adjustment: multiply pre-bonus price by (num+den)/den = 2/1 = 2.
-        # BUT our implementation uses num/den = 1/1 = 1. This is a KNOWN LIMITATION.
-        # Documented: current factor formula handles SPLIT correctly but BONUS
-        # requires (num+den)/den convention. Flagged for Batch 2C refinement.
-        assert all(isinstance(v, Decimal) for v in vals.values())
+        # A 1:1 bonus doubles share count, so pre-bonus prices halve.
+        assert vals[date(2023, 12, 1)] == Decimal("100")
+        assert vals[date(2024, 1, 1)] == Decimal("100")
 
 
 class TestMultipleCAS:
@@ -124,3 +122,39 @@ class TestEdgeCases:
                                         end_date=date(2024, 1, 3))
         # Dividends have factor=1 → no change
         assert all(p == Decimal("100") for _, p in result)
+
+def test_action_effective_before_cutoff_but_announced_after_is_excluded():
+    pa = PriceAdjuster()
+    pa.add_observations("ADJ", [_obs(date(2024, 1, 1), "1000")])
+    pa.add_corporate_actions("ADJ", [
+        _ca("SPLIT", date(2024, 1, 5), 1, 2, announcement_date=date(2024, 1, 20))
+    ])
+    result = pa.get_adjusted_prices(
+        "ADJ", as_of=date(2024, 1, 10),
+        start_date=date(2024, 1, 1), end_date=date(2024, 1, 1),
+    )
+    assert result == [(date(2024, 1, 1), Decimal("1000"))]
+
+
+def test_action_without_public_announcement_date_is_excluded():
+    pa = PriceAdjuster()
+    pa.add_observations("ADJ", [_obs(date(2024, 1, 1), "1000")])
+    pa.add_corporate_actions("ADJ", [
+        _ca("SPLIT", date(2024, 1, 5), 1, 2, announcement_date=None)
+    ])
+    result = pa.get_adjusted_prices(
+        "ADJ", as_of=date(2024, 1, 10),
+        start_date=date(2024, 1, 1), end_date=date(2024, 1, 1),
+    )
+    assert result == [(date(2024, 1, 1), Decimal("1000"))]
+
+
+def test_bonus_factor_uses_total_post_bonus_share_count():
+    event = _ca("BONUS", date(2024, 1, 5), 1, 1)
+    assert event.price_adjustment_factor == Decimal("0.5")
+
+
+def test_provider_corporate_action_rejects_invalid_ratios():
+    with pytest.raises(ValueError, match="positive integers"):
+        _ca("SPLIT", date(2024, 1, 5), 1, 0)
+
