@@ -216,6 +216,29 @@ The canonical raw-data layer now has an operator-driven path into adjusted
 bars and per-session point-in-time features. It is deliberately split into
 three reviewed inputs. It does not download or license exchange data.
 
+### 0. Download NSE daily reports (optional)
+
+The downloader uses the NSE archive endpoints, follows the supplied exchange
+calendar, retains both the original ZIP/raw response and extracted CSV, and
+records SHA-256 digests. It does not register permissions or ingest data.
+
+~~~bash
+quant-m2-data download-nse-range \
+  --start-date 2024-01-01 \
+  --end-date 2024-03-31 \
+  --directory data/nse_bhavcopy \
+  --calendar-holidays-csv data/nse-holidays.csv \
+  --calendar-source-id nse-calendar-2024 \
+  --calendar-grade verified_official \
+  --confirm-public-report-use \
+  --output reports/nse-download.json
+~~~
+
+The confirmation flag is an operator attestation, not a licence or independent
+rights check. NSE may block automated downloads from cloud IPs; failed dates
+are reported and never filled with fabricated rows. Keep the original
+`archives/` directory with the extracted CSVs for audit.
+
 ### 1. Ingest EOD with publication evidence
 
 Register the exact source for `eod_ohlcv` and `backtest` use first. For each
