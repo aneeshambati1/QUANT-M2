@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Dict, Optional, List, Mapping
+from typing import Dict, Optional, List, Mapping, Tuple
 from uuid import UUID
 from dataclasses import dataclass
 import logging
@@ -95,6 +95,7 @@ class NAVCalculator:
         self.tax_lot_ledger = tax_lot_ledger
         self._accrued_fees: Decimal = Decimal('0')
         self._tax_accruals: Decimal = Decimal('0')
+        self._accrual_history: List[Tuple[date, Decimal, Decimal]] = []
     
     @staticmethod
     def _cash_components_as_of(cash_ledger, as_of: date):
@@ -175,6 +176,8 @@ class NAVCalculator:
             restricted_cash=restricted
         )
         
+        accrued_fees, tax_accruals = self._accruals_as_of(as_of)
+
         # Calculate securities value
         securities_value = Decimal('0')
         position_count = 0
@@ -241,8 +244,8 @@ class NAVCalculator:
         nav = (
             gross_assets -
             cash_position.unsettled_payables -
-            self._accrued_fees -
-            self._tax_accruals
+            accrued_fees -
+            tax_accruals
         )
         
         snapshot = NAVSnapshot(
@@ -253,8 +256,8 @@ class NAVCalculator:
             restricted_cash=cash_position.restricted_cash,
             securities_value=securities_value,
             gross_assets=gross_assets,
-            accrued_fees=self._accrued_fees,
-            tax_accruals=self._tax_accruals,
+            accrued_fees=accrued_fees,
+            tax_accruals=tax_accruals,
             nav=nav,
             position_count=position_count,
             valuation_complete=not missing,
@@ -304,13 +307,40 @@ class NAVCalculator:
             position_quantities=quantities,
         )
 
-    def update_accruals(self, accrued_fees: Decimal, tax_accruals: Decimal) -> None:
-        """Update accrued fees and tax accruals.
-        
-        Args:
-            accrued_fees: Total accrued fees
-            tax_accruals: Total accrued taxes
+    def _accruals_as_of(self, as_of: date) -> Tuple[Decimal, Decimal]:
+        """Return the latest fee/tax accrual snapshot effective by as_of."""
+        eligible = [
+            (fees, taxes)
+            for effective_date, fees, taxes in self._accrual_history
+            if effective_date <= as_of
+        ]
+        return eligible[-1] if eligible else (Decimal("0"), Decimal("0"))
+
+    def update_accruals(
+        self,
+        accrued_fees: Decimal,
+        tax_accruals: Decimal,
+        effective_date: Optional[date] = None,
+    ) -> None:
+        """Record a dated fee/tax accrual snapshot.
+
+        If effective_date is omitted, the cash ledger's configured valuation
+        date is used, falling back to the current local date. Historical NAV
+        therefore sees only accruals that were effective on or before its date.
         """
+        for name, value in (
+            ("accrued_fees", accrued_fees),
+            ("tax_accruals", tax_accruals),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+                raise ValueError(f"{name} must be a finite non-negative Decimal")
+        if effective_date is None:
+            effective_date = self.cash_ledger.as_of or date.today()
+        if type(effective_date) is not date:
+            raise TypeError("effective_date must be a datetime.date or None")
+        if self._accrual_history and effective_date < self._accrual_history[-1][0]:
+            raise ValueError("accrual snapshots must be recorded chronologically")
+        self._accrual_history.append((effective_date, accrued_fees, tax_accruals))
         self._accrued_fees = accrued_fees
         self._tax_accruals = tax_accruals
     
