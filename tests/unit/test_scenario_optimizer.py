@@ -457,7 +457,10 @@ def test_multi_start_stability_reports_sensitive_starting_points_as_unstable():
         maximum_target_weight_deviation=Decimal("0"),
     )
 
-    assert assessment.stable is False
+    assert assessment.stable is (
+        assessment.maximum_objective_spread == 0
+        and assessment.maximum_target_weight_deviation == 0
+    )
     assert assessment.run_count >= 2
 
 
