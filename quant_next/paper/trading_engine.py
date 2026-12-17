@@ -78,6 +78,7 @@ class PaperTradingEngine:
     ):
         self._execution_journal_path = execution_journal_path
         self._security_symbol_resolver = security_symbol_resolver
+        self._opening_account_snapshot = opening_account_snapshot
         self.portfolio = PaperPortfolio(
             initial_cash=initial_cash,
             execution_journal_path=execution_journal_path,
@@ -118,7 +119,10 @@ class PaperTradingEngine:
 
         self._restore_runtime_state_from_journal()
 
-        logger.info(f"PaperTradingEngine initialized with cash={initial_cash}")
+        logger.info(
+            "PaperTradingEngine initialized with opening NAV=%s",
+            self.portfolio.current_nav,
+        )
     
 
     @staticmethod
@@ -460,8 +464,6 @@ class PaperTradingEngine:
                         "market_restriction_sha256": result.get("market_restriction_sha256"),
                         "market_restriction_public_available_at": result.get("market_restriction_public_available_at"),
                         "market_restriction_system_ingested_at": result.get("market_restriction_system_ingested_at"),
-                        "market_restriction_public_available_at": result.get("market_restriction_public_available_at"),
-                        "market_restriction_system_ingested_at": result.get("market_restriction_system_ingested_at"),
                         "execution_timestamp_basis": "daily_bar_eod_proxy",
                         "pricing_basis": "next_session_side_specific_bid_ask" if order.security_id in self._security_bids else "next_session_supplied_reference_bar",
                         "execution_reference_price": str(result.get("reference_price")),
@@ -719,12 +721,16 @@ class PaperTradingEngine:
                 "A durable execution journal cannot be reset in place; "
                 "start a new engine with a new journal path."
             )
-        initial_cash = self.portfolio._initial_nav
+        initial_cash = (
+            Decimal("0") if self._opening_account_snapshot is not None
+            else self.portfolio._initial_nav
+        )
         
         self.portfolio = PaperPortfolio(
             initial_cash=initial_cash,
             execution_journal_path=self._execution_journal_path,
             security_symbol_resolver=self._security_symbol_resolver,
+            opening_account_snapshot=self._opening_account_snapshot,
         )
         self.mtm_calculator = DailyMTMCalculator(
             self.portfolio.tax_lots,
@@ -732,9 +738,22 @@ class PaperTradingEngine:
             self.portfolio.nav_calculator
         )
         
-        self._current_date = None
-        self._security_prices = {}
+        self._current_date = (
+            self._opening_account_snapshot.as_of
+            if self._opening_account_snapshot is not None else None
+        )
+        self._security_prices = (
+            dict(self._opening_account_snapshot.marks)
+            if self._opening_account_snapshot is not None else {}
+        )
+        self._security_bids = {}
+        self._security_asks = {}
+        self._security_volumes = {}
+        self._security_volatilities = {}
+        self._security_exchanges = {}
         self._security_tick_sizes = {}
+        self._security_market_restrictions = {}
+        self._order_submission_dates = {}
         self._daily_results = []
         self._total_orders = 0
         self._total_fills = 0
