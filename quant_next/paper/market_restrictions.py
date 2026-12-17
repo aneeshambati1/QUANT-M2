@@ -1,11 +1,15 @@
 """Source-attributed market restrictions for conservative paper execution."""
 from __future__ import annotations
 
+import csv
+import hashlib
+import io
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
+from uuid import UUID
 
 from quant_next.execution.events import OrderSide
 
@@ -122,3 +126,99 @@ def restriction_rejection_reason(
         ):
             return "modeled fill price would violate the official price band"
     return None
+
+
+def _csv_boolean(value: str, label: str) -> bool:
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be true or false")
+    normalized = value.strip().lower()
+    if normalized == "true":
+        return True
+    if normalized == "false":
+        return False
+    raise ValueError(f"{label} must be true or false")
+
+
+def _csv_timestamp(value: str, label: str) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} is required")
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"{label} must be an ISO-8601 timestamp") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"{label} must include a timezone offset")
+    return parsed
+
+
+def parse_normalized_market_restrictions_csv(
+    content: bytes,
+) -> tuple[dict[UUID, MarketExecutionRestrictions], str]:
+    """Parse a vendor-normalised per-instrument/session restriction CSV.
+
+    The parser validates syntax, timestamps, source hash and instrument
+    identity. It does not certify the source as official or infer buy/sell
+    permissions from an ASM/GSM/ESM label; the vendor adapter must supply
+    explicit permissions from the applicable exchange circular.
+    """
+    if not isinstance(content, bytes) or not content:
+        raise ValueError("market restriction CSV must be non-empty bytes")
+    digest = hashlib.sha256(content).hexdigest()
+    required = {
+        "instrument_id", "trade_date", "market_status", "buy_allowed",
+        "sell_allowed", "source_ref", "public_available_at",
+        "system_ingested_at",
+    }
+    try:
+        text = content.decode("utf-8-sig")
+        reader = csv.DictReader(io.StringIO(text))
+        if reader.fieldnames is None or not required.issubset(set(reader.fieldnames)):
+            raise ValueError("market restriction CSV is missing required columns")
+        records: dict[UUID, MarketExecutionRestrictions] = {}
+        for line_number, row in enumerate(reader, start=2):
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(f"market restriction CSV row {line_number} is malformed")
+            try:
+                instrument_id = UUID(row["instrument_id"].strip())
+                trade_date = date.fromisoformat(row["trade_date"].strip())
+                lower = row.get("lower_price_band", "").strip()
+                upper = row.get("upper_price_band", "").strip()
+                source_ref = row["source_ref"].strip()
+                restriction = MarketExecutionRestrictions(
+                    trade_date=trade_date,
+                    market_status=row["market_status"].strip(),
+                    buy_allowed=_csv_boolean(row["buy_allowed"], "buy_allowed"),
+                    sell_allowed=_csv_boolean(row["sell_allowed"], "sell_allowed"),
+                    source_ref=source_ref,
+                    source_sha256=digest,
+                    public_available_at=_csv_timestamp(
+                        row["public_available_at"], "public_available_at"
+                    ),
+                    system_ingested_at=_csv_timestamp(
+                        row["system_ingested_at"], "system_ingested_at"
+                    ),
+                    lower_price_band=Decimal(lower) if lower else None,
+                    upper_price_band=Decimal(upper) if upper else None,
+                    auction_only=_csv_boolean(
+                        row.get("auction_only", "false") or "false",
+                        "auction_only",
+                    ),
+                    surveillance_code=(row.get("surveillance_code") or "").strip() or None,
+                )
+            except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                raise ValueError(
+                    f"invalid market restriction CSV row {line_number}: {exc}"
+                ) from exc
+            if instrument_id in records:
+                raise ValueError(
+                    f"duplicate market restriction row for instrument {instrument_id}"
+                )
+            records[instrument_id] = restriction
+    except UnicodeDecodeError as exc:
+        raise ValueError("market restriction CSV must be UTF-8") from exc
+    except csv.Error as exc:
+        raise ValueError("market restriction CSV is malformed") from exc
+    if not records:
+        raise ValueError("market restriction CSV contains no records")
+    return records, digest
+
