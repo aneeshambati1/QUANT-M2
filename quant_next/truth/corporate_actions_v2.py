@@ -137,6 +137,13 @@ class ExtendedCorporateAction:
             self.rights_subscription_price is None or self.rights_ratio is None
         ):
             raise ValueError("rights issues require rights_ratio and rights_subscription_price")
+        if self.rights_ratio is not None:
+            parts = self.rights_ratio.split(":")
+            if (
+                len(parts) != 2
+                or any(not part.isdigit() or int(part) <= 0 for part in parts)
+            ):
+                raise ValueError("rights_ratio must be positive 'new_shares:existing_shares'")
         if self.action_type in {
             ExtendedCAType.SPLIT, ExtendedCAType.BONUS,
             ExtendedCAType.DIVIDEND, ExtendedCAType.RIGHTS,
@@ -179,15 +186,52 @@ class ExtendedCorporateAction:
         )
 
     def price_adjustment_factor(self) -> Decimal:
+        """Historical-price multiplier for split/bonus actions.
+
+        A 2-for-1 split doubles shares and halves the comparable historical
+        price, so the price factor is denominator / numerator. Cash dividends
+        and rights issues require a reference close and use the method below.
+        """
+        if self.action_type in (ExtendedCAType.SPLIT, ExtendedCAType.BONUS):
+            return Decimal(self.ratio_denominator) / Decimal(self.ratio_numerator)
+        return Decimal("1")
+
+    def quantity_multiplier(self) -> Decimal:
+        """Share-count multiplier for split/bonus actions."""
         if self.action_type in (ExtendedCAType.SPLIT, ExtendedCAType.BONUS):
             return Decimal(self.ratio_numerator) / Decimal(self.ratio_denominator)
         return Decimal("1")
 
-    def quantity_multiplier(self) -> Decimal:
+    def price_adjustment_factor_for_reference(
+        self, previous_close: Decimal
+    ) -> Decimal:
+        """Return a price multiplier using the prior session's raw close.
+
+        Dividends and rights issues are reference-price dependent; treating
+        them as a constant factor would be incorrect.
+        """
+        if (
+            not isinstance(previous_close, Decimal)
+            or not previous_close.is_finite()
+            or previous_close <= 0
+        ):
+            raise ValueError("previous_close must be a positive finite Decimal")
         if self.action_type in (ExtendedCAType.SPLIT, ExtendedCAType.BONUS):
-            if self.ratio_denominator == 0:
-                return Decimal("1")
-            return Decimal(self.ratio_numerator) / Decimal(self.ratio_denominator)
+            return self.price_adjustment_factor()
+        if self.action_type == ExtendedCAType.DIVIDEND:
+            adjusted_close = previous_close - self.cash_amount_per_share
+            if adjusted_close <= 0:
+                raise ValueError("dividend cannot be greater than or equal to previous_close")
+            return adjusted_close / previous_close
+        if self.action_type == ExtendedCAType.RIGHTS:
+            new_shares, existing_shares = (
+                int(part) for part in self.rights_ratio.split(":")
+            )
+            terp = (
+                Decimal(existing_shares) * previous_close
+                + Decimal(new_shares) * self.rights_subscription_price
+            ) / Decimal(existing_shares + new_shares)
+            return terp / previous_close
         return Decimal("1")
 
     def demerger_cost_allocation(self, original_cost: Decimal) -> Dict[str, Decimal]:
