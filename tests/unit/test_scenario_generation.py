@@ -287,3 +287,48 @@ def test_pit_panel_requires_immutable_typed_sequences_and_nonempty_provenance():
         PITHistoricalReturnPanel(**{**base, "observations": [row]})
     with pytest.raises(ValueError, match="provenance_ref is required"):
         PITHistoricalReturnPanel(**{**base, "provenance_ref": None})
+
+def test_same_session_returns_require_explicit_availability_at_or_before_cutoff():
+    base = make_panel()
+    same_session = dict(
+        session_date=CUTOFF.date(),
+        cash_return=Decimal("0"),
+        instrument_returns={A: Decimal("0.01"), B: Decimal("0.02")},
+    )
+
+    with pytest.raises(ScenarioGenerationRejected, match="explicit available_at"):
+        PITHistoricalReturnPanel(
+            snapshot_id=uuid4(),
+            cutoff_at=CUTOFF,
+            provenance_ref="fixture:same-session-without-availability",
+            instrument_ids=(A, B),
+            observations=base.observations + (
+                HistoricalReturnObservation(**same_session),
+            ),
+        )
+
+    after_cutoff = HistoricalReturnObservation(
+        **same_session,
+        available_at=CUTOFF + timedelta(seconds=1),
+    )
+    with pytest.raises(ScenarioGenerationRejected, match="not available by PIT cutoff"):
+        PITHistoricalReturnPanel(
+            snapshot_id=uuid4(),
+            cutoff_at=CUTOFF,
+            provenance_ref="fixture:same-session-after-cutoff",
+            instrument_ids=(A, B),
+            observations=base.observations + (after_cutoff,),
+        )
+
+    available = HistoricalReturnObservation(
+        **same_session,
+        available_at=CUTOFF - timedelta(seconds=1),
+    )
+    accepted = PITHistoricalReturnPanel(
+        snapshot_id=uuid4(),
+        cutoff_at=CUTOFF,
+        provenance_ref="fixture:same-session-available-before-cutoff",
+        instrument_ids=(A, B),
+        observations=base.observations + (available,),
+    )
+    assert accepted.observations[-1].available_at == CUTOFF - timedelta(seconds=1)
