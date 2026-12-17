@@ -407,7 +407,7 @@ class TestPaperBroker:
         assert "daily volume" in missing_volume["reason"].lower()
         assert invalid_price["filled"] is False
         assert invalid_quantity["filled"] is False
-        assert broker.get_fill_statistics() == {"total_fills": 0, "total_attempts": 0} or broker.get_fill_statistics()["total_attempts"] == 0
+        assert broker.get_fill_statistics() == {"total_fills": 0}
 
 
     def test_explicit_participation_limit_caps_daily_filled_quantity(self):
