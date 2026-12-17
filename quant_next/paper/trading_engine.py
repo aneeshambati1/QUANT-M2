@@ -20,7 +20,7 @@ from quant_next.evaluation.daily_mtm import DailyMTMCalculator
 from quant_next.evaluation.metrics import PerformanceMetrics
 from quant_next.execution.events import (
     FillReceivedEvent, OrderCreatedEvent, OrderRejectedEvent,
-    OrderSubmittedEvent,
+    OrderSubmittedEvent, OrderSide,
 )
 
 logger = logging.getLogger(__name__)
