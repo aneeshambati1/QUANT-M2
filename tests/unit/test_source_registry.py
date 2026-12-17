@@ -209,3 +209,30 @@ def test_paper_and_production_statuses_require_matching_explicit_use():
             allowed_uses=(SourceUse.RESEARCH, SourceUse.BACKTEST, SourceUse.PAPER),
         )
 
+
+
+def test_publication_before_review_does_not_grant_permission_before_review_cutoff(registry):
+    registry.register(_registration())
+    with pytest.raises(SourceRegistryError, match="review was not completed"):
+        registry.authorize(
+            "vendor:market-data", "adjusted_prices", SourceUse.RESEARCH,
+            knowledge_cutoff=datetime(2026, 12, 17, 8, 2, tzinfo=UTC),
+            effective_at=datetime(2026, 12, 17, 8, 2, tzinfo=UTC),
+            mode=TemporalMode.HISTORICAL_PUBLIC,
+        )
+    allowed = registry.authorize(
+        "vendor:market-data", "adjusted_prices", SourceUse.RESEARCH,
+        knowledge_cutoff=datetime(2026, 12, 17, 8, 5, tzinfo=UTC),
+        effective_at=datetime(2026, 12, 17, 8, 5, tzinfo=UTC),
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+    assert allowed.reviewed_at == datetime(2026, 12, 17, 8, 4, tzinfo=UTC)
+
+
+def test_reviewed_permission_cannot_be_ingested_before_review_completion():
+    with pytest.raises(ValueError, match="reviewed_at cannot be later than system_ingested_at"):
+        _registration(
+            reviewed_at=datetime(2026, 12, 17, 8, 6, tzinfo=UTC),
+            system_ingested_at=datetime(2026, 12, 17, 8, 5, tzinfo=UTC),
+            revision_recorded_at=datetime(2026, 12, 17, 8, 7, tzinfo=UTC),
+        )
