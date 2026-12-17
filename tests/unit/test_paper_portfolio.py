@@ -349,3 +349,25 @@ def test_paper_order_event_timestamps_follow_session_lifecycle_order():
     assert state.created_at == expected_submission - timedelta(microseconds=1)
     assert state.updated_at == expected_submission
     assert state.created_at < state.updated_at
+
+def test_future_session_risk_rejection_uses_session_lifecycle_timestamp():
+    from datetime import date
+    from zoneinfo import ZoneInfo
+
+    portfolio = PaperPortfolio(initial_cash=Decimal("1000"))
+    order_id = portfolio.submit_order(
+        security_id=uuid4(),
+        side="buy",
+        quantity=Decimal("100"),
+        price=Decimal("100"),
+        as_of=date(2026, 12, 18),
+    )
+    assert order_id is None
+    rejected = [
+        event for event in portfolio.event_store.get_all_events()
+        if event.event_type.value == "order_rejected"
+    ]
+    assert len(rejected) == 1
+    assert rejected[0].timestamp == datetime(
+        2026, 12, 18, 15, 30, tzinfo=ZoneInfo("Asia/Kolkata")
+    )
