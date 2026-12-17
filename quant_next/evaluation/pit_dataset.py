@@ -112,7 +112,7 @@ class PITTrainingDatasetBuilder:
                 raise ValueError(f"duplicate adjusted bar for {row.instrument_id} on {day}")
             instrument_bars[day] = row
 
-        eligible_features: list[tuple[object, date, dict[str, PITFeatureSnapshot]]] = []
+        eligible_features: list[tuple[object, date, date, dict[str, PITFeatureSnapshot]]] = []
         counters = {
             "missing_features": 0,
             "unavailable_features": 0,
@@ -121,14 +121,16 @@ class PITTrainingDatasetBuilder:
             "basis_changes": 0,
             "overlaps": 0,
         }
-        for (instrument_id, day), rows in grouped_features.items():
-            if day not in session_index or day >= training_cutoff:
+        decision_keys: set[tuple[object, date]] = set()
+        for (instrument_id, effective_day), rows in grouped_features.items():
+            if effective_day not in session_index:
+                counters["unavailable_features"] += 1
                 continue
             by_name: dict[str, PITFeatureSnapshot] = {}
             for row in rows:
                 if row.feature_name in by_name:
                     raise ValueError(
-                        f"duplicate feature {row.feature_name} for {instrument_id} on {day}"
+                        f"duplicate feature {row.feature_name} for {instrument_id} on {effective_day}"
                     )
                 by_name[row.feature_name] = row
             missing = set(feature_names) - set(by_name)
@@ -144,32 +146,60 @@ class PITTrainingDatasetBuilder:
                 for item in selected.values()
             ):
                 raise ValueError("features in one training vector must share snapshot, version and effective time")
-            close_at = datetime.combine(day, time(23, 59, 59), tzinfo=IST)
-            if first.effective_at > close_at:
-                counters["unavailable_features"] += 1
-                continue
+
             if mode is TemporalMode.HISTORICAL_PUBLIC:
-                if any(
-                    item.public_available_at is None
-                    or item.public_available_at > close_at
-                    or item.availability_uncertain
-                    for item in selected.values()
+                availability_times = [item.public_available_at for item in selected.values()]
+                if (
+                    any(value is None for value in availability_times)
+                    or any(item.availability_uncertain for item in selected.values())
                 ):
                     counters["unavailable_features"] += 1
                     continue
+                latest_available_at = max(
+                    value for value in availability_times if value is not None
+                )
             elif mode is TemporalMode.SYSTEM_REPLAY:
-                if any(item.system_ingested_at > close_at for item in selected.values()):
-                    counters["unavailable_features"] += 1
-                    continue
+                latest_available_at = max(
+                    item.system_ingested_at for item in selected.values()
+                )
             else:
                 raise TypeError("unsupported temporal mode")
-            eligible_features.append((instrument_id, day, selected))
 
-        eligible_features.sort(key=lambda item: (item[1], item[0].hex))
+            # A feature vector becomes usable only after every required feature
+            # is knowable. Map that timestamp to the first supplied exchange
+            # session on/after its local date. The price-bar effective date and
+            # the feature decision date are deliberately retained separately.
+            availability_day = latest_available_at.astimezone(IST).date()
+            decision_day = next(
+                (candidate for candidate in sessions if candidate >= availability_day),
+                None,
+            )
+            if decision_day is None or decision_day >= training_cutoff:
+                counters["unavailable_features"] += 1
+                continue
+            decision_close = datetime.combine(
+                decision_day, time(23, 59, 59), tzinfo=IST
+            )
+            if first.effective_at > decision_close or first.effective_at.date() > decision_day:
+                counters["unavailable_features"] += 1
+                continue
+            if latest_available_at > decision_close:
+                counters["unavailable_features"] += 1
+                continue
+            decision_key = (instrument_id, decision_day)
+            if decision_key in decision_keys:
+                raise ValueError(
+                    f"multiple feature snapshots map to one instrument decision session: "
+                    f"{instrument_id} on {decision_day}"
+                )
+            decision_keys.add(decision_key)
+            eligible_features.append((instrument_id, effective_day, decision_day, selected))
+
+        eligible_features.sort(key=lambda item: (item[2], item[0].hex, item[1]))
         examples: list[PITTrainingExample] = []
         last_target_index: dict[object, int] = {}
         last_feature_index: dict[object, int] = {}
-        for instrument_id, feature_day, selected in eligible_features:
+        for instrument_id, feature_effective_day, feature_day, selected in eligible_features:
             start_index = session_index[feature_day]
             target_index = start_index + horizon_sessions
             if target_index >= len(sessions):
@@ -230,7 +260,8 @@ class PITTrainingDatasetBuilder:
             }
             snapshot_payload = {
                 "instrument_id": str(instrument_id),
-                "feature_day": feature_day.isoformat(),
+                "feature_effective_day": feature_effective_day.isoformat(),
+                "feature_as_of": feature_day.isoformat(),
                 "feature_version": selected[feature_names[0]].feature_version,
                 "input_snapshot_id": selected[feature_names[0]].input_snapshot_id,
                 "features": {name: str(feature_values[name]) for name in feature_names},
