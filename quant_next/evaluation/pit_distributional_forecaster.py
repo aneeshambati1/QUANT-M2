@@ -198,11 +198,32 @@ class PITDistributionalForecaster:
             raise ValueError("point model identity/cutoff does not match forecaster")
         if self.point_model.horizon_sessions != report.horizon_sessions:
             raise ValueError("point model horizon does not match training report")
+        if self.point_model.training_label_end >= self.training_cutoff:
+            raise ValueError("point model includes a label not matured before training cutoff")
+        if report.training_sample_count != self.point_model.training_sample_count:
+            raise ValueError("training sample count does not match point model")
+        if report.approval_required is not True:
+            raise ValueError("distributional model artifact must require reviewer approval")
+        if len(report.residual_pool_sha256) != 64 or any(
+            char not in "0123456789abcdef" for char in report.residual_pool_sha256
+        ):
+            raise ValueError("residual pool digest must be lowercase SHA-256")
+        if len(report.evaluation_report_sha256) != 64 or any(
+            char not in "0123456789abcdef" for char in report.evaluation_report_sha256
+        ):
+            raise ValueError("evaluation report digest must be lowercase SHA-256")
         metrics = report.calibration.metrics
         if metrics.calibrated:
             raise ValueError("stored evaluation diagnostics must remain unapproved")
         if metrics.model_version != self.model_version or metrics.training_cutoff != self.training_cutoff:
             raise ValueError("calibration provenance does not match forecaster")
+        if (
+            metrics.evaluation_end != self.evaluation_end
+            or metrics.sample_count != report.evaluation_sample_count
+            or metrics.evaluation_start <= self.training_cutoff
+            or report.residual_pool_end >= metrics.evaluation_start
+        ):
+            raise ValueError("calibration windows/counts do not match the chronological model splits")
         expected_model_id = _sha256({
             "namespace": _NAMESPACE,
             "point_model_id": self.point_model.model_id,
@@ -309,7 +330,7 @@ class PITDistributionalForecaster:
             or _sha256(payload) != digest
         ):
             raise ValueError("forecast artifact integrity digest is invalid")
-        if payload.get("schema_version") != 1:
+        if type(payload.get("schema_version")) is not int or payload.get("schema_version") != 1:
             raise ValueError("unsupported forecast artifact schema_version")
 
         def mapping(value: Any, label: str) -> Mapping[str, Any]:
@@ -374,6 +395,10 @@ class PITDistributionalForecaster:
         calibration_raw = mapping(report_raw.get("calibration"), "training_report.calibration")
         metrics_raw = mapping(calibration_raw.get("metrics"), "training_report.calibration.metrics")
         from quant_next.discovery.forecast import CalibrationMetrics
+        if not isinstance(metrics_raw.get("calibrated"), bool):
+            raise ValueError("metrics.calibrated must be a boolean")
+        if not isinstance(report_raw.get("approval_required"), bool):
+            raise ValueError("training_report.approval_required must be a boolean")
         metrics = CalibrationMetrics(
             sample_count=integer(metrics_raw.get("sample_count"), "metrics.sample_count"),
             calibrated=metrics_raw.get("calibrated"),
