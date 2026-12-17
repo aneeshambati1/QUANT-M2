@@ -390,6 +390,67 @@ three windows have sufficient matured examples, and reserve a later sealed
 period for a final untouched check. Do not tune the split dates to improve
 the metrics.
 
+## Build forecasts from the PIT feature store
+
+Once a frozen model has passed the required independent review process, the
+`forecast-pit-session` command queries the five canonical feature revisions
+for each requested instrument at one exact session cutoff. All requests in a
+batch must share the same feature date and cutoff. The builder checks feature
+version, effective date, availability clock, uncertainty flags and common
+input-snapshot identity. It emits `DistributionalForecast` objects in the
+paper-cycle bundle schema, with deterministic forecast and snapshot IDs and
+the feature revision/source digests retained beside each forecast.
+
+The caller must provide the out-of-distribution score, estimated round-trip
+cost and duration distribution for every instrument. They are not inferred
+from the five-feature ridge model. Data grade defaults to `unverified`;
+setting `verified_pit` is an operator/reviewer assertion and must only be used
+after the underlying source and timestamp evidence has been reviewed. A
+reviewer approval file is optional for forecast generation, but without a
+matching, post-evaluation attestation forecasts remain unapproved and
+allocation-ineligible.
+
+Example request (replace all IDs, dates and assumptions with reviewed inputs):
+
+~~~json
+{
+  "schema_version": 1,
+  "operation": "pit_forecast_session",
+  "requests": [
+    {
+      "instrument_id": "00000000-0000-0000-0000-000000000001",
+      "feature_as_of": "2026-02-02",
+      "cutoff_at": "2026-02-02T17:00:00+05:30",
+      "data_grade": "unverified",
+      "out_of_distribution_score": "0.05",
+      "estimated_round_trip_cost": "0.002",
+      "duration": {
+        "expected_sessions": "63",
+        "q10_sessions": "21",
+        "q50_sessions": "63",
+        "q90_sessions": "126"
+      }
+    }
+  ]
+}
+~~~
+
+~~~bash
+quant-m2-data forecast-pit-session \\
+  --store-dir data/pit \\
+  --model-json models/pit-distributional.json \\
+  --request-json configs/forecast-session-request.json \\
+  --mode historical_public \\
+  --output artifacts/forecasts/session-2026-02-02.json
+~~~
+
+For an independent reviewer attestation matching the exact model ID and
+evaluation-report digest, add `--approval-json`. The command does not create
+quotes, ADV, market restrictions, sector classifications, return panels,
+benchmarks or tax estimates; those remain mandatory inputs to the prepared
+historical-session bundle. The command does not promote a model or authorize
+execution.
+
 
 For sequential expanding-window checks, predeclare multiple chronological
 windows in a JSON manifest:
@@ -439,9 +500,12 @@ historical simulation, data preparation must provide:
 - Complete PIT return panels and point-in-time benchmark returns (including
   NIFTY 500 TRI and the investable-universe benchmark).
 - Chronologically trained and evaluated forecasts, with every label matured
-  before the relevant training/evaluation cutoff. The new fit and expanding
-  walk-forward commands produce frozen model artifacts and reports, but
-  reviewer approval and the forecast-to-session bridge are still separate.
+  before the relevant training/evaluation cutoff. The fit and expanding
+  walk-forward commands produce frozen model artifacts and reports; the new
+  `forecast-pit-session` command converts exact-cutoff PIT feature revisions
+  into paper-compatible forecast objects. Reviewer approval, evidence for
+  duration/OOD/cost inputs and the full forecast-to-prepared-session bridge
+  remain separate.
 - Tax-on-sale estimates and their effective-dated source/policy evidence.
 
 The local importer archives raw EOD bars. The PIT materializer can produce
