@@ -61,11 +61,11 @@ def test_liquidity_axis_requires_each_historical_reference_and_complete_surveill
     turnover = {key: Decimal("10000000") * Decimal(1 + i) for i, key in enumerate(ids)}
     delivery = {key: Decimal(25 + (i % 50)) for i, key in enumerate(ids)}
     turnover_history = {
-        key: tuple(Decimal("5000000") * Decimal(j + 1) for j in range(10))
+        key: tuple(Decimal("5000000") * Decimal(j + 1) for j in range(40))
         for key in ids
     }
     delivery_history = {
-        key: tuple(Decimal(10 + j * 5) for j in range(10))
+        key: tuple(Decimal(10 + j * 5) for j in range(40))
         for key in ids
     }
     surveillance = {key: (i % 5 == 0) for i, key in enumerate(ids)}
@@ -94,6 +94,18 @@ def test_liquidity_axis_requires_each_historical_reference_and_complete_surveill
     assert complete.liquidity_surveillance.value is not None
     assert complete.liquidity_surveillance.sample_count == 25
     assert complete.liquidity_surveillance.quality_flags == ()
+
+    sparse = compute_market_state_axes(
+        prices, as_of, datetime(2024, 12, 31, 16, tzinfo=timezone.utc),
+        turnover_by_instrument={key: turnover[key] for key in ids[:5]},
+        delivery_pct_by_instrument={key: delivery[key] for key in ids[:5]},
+        surveillance_restricted={key: surveillance[key] for key in ids[:5]},
+        surveillance_coverage_complete=True,
+        turnover_history_by_instrument={key: turnover_history[key] for key in ids[:5]},
+        delivery_history_by_instrument={key: delivery_history[key] for key in ids[:5]},
+    )
+    assert sparse.liquidity_surveillance.value is None
+    assert sparse.liquidity_surveillance.sample_count == 5
 
 
 def test_future_observations_cannot_change_an_as_of_state():
@@ -331,3 +343,12 @@ def test_market_state_axes_direct_construction_validates_cutoff_and_axis_contrac
         MarketStateAxes(**{**valid, "version": " "})
     with pytest.raises(ValueError, match="input_snapshot_id"):
         MarketStateAxes(**{**valid, "input_snapshot_id": " "})
+
+
+def test_market_state_percentiles_require_at_least_thirty_prior_reference_observations():
+    as_of, prices = synthetic_market(n=25, days=100)
+    state = compute_market_state_axes(
+        prices, as_of, datetime(2024, 12, 31, 16, tzinfo=timezone.utc)
+    )
+    assert state.vol_stress.value is None
+    assert state.dispersion_corr.value is None
