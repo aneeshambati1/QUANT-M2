@@ -133,8 +133,7 @@ class CorporateAction:
         ):
             raise ValueError("original_price must be a positive finite Decimal")
         if self.action_type in [CorporateActionType.SPLIT, CorporateActionType.BONUS]:
-            factor = Decimal(self.ratio_numerator) / Decimal(self.ratio_denominator)
-            return original_price / factor
+            return original_price / self.adjustment_factor
         elif self.action_type == CorporateActionType.DIVIDEND:
             # Price drops by dividend amount on ex-date
             adjusted = original_price - self.cash_amount
