@@ -542,3 +542,90 @@ def test_bundle_loader_requires_and_parses_same_session_return_availability(tmp_
     bundle_path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="explicit available_at"):
         load_paper_cycle_bundle(bundle_path)
+
+
+
+def test_bundle_loader_parses_pit_market_state_axes_with_bound_snapshot():
+    payload = _bundle_payload()
+    snapshot_id = payload["return_panel"]["snapshot_id"]
+
+    def axis(value, *, sample_count=100, uncertainty="0.10"):
+        return {
+            "value": value,
+            "uncertainty": uncertainty,
+            "sample_count": sample_count,
+            "quality_flags": [],
+            "components": {"source_component": "0.50"},
+        }
+
+    payload["market_state_axes"] = {
+        "as_of": "2025-01-03",
+        "knowledge_cutoff": "2025-01-03T15:00:00+05:30",
+        "version": "market-state-axes-v1",
+        "input_snapshot_id": snapshot_id,
+        "trend_breadth": axis("0.60"),
+        "vol_stress": axis("0.80"),
+        "dispersion_corr": axis("0.40"),
+        "liquidity_surveillance": axis(None, sample_count=0, uncertainty="1"),
+    }
+
+    bundle = parse_paper_cycle_bundle(payload)
+    assert bundle.market_state_axes is not None
+    assert bundle.market_state_axes.as_of == date(2025, 1, 3)
+    assert bundle.market_state_axes.input_snapshot_id == snapshot_id
+    assert bundle.market_state_axes.vol_stress.value == Decimal("0.80")
+    assert bundle.market_state_axes.liquidity_surveillance.value is None
+    assert bundle.market_state_axes.trend_breadth.components == (
+        ("source_component", Decimal("0.50")),
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (
+            lambda axes: axes.update(as_of="2025-01-02"),
+            "market_state_axes.as_of must match",
+        ),
+        (
+            lambda axes: axes.update(
+                input_snapshot_id="different-snapshot"
+            ),
+            "input_snapshot_id must match",
+        ),
+        (
+            lambda axes: axes.update(
+                knowledge_cutoff="2025-01-03T15:01:00+05:30"
+            ),
+            "knowledge_cutoff cannot exceed",
+        ),
+        (
+            lambda axes: axes["vol_stress"].update(uncertainty="NaN"),
+            "must be finite",
+        ),
+    ],
+)
+def test_bundle_loader_rejects_invalid_market_state_axes(mutate, message):
+    payload = _bundle_payload()
+    snapshot_id = payload["return_panel"]["snapshot_id"]
+    payload["market_state_axes"] = {
+        "as_of": "2025-01-03",
+        "knowledge_cutoff": "2025-01-03T15:00:00+05:30",
+        "version": "market-state-axes-v1",
+        "input_snapshot_id": snapshot_id,
+        "trend_breadth": {
+            "value": "0.60", "uncertainty": "0.10", "sample_count": 100,
+        },
+        "vol_stress": {
+            "value": "0.80", "uncertainty": "0.10", "sample_count": 100,
+        },
+        "dispersion_corr": {
+            "value": "0.40", "uncertainty": "0.10", "sample_count": 100,
+        },
+        "liquidity_surveillance": {
+            "value": None, "uncertainty": "1", "sample_count": 0,
+        },
+    }
+    mutate(payload["market_state_axes"])
+    with pytest.raises(PaperBundleError, match=message):
+        parse_paper_cycle_bundle(payload)
