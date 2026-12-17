@@ -467,12 +467,22 @@ class OpeningAccountSnapshot:
                 txn_type = CashTransactionType(raw.get("transaction_type"))
             except ValueError as exc:
                 raise OpeningAccountSnapshotError("unsupported cash transaction type") from exc
+            transaction_date = _date(raw.get("transaction_date"), "cash.transaction_date")
+            settlement_date = _date(raw.get("settlement_date"), "cash.settlement_date")
+            if transaction_date > self.as_of:
+                raise OpeningAccountSnapshotError(
+                    "cash transaction occurs after the opening snapshot cutoff"
+                )
+            if settlement_date < transaction_date:
+                raise OpeningAccountSnapshotError(
+                    "cash settlement date cannot precede transaction date"
+                )
             txn = CashTransaction(
                 transaction_id=txn_id,
                 transaction_type=txn_type,
                 amount=_decimal(raw.get("amount"), "cash.amount"),
-                transaction_date=_date(raw.get("transaction_date"), "cash.transaction_date"),
-                settlement_date=_date(raw.get("settlement_date"), "cash.settlement_date"),
+                transaction_date=transaction_date,
+                settlement_date=settlement_date,
                 description=raw.get("description"),
                 reference_id=raw.get("reference_id"),
                 running_balance=_decimal(raw.get("running_balance"), "cash.running_balance"),
@@ -483,9 +493,16 @@ class OpeningAccountSnapshot:
                 raise OpeningAccountSnapshotError("cash running-balance history is inconsistent")
         restrictions = self._list("cash.restriction_events", cash.get("restriction_events"))
         for raw in restrictions:
+            effective_date = _date(
+                raw.get("effective_date"), "cash.restriction.effective_date"
+            )
+            if effective_date > self.as_of:
+                raise OpeningAccountSnapshotError(
+                    "cash restriction event occurs after the opening snapshot cutoff"
+                )
             cash_ledger.set_restricted_cash(
                 _decimal(raw.get("restricted_cash"), "cash.restricted_cash"),
-                _date(raw.get("effective_date"), "cash.restriction.effective_date"),
+                effective_date,
                 raw.get("reference_id"),
             )
 
@@ -501,6 +518,14 @@ class OpeningAccountSnapshot:
             self._parse_disposal(item)
             for item in self._list("tax_lots.disposals", lot_state.get("disposals"))
         ]
+        if any(lot.acquisition_date > self.as_of for lot in lots + history):
+            raise OpeningAccountSnapshotError(
+                "tax-lot acquisition occurs after the opening snapshot cutoff"
+            )
+        if any(item.disposal_date > self.as_of for item in disposals):
+            raise OpeningAccountSnapshotError(
+                "tax-lot disposal occurs after the opening snapshot cutoff"
+            )
         lot_map = {lot.lot_id: lot for lot in lots}
         if len(lot_map) != len(lots):
             raise OpeningAccountSnapshotError("duplicate tax lot IDs")
