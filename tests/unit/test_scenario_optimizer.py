@@ -338,7 +338,7 @@ def test_optimizer_rejects_non_finite_or_untyped_candidate_controls():
             sector=base.sector,
             tax_cost_rate_on_sales=Decimal("Infinity"),
         )
-    with pytest.raises(TypeError, match="sector is required"):
+    with pytest.raises(ValueError, match="sector is required"):
         PortfolioCandidate(forecast=base.forecast, sector=None)
 
 
