@@ -327,3 +327,47 @@ def test_forecast_model_artifact_rejects_unsupported_schema(tmp_path):
 
     with pytest.raises(ValueError, match="unsupported forecast artifact schema_version"):
         PITDistributionalForecaster.from_dict(payload)
+
+
+def test_forecast_features_must_postdate_frozen_evaluation_window():
+    model = _fit()
+    with pytest.raises(ValueError, match="retrospective prediction"):
+        model.predict(
+            UUID(int=101),
+            {
+                "momentum_12_1": Decimal("0.08"),
+                "realized_volatility_63": Decimal("0.04"),
+                "price_vs_sma_50": Decimal("0.03"),
+            },
+            feature_as_of=model.evaluation_end,
+            cutoff_at=datetime(2026, 5, 1, 15, 30, tzinfo=timezone.utc),
+            snapshot_id=uuid4(),
+            data_grade=ForecastDataGrade.VERIFIED_PIT,
+            out_of_distribution_score=Decimal("0.05"),
+            estimated_round_trip_cost=Decimal("0.002"),
+            duration=_duration(),
+        )
+
+
+def test_forecast_features_cannot_be_from_inside_calibration_or_oos_period():
+    model = _fit()
+    with pytest.raises(ValueError, match="retrospective prediction"):
+        _predict_with_feature_date(model, date(2025, 12, 31))
+
+
+def _predict_with_feature_date(model, feature_day):
+    return model.predict(
+        UUID(int=101),
+        {
+            "momentum_12_1": Decimal("0.08"),
+            "realized_volatility_63": Decimal("0.04"),
+            "price_vs_sma_50": Decimal("0.03"),
+        },
+        feature_as_of=feature_day,
+        cutoff_at=datetime(2026, 5, 1, 15, 30, tzinfo=timezone.utc),
+        snapshot_id=uuid4(),
+        data_grade=ForecastDataGrade.VERIFIED_PIT,
+        out_of_distribution_score=Decimal("0.05"),
+        estimated_round_trip_cost=Decimal("0.002"),
+        duration=_duration(),
+    )
