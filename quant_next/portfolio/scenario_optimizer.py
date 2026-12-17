@@ -265,6 +265,28 @@ class ScenarioOptimizationResult:
     iterations: int
 
 
+@dataclass(frozen=True)
+class ScenarioStabilityRun:
+    initial_weights: Tuple[Decimal, ...]
+    target_weights: Tuple[Decimal, ...]
+    objective_value: Decimal
+    result: ScenarioOptimizationResult
+
+
+@dataclass(frozen=True)
+class ScenarioStabilityAssessment:
+    stable: bool
+    run_count: int
+    maximum_objective_spread: Decimal
+    maximum_target_weight_deviation: Decimal
+    objective_values: Tuple[Decimal, ...]
+    runs: Tuple[ScenarioStabilityRun, ...]
+    note: str = (
+        "Multi-start sensitivity diagnostic only; it does not prove global optimality "
+        "or validate forecast/scenario quality."
+    )
+
+
 class ScenarioPortfolioOptimizer:
     """Deterministic long-only joint optimizer using supplied scenarios.
 
@@ -333,6 +355,8 @@ class ScenarioPortfolioOptimizer:
         self,
         candidates: Tuple[PortfolioCandidate, ...],
         scenarios: JointScenarioSet,
+        *,
+        initial_weights: Optional[Tuple[Decimal, ...]] = None,
     ) -> ScenarioOptimizationResult:
         """Optimize all candidates and incumbents together against cash."""
         if not isinstance(scenarios, JointScenarioSet):
@@ -375,7 +399,22 @@ class ScenarioPortfolioOptimizer:
                     f"scenario {scenario.scenario_id} is missing returns for {len(missing)} candidates"
                 )
 
-        weights = self._initial_weights(items)
+        if initial_weights is None:
+            weights = self._initial_weights(items)
+        else:
+            if not isinstance(initial_weights, tuple) or len(initial_weights) != len(items):
+                raise ValueError("initial_weights must be a tuple matching sorted candidate count")
+            weights = list(initial_weights)
+            if any(
+                not isinstance(value, Decimal)
+                or not value.is_finite()
+                or value < _ZERO
+                or value > Decimal("1")
+                for value in weights
+            ):
+                raise ValueError("initial_weights must contain finite Decimals in [0, 1]")
+            if not self._is_feasible(items, weights):
+                raise ScenarioOptimizationRejected("supplied optimizer starting weights are infeasible")
         metrics = self._evaluate(items, scenarios, weights)
         if metrics is None:
             raise ScenarioOptimizationRejected(
@@ -503,6 +542,110 @@ class ScenarioPortfolioOptimizer:
             estimated_tax_cost_weight=metrics["estimated_tax_cost_weight"],
             occupation_drag_weight=metrics["occupation_drag_weight"],
             iterations=iterations,
+        )
+
+    def assess_stability(
+        self,
+        candidates: Tuple[PortfolioCandidate, ...],
+        scenarios: JointScenarioSet,
+        *,
+        maximum_objective_spread: Decimal = Decimal("0.0025"),
+        maximum_target_weight_deviation: Decimal = Decimal("0.05"),
+    ) -> ScenarioStabilityAssessment:
+        """Run deterministic multi-start optimization and report path sensitivity.
+
+        Starts include the normal allocator initialization, all-cash,
+        the incumbent book when feasible, and a feasible equal-weight seed.
+        This is a diagnostic, not a global-optimality certificate.
+        """
+        _require_decimal(
+            "maximum_objective_spread",
+            maximum_objective_spread,
+            minimum=_ZERO,
+        )
+        _require_decimal(
+            "maximum_target_weight_deviation",
+            maximum_target_weight_deviation,
+            minimum=_ZERO,
+            maximum=Decimal("1"),
+        )
+        if not isinstance(candidates, (tuple, list)):
+            raise TypeError("candidates must be a tuple or list of PortfolioCandidate values")
+        items = tuple(sorted(candidates, key=lambda item: item.instrument_id.hex))
+        if any(not isinstance(item, PortfolioCandidate) for item in items):
+            raise TypeError("candidates must contain PortfolioCandidate values")
+        if not items:
+            result = self.optimize((), scenarios)
+            run = ScenarioStabilityRun((), (), result.objective_value, result)
+            return ScenarioStabilityAssessment(
+                stable=True,
+                run_count=1,
+                maximum_objective_spread=_ZERO,
+                maximum_target_weight_deviation=_ZERO,
+                objective_values=(result.objective_value,),
+                runs=(run,),
+            )
+        starts: list[Tuple[Decimal, ...]] = [
+            tuple(self._initial_weights(items)),
+            tuple(_ZERO for _ in items),
+        ]
+        incumbent = tuple(item.current_weight for item in items)
+        if self._is_feasible(items, list(incumbent)):
+            starts.append(incumbent)
+
+        equal_count = len(items) if self.max_positions is None else min(len(items), self.max_positions)
+        selected = tuple(range(equal_count))
+        low, high = _ZERO, Decimal("1")
+        for _ in range(64):
+            mid = (low + high) / Decimal("2")
+            trial = [_ZERO for _ in items]
+            for index in selected:
+                trial[index] = mid
+            if self._is_feasible(items, trial):
+                low = mid
+            else:
+                high = mid
+        equal_seed = [_ZERO for _ in items]
+        for index in selected:
+            equal_seed[index] = low
+        if self._is_feasible(items, equal_seed):
+            starts.append(tuple(equal_seed))
+
+        unique_starts: list[Tuple[Decimal, ...]] = []
+        for start in starts:
+            if start not in unique_starts:
+                unique_starts.append(start)
+
+        runs: list[ScenarioStabilityRun] = []
+        for start in unique_starts:
+            result = self.optimize(items, scenarios, initial_weights=start)
+            targets = tuple(row.target_weight for row in result.allocations)
+            runs.append(ScenarioStabilityRun(
+                initial_weights=start,
+                target_weights=targets,
+                objective_value=result.objective_value,
+                result=result,
+            ))
+        objective_values = tuple(row.objective_value for row in runs)
+        objective_spread = max(objective_values) - min(objective_values)
+        maximum_deviation = _ZERO
+        for index, left in enumerate(runs):
+            for right in runs[index + 1:]:
+                deviation = max(
+                    (abs(a - b) for a, b in zip(left.target_weights, right.target_weights)),
+                    default=_ZERO,
+                )
+                maximum_deviation = max(maximum_deviation, deviation)
+        return ScenarioStabilityAssessment(
+            stable=(
+                objective_spread <= maximum_objective_spread
+                and maximum_deviation <= maximum_target_weight_deviation
+            ),
+            run_count=len(runs),
+            maximum_objective_spread=objective_spread,
+            maximum_target_weight_deviation=maximum_deviation,
+            objective_values=objective_values,
+            runs=tuple(runs),
         )
 
     def _joint_search_indices(
