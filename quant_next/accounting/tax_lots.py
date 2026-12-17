@@ -693,10 +693,27 @@ class TaxLotLedger:
 
         All source_lot_ids are validated before any state is mutated.
         """
-        if bonus_ratio_denominator <= 0 or bonus_ratio_numerator <= 0:
-            raise TaxLotError("Bonus ratio numerator and denominator must be positive")
-        if face_value < 0:
-            raise TaxLotError(f"Face value cannot be negative, got {face_value}")
+        if not isinstance(security_id, UUID):
+            raise TypeError("security_id must be a UUID")
+        if type(allotment_date) is not date:
+            raise TypeError("allotment_date must be a datetime.date")
+        for name, value in (
+            ("bonus_ratio_numerator", bonus_ratio_numerator),
+            ("bonus_ratio_denominator", bonus_ratio_denominator),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise TaxLotError(f"{name} must be a positive integer")
+        if not isinstance(face_value, Decimal) or not face_value.is_finite() or face_value < 0:
+            raise TaxLotError("face_value must be a finite non-negative Decimal")
+        if source_lot_ids is not None:
+            if not isinstance(source_lot_ids, (list, tuple)):
+                raise TypeError("source_lot_ids must be a list or tuple of UUIDs")
+            if any(not isinstance(lot_id, UUID) for lot_id in source_lot_ids):
+                raise TypeError("source_lot_ids must contain UUID values")
+        if reference_id is not None and (
+            not isinstance(reference_id, str) or not reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
 
         payload = (security_id, allotment_date, bonus_ratio_numerator,
                    bonus_ratio_denominator, face_value)
