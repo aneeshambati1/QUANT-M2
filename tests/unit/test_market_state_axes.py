@@ -240,3 +240,37 @@ def test_liquidity_inputs_reject_non_finite_and_untyped_metrics():
             cutoff,
             surveillance_restricted={ids[0]: 1},
         )
+
+
+def test_axis_diagnostics_reject_non_finite_and_untyped_values():
+    from quant_next.market_state.axes import (
+        apply_hysteresis,
+        compute_novelty_diagnostic,
+        smooth_axis,
+        transition_for_axis,
+    )
+
+    with pytest.raises(ValueError, match="alpha must be a finite Decimal"):
+        smooth_axis(Decimal("0.2"), Decimal("0.3"), Decimal("NaN"))
+    with pytest.raises(ValueError, match="current_value must be a finite Decimal"):
+        smooth_axis(None, Decimal("Infinity"))
+    with pytest.raises(ValueError, match="thresholds must be finite Decimals"):
+        apply_hysteresis(None, Decimal("0.5"), Decimal("NaN"), Decimal("0.2"))
+    with pytest.raises(TypeError, match="previous_active"):
+        apply_hysteresis("false", Decimal("0.5"), Decimal("0.8"), Decimal("0.2"))
+    with pytest.raises(ValueError, match="current novelty value must be a finite Decimal"):
+        compute_novelty_diagnostic(
+            Decimal("NaN"), tuple(Decimal(i) for i in range(40))
+        )
+    with pytest.raises(ValueError, match="reference values must be finite Decimals"):
+        compute_novelty_diagnostic(
+            Decimal("0.5"),
+            tuple(Decimal(i) for i in range(39)) + (Decimal("Infinity"),),
+        )
+    with pytest.raises(ValueError, match="integer of at least 5"):
+        compute_novelty_diagnostic(
+            Decimal("0.5"), tuple(Decimal(i) for i in range(40)),
+            minimum_samples=True,
+        )
+    with pytest.raises(ValueError, match="axis_name"):
+        transition_for_axis("", Decimal("0.2"), Decimal("0.3"))
