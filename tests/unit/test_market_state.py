@@ -150,7 +150,7 @@ class TestInstrumentState:
             state.symbol = "Y"
 
 
-    def test_aggregate_rejects_unsorted_duplicate_and_invalid_pit_prices():
+    def test_aggregate_rejects_unsorted_duplicate_and_invalid_pit_prices(self):
         as_of = date(2024, 12, 31)
         base = _make_series(70)
         with pytest.raises(ValueError, match="strictly increasing and unique"):
@@ -166,13 +166,13 @@ class TestInstrumentState:
         with pytest.raises(ValueError, match="positive finite Decimals"):
             compute_aggregate_state({"A": wrong_type}, as_of)
 
-    def test_aggregate_rejects_non_date_and_invalid_minimum_universe():
+    def test_aggregate_rejects_non_date_and_invalid_minimum_universe(self):
         with pytest.raises(TypeError, match="as_of must be a datetime.date"):
             compute_aggregate_state({}, "2024-12-31")
         with pytest.raises(ValueError, match="at least 2"):
             compute_aggregate_state({}, date(2024, 12, 31), min_securities=True)
 
-    def test_aggregate_state_record_validates_metric_bounds():
+    def test_aggregate_state_record_validates_metric_bounds(self):
         valid = compute_aggregate_state(
             _make_universe(30, 300),
             date(2024, 12, 31),
@@ -183,7 +183,7 @@ class TestInstrumentState:
             replace(valid, median_realized_vol_20d=float("nan"))
 
 
-    def test_cross_sectional_percentile_is_not_fabricated_without_reference_history():
+    def test_cross_sectional_percentile_is_not_fabricated_without_reference_history(self):
         state = compute_cross_sectional_state(
             _make_universe(30, 300),
             date(2024, 12, 31),
@@ -192,7 +192,7 @@ class TestInstrumentState:
         assert state.sector_relative_strength_shift is None
 
 
-    def test_cross_sectional_state_rejects_malformed_price_history_and_sector_coverage():
+    def test_cross_sectional_state_rejects_malformed_price_history_and_sector_coverage(self):
         as_of = date(2024, 12, 31)
         series = _make_series(80)
         with pytest.raises(ValueError, match="strictly increasing and unique"):
@@ -205,7 +205,7 @@ class TestInstrumentState:
             )
 
 
-    def test_instrument_insufficient_state_uses_missing_metrics_not_zeroes():
+    def test_instrument_insufficient_state_uses_missing_metrics_not_zeroes(self):
         state = compute_instrument_state(
             "SHORT",
             _make_series(20),
@@ -218,7 +218,7 @@ class TestInstrumentState:
         assert state.distance_from_50dma is None
 
 
-    def test_instrument_state_rejects_non_chronological_or_non_finite_prices():
+    def test_instrument_state_rejects_non_chronological_or_non_finite_prices(self):
         as_of = date(2024, 12, 31)
         series = _make_series(80)
         with pytest.raises(ValueError, match="strictly increasing and unique"):
