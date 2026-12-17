@@ -4,7 +4,7 @@ Last reviewed: 2026-12-17
 Repository: [aneeshambati1/QUANT-M2](https://github.com/aneeshambati1/QUANT-M2)  
 Protected base snapshot: `main` at `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`  
 Working branch: `build/institutional-readiness`  
-Latest code-tested head: `5be470c714cac96a4f0c31aec312472591de133a`
+Latest code-tested head: `abf6bb7dadd22ab1d39895af1f0637a96e27ab59`
 
 ## Evidence policy
 
@@ -20,18 +20,17 @@ Latest code-tested head: `5be470c714cac96a4f0c31aec312472591de133a`
 
 <badge color="success">Latest full suite passed</badge>
 
-At code head `5be470c714cac96a4f0c31aec312472591de133a`, GitHub Actions push run [`50087553470`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50087553470) completed successfully on 17 December 2026:
+At code head `abf6bb7dadd22ab1d39895af1f0637a96e27ab59`, GitHub Actions push run [`50088706631`](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50088706631) completed successfully on 17 December 2026:
 
-- Full regression suite: **1,555 passed, 1 skipped**.
-- Critical risk/execution suite: **75 passed**.
-- Point-in-time cash queries now return independent historical/future projections without mutating the cached current cash position used by transaction authorization.
-- Cash withdrawals refresh buying power against the configured current valuation clock immediately before authorizing the withdrawal.
-- Opening-account restore rejects future-dated cash transactions, restriction events, acquisitions and disposals even when the payload checksum is recomputed.
-- Opening-account restore requires complete, unique acquisition-history coverage for every tax lot.
-- Opening-account NAV reconciliation correctly subtracts unsettled payables while retaining restricted cash as an asset.
-- Paper-order entry and independent risk authorization reject non-finite/non-Decimal prices and quantities, malformed instrument IDs, and invalid valuation marks before creating order events.
-- Position-history broker trade-date overrides must map to actual fill IDs in the event store; orphan overrides fail closed.
-- Prior checkpoint controls remain included: pending-sell reservations, historical NAV quantity/accrual cutoff controls, exchange-local fill-date reconstruction, and manual paper-workflow preflight/order-of-operations gates.
+- Full regression suite: **1,575 passed, 1 skipped**.
+- Critical risk/execution suite: **81 passed**.
+- Cash point-in-time projections no longer mutate cached current buying power; withdrawals recheck cash against the configured current valuation clock.
+- Opening-account restore rejects future-dated cash transactions, restrictions, acquisitions and disposals, and rejects missing/duplicate acquisition-history records even when snapshot checksums are recomputed.
+- Opening-account NAV correctly subtracts unsettled payables while retaining restricted cash as an asset.
+- Paper order submission and the independent risk boundary reject malformed IDs, non-Decimal/non-finite quantities and prices, and invalid marks before creating order events.
+- OrderManager independently rejects malformed order-creation and broker-fill facts; paper fill entry also rejects invalid quantities/prices/fees, malformed metadata and naive fill timestamps before event creation.
+- Active pending-sell reservations, fail-closed historical NAV quantity selection, effective-dated accruals, exchange-local fill-date reconstruction, orphan fill-override rejection, and first-paper-account preflight remain included.
+
 
 
 This tested head includes the prior risk/order-authorization, PIT security and ingestion, accounting/tax, market-state and paper-runtime regressions, plus:
