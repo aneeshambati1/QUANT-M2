@@ -6,6 +6,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from quant_next.accounting.tax_calculator import TaxCalculator
+from quant_next.core.exceptions import ExecutionError
 from quant_next.accounting.tax_lots import TaxLotLedger
 from quant_next.accounting.loss_pools import LossPoolManager
 from quant_next.core.enums import HoldingPeriod
@@ -178,15 +179,15 @@ class TestTaxCalculator:
 def test_tax_calculator_rejects_non_finite_surcharge_and_grandfathering_costs():
     ledger = TaxLotLedger()
     pools = LossPoolManager()
-    with pytest.raises(Exception, match="surcharge_rate must be a finite Decimal"):
+    with pytest.raises(ExecutionError, match="surcharge_rate must be a finite Decimal"):
         TaxCalculator(ledger, pools, surcharge_rate=Decimal("NaN"))
-    with pytest.raises(Exception, match="statutory cost override must be a finite Decimal"):
+    with pytest.raises(ExecutionError, match="statutory cost override must be a finite Decimal"):
         TaxCalculator(
             ledger, pools,
             statutory_cost_overrides={uuid4(): Decimal("Infinity")},
         )
     calculator = TaxCalculator(ledger, pools)
-    with pytest.raises(Exception, match="statutory cost must be a finite Decimal"):
+    with pytest.raises(ExecutionError, match="statutory cost must be a finite Decimal"):
         calculator.set_statutory_cost_override(uuid4(), Decimal("NaN"))
 
 
