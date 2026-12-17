@@ -167,7 +167,8 @@ class PaperBroker:
                      trade_date: Optional[date] = None,
                      exchange: Optional[str] = None,
                      tick_size: Optional[Decimal] = None,
-                     market_restrictions: Optional[MarketExecutionRestrictions] = None) -> Dict:
+                     market_restrictions: Optional[MarketExecutionRestrictions] = None,
+                     reference_price_is_executable_quote: bool = False) -> Dict:
         """Simulate order fill.
         
         Args:
@@ -209,6 +210,8 @@ class PaperBroker:
             not isinstance(tick_size, Decimal) or not tick_size.is_finite() or tick_size <= 0
         ):
             return self._no_fill("Instrument tick size must be a positive finite Decimal")
+        if not isinstance(reference_price_is_executable_quote, bool):
+            raise TypeError("reference_price_is_executable_quote must be a boolean")
         if exchange is not None and (
             not isinstance(exchange, str) or not exchange.strip()
         ):
@@ -279,7 +282,8 @@ class PaperBroker:
         # Calculate fill price
         fill_price = self._calculate_fill_price(
             side, order_type, limit_price, reference_price,
-            fill_quantity, daily_volume, volatility, tick_size=tick_size
+            fill_quantity, daily_volume, volatility, tick_size=tick_size,
+            reference_price_is_executable_quote=reference_price_is_executable_quote,
         )
         
         # A limit order must never execute through its price cap. Compare the
@@ -373,6 +377,7 @@ class PaperBroker:
             'is_partial': fill_quantity < quantity,
             'slippage': abs(fill_price - reference_price),
             'reference_price': reference_price,
+            'reference_price_is_executable_quote': reference_price_is_executable_quote,
             'tick_size_used': str(tick_size or Decimal("0.05")),
             'tick_size_source': "quote" if tick_size is not None else "legacy_default_unverified",
             'market_restriction_ref': market_restrictions.source_ref if market_restrictions else None,
@@ -393,7 +398,8 @@ class PaperBroker:
                              reference_price: Decimal,
                              quantity: Decimal, daily_volume: int,
                              volatility: Decimal,
-                             tick_size: Optional[Decimal] = None) -> Decimal:
+                             tick_size: Optional[Decimal] = None,
+                             reference_price_is_executable_quote: bool = False) -> Decimal:
         """Calculate realistic fill price using pure Decimal arithmetic."""
         # Execution cost is formed from the current reference market, not from
         # the trader's limit. The limit is a constraint checked by simulate_fill.
@@ -402,7 +408,10 @@ class PaperBroker:
         # Spread component — pure Decimal
         vol_factor = Decimal('1') + volatility * self.config.spread_vol_multiplier
         spread_bps = self.config.base_spread_bps * vol_factor
-        spread = base_price * spread_bps / Decimal('10000')
+        spread = (
+            Decimal('0') if reference_price_is_executable_quote
+            else base_price * spread_bps / Decimal('10000')
+        )
         
         # Impact component
         participation = quantity / Decimal(str(daily_volume))
