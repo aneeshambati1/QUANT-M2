@@ -4,7 +4,7 @@ import pytest
 from datetime import date
 from decimal import Decimal
 
-from quant_next.accounting.cash_ledger import CashLedger, CashTransactionType
+from quant_next.accounting.cash_ledger import (\n    CashLedger, CashTransactionType, CashTransaction, CashRestrictionEvent,\n)
 from quant_next.core.exceptions import InsufficientFundsError
 
 
@@ -371,3 +371,40 @@ class TestCashLedgerReturnedTransactions:
             assert txn.running_balance == expected
             assert self.ledger.get_transactions()[-1] is txn
         assert self.ledger.validate_invariants() == []
+
+
+def test_cash_ledger_rejects_non_finite_initial_and_transaction_amounts():
+    with pytest.raises(ValueError, match="initial_balance must be a finite non-negative Decimal"):
+        CashLedger(initial_balance=Decimal("NaN"))
+    with pytest.raises(ValueError, match="initial_balance must be a finite non-negative Decimal"):
+        CashLedger(initial_balance=Decimal("Infinity"))
+
+    ledger = CashLedger()
+    with pytest.raises(ValueError, match="positive finite Decimal"):
+        ledger.deposit(Decimal("NaN"), date(2024, 1, 1), date(2024, 1, 1))
+    with pytest.raises(ValueError, match="positive finite Decimal"):
+        ledger.record_purchase(Decimal("Infinity"), date(2024, 1, 1), date(2024, 1, 2))
+    assert ledger.get_transactions() == []
+
+
+def test_cash_transaction_and_restriction_records_validate_types():
+    with pytest.raises(ValueError, match="finite non-zero Decimal"):
+        CashTransaction(
+            transaction_id=__import__("uuid").uuid4(),
+            transaction_type=CashTransactionType.DEPOSIT,
+            amount=Decimal("NaN"),
+            transaction_date=date(2024, 1, 1),
+            settlement_date=date(2024, 1, 1),
+            description="invalid",
+        )
+    with pytest.raises(TypeError, match="transaction dates"):
+        CashTransaction(
+            transaction_id=__import__("uuid").uuid4(),
+            transaction_type=CashTransactionType.DEPOSIT,
+            amount=Decimal("10"),
+            transaction_date="2024-01-01",
+            settlement_date=date(2024, 1, 1),
+            description="invalid",
+        )
+    with pytest.raises(ValueError, match="restricted_cash must be a finite non-negative Decimal"):
+        CashRestrictionEvent(date(2024, 1, 1), Decimal("Infinity"))
