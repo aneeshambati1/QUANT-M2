@@ -205,7 +205,9 @@ class CorporateActionProcessor:
                 if action.ex_date > price_date:
                     adj_factor *= action.adjustment_factor
             
-            adjusted_price = close_price * adj_factor
+            # adj_factor is the share-count multiplier (e.g. 2 for
+            # a 2:1 split); comparable historical prices move inversely.
+            adjusted_price = close_price / adj_factor
             
             adjusted.append({
                 **price_data,
