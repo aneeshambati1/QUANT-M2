@@ -107,6 +107,36 @@ def _session(raw: Any, index: int) -> CanonicalBacktestSession:
             raise HistoricalBacktestBundleError(
                 f"{label} is missing average_daily_volume for: {', '.join(missing_adv[:10])}"
             )
+        missing_restrictions = [
+            quote.symbol for quote in cycle.quotes if quote.market_restrictions is None
+        ]
+        if missing_restrictions:
+            raise HistoricalBacktestBundleError(
+                f"{label} is missing source-attributed market restrictions for: "
+                f"{', '.join(missing_restrictions[:10])}"
+            )
+        for quote in cycle.quotes:
+            restrictions = quote.market_restrictions
+            if restrictions.trade_date != cycle.as_of.date():
+                raise HistoricalBacktestBundleError(
+                    f"{label} market restrictions for {quote.symbol} have the wrong trade_date"
+                )
+            if (
+                restrictions.public_available_at > cycle.as_of
+                or restrictions.system_ingested_at > cycle.as_of
+            ):
+                raise HistoricalBacktestBundleError(
+                    f"{label} market restrictions for {quote.symbol} were unavailable at the decision cutoff"
+                )
+        quote_ids = {quote.security_id for quote in cycle.quotes}
+        missing_tax = quote_ids - set(cycle.tax_cost_rate_on_sales)
+        if missing_tax:
+            symbols_by_id = {quote.security_id: quote.symbol for quote in cycle.quotes}
+            names = [symbols_by_id[item] for item in sorted(missing_tax, key=lambda value: value.hex)]
+            raise HistoricalBacktestBundleError(
+                f"{label} is missing explicit per-security tax-on-sale estimates for: "
+                f"{', '.join(names[:10])}"
+            )
         delisted = _req(meta, "delisted_security_count", f"{label}.backtest_metadata")
         if isinstance(delisted, bool) or not isinstance(delisted, int) or delisted < 0:
             raise HistoricalBacktestBundleError(f"{label}.backtest_metadata.delisted_security_count must be a non-negative integer")

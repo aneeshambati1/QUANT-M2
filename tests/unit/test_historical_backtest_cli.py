@@ -77,6 +77,17 @@ def _cycle(day: date) -> dict:
             "bid": "99.95", "ask": "100.05", "volume": 100000,
             "average_daily_volume": "150000", "volatility": "0.02",
             "tick_size": "0.05",
+            "market_restrictions": {
+                "trade_date": day.isoformat(),
+                "market_status": "OPEN",
+                "buy_allowed": True,
+                "sell_allowed": True,
+                "source_ref": "fixture-market-restrictions",
+                "source_sha256": "b" * 64,
+                "public_available_at": cutoff.isoformat(),
+                "system_ingested_at": (cutoff + timedelta(minutes=1)).isoformat(),
+                "auction_only": False,
+            },
         }],
         "forecasts": [forecast],
         "return_panel": {
@@ -85,7 +96,7 @@ def _cycle(day: date) -> dict:
             "instrument_ids": [str(SECURITY)], "observations": history,
         },
         "sectors": {str(SECURITY): "INDUSTRIALS"},
-        "tax_cost_rate_on_sales": {},
+        "tax_cost_rate_on_sales": {str(SECURITY): "0.001"},
     }
 
 
@@ -276,3 +287,33 @@ def test_backtest_cli_wires_bundle_grid_and_atomic_report(tmp_path, monkeypatch)
     assert captured["cost_multipliers"] == (Decimal("1"), Decimal("2"), Decimal("3"))
     assert captured["input_hash_in_manifest"] == result["input_bundle_sha256"]
     assert captured["ledger_path"] == str(tmp_path / "trials.sqlite")
+
+
+
+def test_historical_bundle_rejects_missing_market_restrictions(tmp_path):
+    data = _document()
+    del data["sessions"][0]["paper_cycle"]["quotes"][0]["market_restrictions"]
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="market restrictions"):
+        load_historical_backtest_bundle(path)
+
+
+def test_historical_bundle_rejects_late_market_restrictions(tmp_path):
+    data = _document()
+    data["sessions"][0]["paper_cycle"]["quotes"][0]["market_restrictions"]["system_ingested_at"] = (
+        "2025-01-10T15:31:00+05:30"
+    )
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="unavailable at the decision cutoff"):
+        load_historical_backtest_bundle(path)
+
+
+def test_historical_bundle_rejects_missing_tax_estimates(tmp_path):
+    data = _document()
+    data["sessions"][0]["paper_cycle"]["tax_cost_rate_on_sales"] = {}
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="tax-on-sale estimates"):
+        load_historical_backtest_bundle(path)

@@ -41,7 +41,11 @@ This input is a prepared-session contract, not a raw NSE/BSE bhavcopy
 contract. Every session contains:
 
 - paper_cycle: schema-version-1 paper inputs (quotes, forecasts, PIT return
-  panel, sectors, incumbent tax-on-sale estimates, and optional market state).
+  panel, sectors, tax-on-sale estimates, and optional market state). Every
+  quote must include a source-hashed market-restriction snapshot for the same
+  session, published and system-ingested no later than the decision cutoff.
+  Every quoted security must have an explicit per-security tax-on-sale rate;
+  an explicit zero is allowed, silently omitted tax is not.
 - backtest_metadata: benchmark returns and source references, tax metadata,
   data snapshot IDs, coverage grade and delisted-security count.
 
@@ -161,7 +165,8 @@ Git commit SHA. Decimal amounts/returns should be strings.
 The example shows one of at least two required sessions. A runnable file
 contains every decision session in a consecutive slice of the supplied
 exchange calendar, full quote/forecast/return coverage on every session,
-source-backed ADV and all required metadata. Same-day quotes, restrictions and
+source-backed ADV and dated market restrictions, explicit tax estimates for
+every instrument, and all required metadata. Same-day quotes, restrictions and
 forecasts must have publication/ingestion timestamps no later than the
 decision cutoff. The hash and grade are provenance fields, not independent
 proof that a supplied calendar is official or complete.
