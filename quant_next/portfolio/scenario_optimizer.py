@@ -370,8 +370,13 @@ class ScenarioPortfolioOptimizer:
             raise TypeError("execution_cost_model must be ExecutionCostModel or None")
         if not isinstance(require_capacity_inputs, bool):
             raise TypeError("require_capacity_inputs must be a boolean")
-        if require_capacity_inputs and execution_cost_model is None:
-            raise ValueError("strict capacity checks require an ExecutionCostModel")
+        if require_capacity_inputs and (
+            execution_cost_model is None
+            or execution_cost_model.max_participation_rate is None
+        ):
+            raise ValueError(
+                "strict capacity checks require an ExecutionCostModel with an explicit participation cap"
+            )
 
         self.min_cash_reserve = min_cash_reserve
         self.max_sector_weight = max_sector_weight

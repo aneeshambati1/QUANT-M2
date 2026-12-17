@@ -524,6 +524,9 @@ class CanonicalEngineBacktester:
                     self.broker_config,
                     base_spread_bps=self.broker_config.base_spread_bps * multiplier,
                     base_slippage_bps=self.broker_config.base_slippage_bps * multiplier,
+                    slippage_uncertainty_bps=(
+                        self.broker_config.slippage_uncertainty_bps * multiplier
+                    ),
                     impact_coefficient=self.broker_config.impact_coefficient * multiplier,
                 )
                 engine = PaperTradingEngine(initial_cash=aum, broker_config=scaled_broker)

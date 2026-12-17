@@ -547,3 +547,11 @@ def test_strict_optimizer_capacity_requires_adv_and_portfolio_value():
             make_scenario_set({security: [Decimal("0.05"), Decimal("0.06")]}),
             portfolio_value=Decimal("1000000"),
         )
+
+
+def test_strict_capacity_optimizer_rejects_a_model_without_participation_cap():
+    with pytest.raises(ValueError, match="explicit participation cap"):
+        ScenarioPortfolioOptimizer(
+            execution_cost_model=ExecutionCostModel(),
+            require_capacity_inputs=True,
+        )
