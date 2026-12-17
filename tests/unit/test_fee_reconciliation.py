@@ -66,7 +66,8 @@ def test_reconcile_exact_contract_note_matches_line_by_line():
     assert result.expected_total == Decimal("3.92")
     assert result.actual_total == Decimal("3.92")
     assert result.total_difference == Decimal("0.00")
-    assert result.differences == ()
+    assert len(result.differences) == 3
+    assert all(row.difference == Decimal("0.00") for row in result.differences)
     assert result.as_dict()["schedule_promotion"] == "not_automatic"
 
 
