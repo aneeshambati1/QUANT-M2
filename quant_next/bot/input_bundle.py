@@ -139,7 +139,7 @@ def _parse_quote(raw: Any, index: int) -> PaperMarketQuote:
         ask=_decimal(_required(obj, "ask", label), f"{label}.ask"),
         volume=_integer(_required(obj, "volume", label), f"{label}.volume", minimum=1),
         volatility=_decimal(_required(obj, "volatility", label), f"{label}.volatility"),
-        tick_size=_decimal(obj.get("tick_size", "0.05"), f"{label}.tick_size"),
+        tick_size=_decimal(_required(obj, "tick_size", label), f"{label}.tick_size"),
     )
 
 
