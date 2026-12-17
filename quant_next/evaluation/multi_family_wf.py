@@ -118,7 +118,8 @@ class MultiFamilyWalkForwardValidator:
             for i, (train_start, train_end, test_start, test_end) in enumerate(splits):
                 result = self._run_split(
                     [family], adjusted_prices, universe,
-                    test_start, test_end, initial_cash, instrument_ids, volumes, volatilities)
+                    test_start, test_end, initial_cash, instrument_ids, volumes, volatilities,
+                    all_dates)
                 family_results.append(WFSplitResult(
                     split_id=i, train_start=train_start, train_end=train_end,
                     test_start=test_start, test_end=test_end, **result))
@@ -130,7 +131,8 @@ class MultiFamilyWalkForwardValidator:
         for i, (train_start, train_end, test_start, test_end) in enumerate(splits):
             result = self._run_split(
                 self.families, adjusted_prices, universe,
-                test_start, test_end, initial_cash, instrument_ids, volumes, volatilities)
+                test_start, test_end, initial_cash, instrument_ids, volumes, volatilities,
+                all_dates)
             combined_results.append(WFSplitResult(
                 split_id=i, train_start=train_start, train_end=train_end,
                 test_start=test_start, test_end=test_end, **result))
@@ -168,9 +170,12 @@ class MultiFamilyWalkForwardValidator:
         return splits
 
     def _run_split(self, families, adjusted_prices, universe,
-                   test_start, test_end, initial_cash, instrument_ids, volumes, volatilities):
-        test_dates = [d for d in self._all_dates_between(test_start, test_end)
-                      if test_start <= d <= test_end]
+                   test_start, test_end, initial_cash, instrument_ids, volumes, volatilities,
+                   all_dates):
+        # Use the caller's authoritative exchange-session calendar. Generating
+        # calendar days here would simulate weekends and holidays as if they
+        # were trading sessions, distorting order counts and daily risk metrics.
+        test_dates = [d for d in all_dates if test_start <= d <= test_end]
         if not test_dates:
             return self._empty_result()
 
