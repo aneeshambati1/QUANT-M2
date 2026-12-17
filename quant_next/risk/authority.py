@@ -170,11 +170,19 @@ class RiskAuthority:
         # During a halt, this is the only permitted order direction. It cannot
         # increase exposure because quantity is capped by the current position.
         current_position = self.tax_lots.get_total_position(order_state.security_id)
-        if order_state.remaining_quantity > current_position:
+        pending_sell_quantity = self._get_pending_sell_quantity(
+            order_state.security_id, exclude_order_id=order_state.order_id
+        )
+        available_to_sell = max(
+            Decimal('0'), current_position - pending_sell_quantity
+        )
+        if order_state.remaining_quantity > available_to_sell:
             return self._create_rejection(
                 order_state, Decimal('0'),
-                f"Insufficient position: have {current_position}, "
-                f"trying to sell {order_state.remaining_quantity}"
+                f"Insufficient unreserved position: own {current_position}, "
+                f"already reserved by active sells {pending_sell_quantity}, "
+                f"available {available_to_sell}, trying to sell "
+                f"{order_state.remaining_quantity}"
             )
         
         event = RiskEvent(
@@ -276,6 +284,27 @@ class RiskAuthority:
             return Decimal('0')
         return manager.get_pending_buy_quantity(
             security_id, exclude_order_id=exclude_order_id
+        )
+
+    def _get_pending_sell_quantity(self, security_id: UUID,
+                                  exclude_order_id: Optional[UUID] = None) -> Decimal:
+        """Reserve shares committed to other active sell orders.
+
+        Without this reservation, two individually valid sell orders could
+        collectively exceed the owned position before either one fills.
+        """
+        manager = getattr(self, "order_manager", None)
+        if manager is None:
+            return Decimal('0')
+        return sum(
+            (
+                order.remaining_quantity
+                for order in manager.get_active_orders(security_id)
+                if order.order_id != exclude_order_id
+                and order.side == OrderSide.SELL
+                and order.is_active
+            ),
+            Decimal('0'),
         )
 
     def _estimate_nav(self, current_price: Decimal,
