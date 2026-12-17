@@ -205,6 +205,15 @@ def _parse_calibration(raw: Any, label: str):
         mean_absolute_calibration_error=_optional_decimal(
             obj, "mean_absolute_calibration_error", label
         ),
+        horizon_sessions=_integer(
+            _required(obj, "horizon_sessions", label),
+            f"{label}.horizon_sessions",
+            minimum=1,
+        ),
+        model_version=_string(
+            _required(obj, "model_version", label),
+            f"{label}.model_version",
+        ),
     )
 
 
