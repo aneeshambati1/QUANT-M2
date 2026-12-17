@@ -255,3 +255,10 @@ def test_split_boundaries_must_be_strictly_ordered(
                 minimum_evaluation_samples=40,
             ),
         )
+
+
+
+def test_forecaster_is_available_through_lazy_evaluation_package_export():
+    from quant_next.evaluation import PITDistributionalForecaster as Exported
+
+    assert Exported is PITDistributionalForecaster
