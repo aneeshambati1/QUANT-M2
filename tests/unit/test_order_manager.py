@@ -297,3 +297,38 @@ def test_order_manager_rejects_malformed_fill_facts(fill_quantity, fill_price, f
 
     assert len(manager.event_store.get_all_events()) == event_count
     assert manager.get_order(order_id).filled_quantity == Decimal("0")
+
+@pytest.mark.parametrize(
+    "quantity,price",
+    [
+        (Decimal("NaN"), Decimal("10")),
+        (Decimal("Infinity"), Decimal("10")),
+        (Decimal("1"), Decimal("NaN")),
+        (Decimal("1"), Decimal("Infinity")),
+        (1.0, Decimal("10")),
+        (Decimal("1"), 10.0),
+    ],
+)
+def test_create_order_rejects_non_finite_or_non_decimal_values(quantity, price):
+    manager = OrderManager(EventStore())
+    with pytest.raises(OrderError):
+        manager.create_order(
+            security_id=uuid4(),
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=quantity,
+            price=price,
+        )
+    assert manager.event_store.get_all_events() == []
+
+
+def test_create_order_rejects_noncanonical_security_id():
+    manager = OrderManager(EventStore())
+    with pytest.raises(OrderError, match="canonical UUID"):
+        manager.create_order(
+            security_id="RELIANCE",
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("1"),
+        )
+    assert manager.event_store.get_all_events() == []
