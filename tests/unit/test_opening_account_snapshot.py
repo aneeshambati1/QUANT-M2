@@ -201,6 +201,23 @@ def test_paper_engine_restores_opening_snapshot_before_any_journal_replay(tmp_pa
         engine.close()
 
 
+def test_in_memory_engine_reset_restores_opening_snapshot_not_nav_as_cash():
+    snapshot, *_ = _snapshot()
+    engine = PaperTradingEngine(initial_cash=Decimal("0"), opening_account_snapshot=snapshot)
+    try:
+        security_ids = set(engine.portfolio.get_positions())
+        assert len(security_ids) == 1
+        assert engine.portfolio.current_nav == snapshot.opening_nav
+        engine.reset()
+        assert engine._current_date == AS_OF
+        assert engine._security_prices == snapshot.marks
+        assert engine.portfolio.current_nav == snapshot.opening_nav
+        assert set(engine.portfolio.get_positions()) == security_ids
+        assert engine.portfolio.cash_ledger.get_position(AS_OF).settled_cash == snapshot.opening_cash
+    finally:
+        engine.close()
+
+
 def test_snapshot_file_round_trip_is_atomic_and_hash_pinned(tmp_path):
     snapshot, *_ = _snapshot()
     path = tmp_path / "opening-account.json"
