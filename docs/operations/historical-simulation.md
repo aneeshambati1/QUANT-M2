@@ -371,17 +371,22 @@ historical simulation, data preparation must provide:
   sector classifications at each historical decision cutoff.
 - Complete PIT return panels and point-in-time benchmark returns (including
   NIFTY 500 TRI and the investable-universe benchmark).
-- Chronologically trained, evaluated and approved forecasts, with every
-  label matured before the relevant training/evaluation cutoff.
+- Chronologically trained and evaluated forecasts, with every label matured
+  before the relevant training/evaluation cutoff. The new fit and expanding
+  walk-forward commands produce frozen model artifacts and reports, but
+  reviewer approval and the forecast-to-session bridge are still separate.
 - Tax-on-sale estimates and their effective-dated source/policy evidence.
 
-The local importer archives raw EOD bars and the PIT materializer can now
-produce per-instrument adjusted bars and feature snapshots when the required
-publication evidence, corporate actions, and reviewed exchange calendar are
-supplied. CanonicalHistoricalPipeline's raw query APIs remain raw-price APIs;
-adjustment is performed by the separate PIT materializer. The multi-instrument
-forecast-to-prepared-session pipeline, benchmarks/return panels, and complete
-tax inputs remain upstream work.
+The local importer archives raw EOD bars. The PIT materializer can produce
+per-instrument adjusted bars and feature snapshots; the dataset builder joins
+those snapshots to matured, provenance-hashed forward labels; and the
+forecaster CLI can fit one frozen model or a sequential expanding-window
+walk-forward series. These steps require publication evidence, corporate
+actions, a reviewed calendar and an operator-supplied delisted-inclusive
+instrument list. CanonicalHistoricalPipeline's raw query APIs remain raw-price
+APIs; adjustment is performed by the separate PIT materializer. The
+multi-instrument forecast-to-prepared-session bridge, benchmarks/return panels,
+complete market restrictions/sector/ADV data, and tax inputs remain upstream.
 
 The default broker fee setup is marked unverified. The simulation assumes
 zero-yield idle cash and the result excludes final statutory capital-gains-tax
