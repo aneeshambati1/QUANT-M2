@@ -455,8 +455,11 @@ def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys)
         })
     store.close()
 
-    holiday_file = tmp_path / "holidays.csv"
-    holiday_file.write_text("holiday_date\n2023-12-25\n", encoding="utf-8")
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text(
+        "session_date\n" + "".join(f"{day.isoformat()}\n" for day in sessions),
+        encoding="utf-8",
+    )
     as_of = sessions[-1]
     rc = main([
         "materialize-features",
@@ -471,7 +474,7 @@ def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys)
         "--permission-cutoff", "2026-12-18T01:00:00+00:00",
         "--mode", "system_replay",
         "--use", "backtest",
-        "--calendar-holidays-csv", str(holiday_file),
+        "--calendar-sessions-csv", str(sessions_file),
         "--calendar-source-id", "fixture:verified-calendar-attestation",
         "--calendar-grade", "verified_official",
     ])
@@ -542,8 +545,11 @@ def test_build_pit_training_dataset_cli_materializes_features_and_matured_labels
 
     ids_file = tmp_path / "instruments.csv"
     ids_file.write_text(f"instrument_id\n{instrument_id}\n", encoding="utf-8")
-    holidays = tmp_path / "holidays.csv"
-    holidays.write_text("holiday_date\n2023-12-25\n", encoding="utf-8")
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text(
+        "session_date\n" + "".join(f"{day.isoformat()}\n" for day in sessions),
+        encoding="utf-8",
+    )
     dataset_cutoff = sessions[-1]
     cutoff = datetime.combine(dataset_cutoff, time(23, 59), ist)
     output = tmp_path / "dataset.json"
@@ -562,7 +568,7 @@ def test_build_pit_training_dataset_cli_materializes_features_and_matured_labels
         "--permission-cutoff", "2026-12-18T01:00:00+00:00",
         "--mode", "system_replay",
         "--use", "backtest",
-        "--calendar-holidays-csv", str(holidays),
+        "--calendar-sessions-csv", str(sessions_file),
         "--calendar-source-id", "fixture:calendar-attestation",
         "--calendar-grade", "verified_official",
         "--output", str(output),
@@ -767,8 +773,11 @@ def test_download_nse_range_cli_requires_attestation_and_emits_archive_hashes(tm
             )],
         )
     monkeypatch.setattr(NSEArchiveDownloader, "download_sessions", fake_download_sessions)
-    holidays = tmp_path / "holidays.csv"
-    holidays.write_text("holiday_date\n2023-12-25\n", encoding="utf-8")
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text(
+        "session_date\n2024-01-01\n2024-01-02\n2024-01-03\n",
+        encoding="utf-8",
+    )
     output = tmp_path / "download.json"
 
     common = [
@@ -776,7 +785,7 @@ def test_download_nse_range_cli_requires_attestation_and_emits_archive_hashes(tm
         "--start-date", "2024-01-01",
         "--end-date", "2024-01-03",
         "--directory", str(tmp_path / "downloads"),
-        "--calendar-holidays-csv", str(holidays),
+        "--calendar-sessions-csv", str(sessions_file),
         "--calendar-source-id", "fixture:nse-calendar",
         "--calendar-grade", "verified_official",
         "--output", str(output),
@@ -808,14 +817,14 @@ def test_download_nse_range_cli_reports_failed_dates_with_nonzero_exit(tmp_path,
             results=[DownloadResult(day, "failed", None, 0, "fixture failure") for day in sessions],
         )
     monkeypatch.setattr(NSEArchiveDownloader, "download_sessions", fake_download_sessions)
-    holidays = tmp_path / "holidays.csv"
-    holidays.write_text("holiday_date\n", encoding="utf-8")
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text("session_date\n2024-01-01\n", encoding="utf-8")
     rc = main([
         "download-nse-range",
         "--start-date", "2024-01-01",
         "--end-date", "2024-01-01",
         "--directory", str(tmp_path / "downloads"),
-        "--calendar-holidays-csv", str(holidays),
+        "--calendar-sessions-csv", str(sessions_file),
         "--calendar-source-id", "fixture:nse-calendar",
         "--confirm-public-report-use",
         "--output", str(tmp_path / "report.json"),

@@ -73,11 +73,13 @@ def _row(instrument, day, value, *, resolved=True, uncertain=False):
 
 def test_materializer_creates_point_in_time_adjusted_bars_and_features():
     instrument = uuid4()
-    calendar = ExchangeCalendar(
-        "NSE", holidays=(), source_id="fixture:official-calendar",
+    calendar = ExchangeCalendar("NSE")
+    sessions = calendar.trading_days(date(2024, 1, 1), date(2025, 2, 1))[-253:]
+    calendar.add_sessions(
+        sessions,
+        source_id="fixture:official-calendar",
         grade=CalendarGrade.VERIFIED_OFFICIAL,
     )
-    sessions = calendar.trading_days(date(2024, 1, 1), date(2025, 2, 1))[-253:]
     rows = [_row(instrument, day, str(100 + index)) for index, day in enumerate(sessions)]
     pipeline = FakePipeline(rows)
     materializer = CanonicalHistoricalFeatureMaterializer(
@@ -109,10 +111,12 @@ def test_materializer_rejects_unresolved_identity_and_bad_source_hash():
     instrument = uuid4()
     day = date(2025, 1, 2)
     row = _row(instrument, day, "100", resolved=False)
-    materializer = CanonicalHistoricalFeatureMaterializer(FakePipeline([row]), ExchangeCalendar(
-        "NSE", holidays=(), source_id="fixture:official-calendar",
+    calendar = ExchangeCalendar("NSE")
+    calendar.add_sessions(
+        [day], source_id="fixture:official-calendar",
         grade=CalendarGrade.VERIFIED_OFFICIAL,
-    ))
+    )
+    materializer = CanonicalHistoricalFeatureMaterializer(FakePipeline([row]), calendar)
     cutoff = datetime(2025, 1, 2, 20, tzinfo=IST)
     with pytest.raises(HistoricalMaterializationError, match="unresolved instrument identity"):
         materializer.build_adjusted_bars(
@@ -123,10 +127,12 @@ def test_materializer_rejects_unresolved_identity_and_bad_source_hash():
 
     row = _row(instrument, day, "100")
     object.__setattr__(row, "source_file_hash", "not-a-hash")
-    materializer = CanonicalHistoricalFeatureMaterializer(FakePipeline([row]), ExchangeCalendar(
-        "NSE", holidays=(), source_id="fixture:official-calendar",
+    calendar = ExchangeCalendar("NSE")
+    calendar.add_sessions(
+        [day], source_id="fixture:official-calendar",
         grade=CalendarGrade.VERIFIED_OFFICIAL,
-    ))
+    )
+    materializer = CanonicalHistoricalFeatureMaterializer(FakePipeline([row]), calendar)
     with pytest.raises(HistoricalMaterializationError, match="invalid EOD source hash"):
         materializer.build_adjusted_bars(
             instrument, day, day, cutoff,

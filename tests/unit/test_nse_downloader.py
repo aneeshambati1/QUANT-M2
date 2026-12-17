@@ -160,3 +160,34 @@ def test_download_sessions_rejects_duplicate_or_unsorted_dates(tmp_path):
         dl.download_sessions((date(2024, 1, 2), date(2024, 1, 1)))
     with pytest.raises(ValueError, match="unique and strictly increasing"):
         dl.download_sessions((date(2024, 1, 1), date(2024, 1, 1)))
+
+
+
+def test_downloader_rejects_success_status_html_error_page(tmp_path, monkeypatch):
+    dl = NSEArchiveDownloader(tmp_path, delay_sec=0, max_retries=1)
+    monkeypatch.setattr(dl, "_fetch", lambda url: b"<html><body>Access denied</body></html>")
+    result = dl.download_day(date(2024, 1, 1))
+    assert result.status == "failed"
+    assert "not a CSV" in result.error
+    assert not (tmp_path / "PR010124.csv").exists()
+    assert not (tmp_path / "archives" / "cm01JAN2024bhav.csv.zip").exists()
+
+
+def test_downloader_rejects_archive_with_multiple_csv_members(tmp_path, monkeypatch):
+    dl = NSEArchiveDownloader(tmp_path, delay_sec=0, max_retries=1)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("first.csv", SAMPLE_CSV)
+        archive.writestr("second.csv", SAMPLE_CSV)
+    monkeypatch.setattr(dl, "_fetch", lambda url: buffer.getvalue())
+    result = dl.download_day(date(2024, 1, 1))
+    assert result.status == "failed"
+    assert "ambiguous extraction" in result.error
+    assert not (tmp_path / "PR010124.csv").exists()
+
+
+def test_download_sessions_rejects_datetime_values(tmp_path):
+    from datetime import datetime, timezone
+    dl = NSEArchiveDownloader(tmp_path, delay_sec=0)
+    with pytest.raises(TypeError, match="not datetimes"):
+        dl.download_sessions((datetime(2024, 1, 1, tzinfo=timezone.utc),))

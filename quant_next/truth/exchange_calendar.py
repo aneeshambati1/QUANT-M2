@@ -73,6 +73,7 @@ class ExchangeCalendar:
             holiday_count=len(self._holidays),
             source_ids=tuple(sorted(self._sources)),
             note=self._note,
+            explicit_session_count=len(self._explicit_sessions or ()),
         )
 
     @property

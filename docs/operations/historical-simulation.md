@@ -212,22 +212,26 @@ purchased or downloaded by this work.
 
 ## Raw EOD to PIT feature preparation
 
-The canonical raw-data layer now has an operator-driven path into adjusted
-bars and per-session point-in-time features. It is deliberately split into
-three reviewed inputs. It does not download or license exchange data.
+The canonical raw-data layer has an operator-driven path into adjusted
+bars and per-session point-in-time features. NSE public-report download is
+available as an optional acquisition step; BSE files remain operator-supplied.
+Downloading does not register source permissions, verify licence rights, or
+ingest data.
 
 ### 0. Download NSE daily reports (optional)
 
-The downloader uses the NSE archive endpoints, follows the supplied exchange
-calendar, retains both the original ZIP/raw response and extracted CSV, and
-records SHA-256 digests. It does not register permissions or ingest data.
+The downloader uses the NSE archive endpoints and requires an explicit
+\`session_date\` CSV listing actual exchange sessions, including special weekend
+sessions. It retains the original ZIP/raw response and extracted CSV and
+records SHA-256 digests. A weekday-plus-holidays approximation is not accepted
+for strict acquisition. It does not register source permissions or ingest data.
 
 ~~~bash
 quant-m2-data download-nse-range \
   --start-date 2024-01-01 \
   --end-date 2024-03-31 \
   --directory data/nse_bhavcopy \
-  --calendar-holidays-csv data/nse-holidays.csv \
+  --calendar-sessions-csv data/nse-sessions-2024.csv \
   --calendar-source-id nse-calendar-2024 \
   --calendar-grade verified_official \
   --confirm-public-report-use \

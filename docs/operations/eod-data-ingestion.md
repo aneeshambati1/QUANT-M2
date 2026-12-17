@@ -1,13 +1,24 @@
 # Local NSE/BSE EOD ingestion
 
-This operator tool imports files already obtained by the operator. It does not
-download data, certify licences, infer an official exchange calendar, promote
-source grades, construct adjusted prices, train forecasts, or authorize trades.
+The data CLI supports operator-supplied NSE/BSE files and an optional
+NSE public-report downloader. It does not certify licences, infer an official
+exchange calendar, promote source grades, construct adjusted prices, train
+forecasts, or authorize trades. BSE acquisition remains operator-supplied.
 
 ## Install and commands
 
 ~~~bash
 python -m pip install -e ".[dev]"
+quant-m2-data download-nse-range \
+  --start-date 2024-01-01 \
+  --end-date 2024-12-31 \
+  --directory data/nse-bhavcopy \
+  --calendar-sessions-csv evidence/nse-sessions-2024.csv \
+  --calendar-source-id nse-sessions-2024 \
+  --calendar-grade verified_official \
+  --confirm-public-report-use \
+  --output reports/nse-download.json
+
 quant-m2-data ingest-local \
   --exchange NSE \
   --directory data/nse-bhavcopy \
@@ -32,7 +43,14 @@ quant-m2-data coverage --store-dir state/pit
 quant-m2-data runs --store-dir state/pit
 ~~~
 
-The command accepts local CSV files whose dates are encoded in the supported
+The downloader requires a CSV of actual exchange sessions with a single
+\`session_date\` column. Include special Saturday/Sunday sessions and omit
+non-trading dates; weekday-plus-holidays approximations are not accepted for
+strict historical acquisition. It retains the original ZIP/raw response and
+the extracted CSV, with separate SHA-256 digests. Cloud-network blocks remain
+explicit failures and are never filled with fabricated observations.
+
+The local importer accepts CSV files whose dates are encoded in the supported
 NSE/BSE filename formats. It preserves the raw file bytes and SHA-256 hash,
 records parser and licence labels, checks requested versus internal trade date,
 quarantines mismatches, and writes observations to the canonical PIT store
@@ -42,6 +60,9 @@ The authorization flag is an operator attestation, not a legal review or
 technical verification of source terms. The licence tag is only a recorded
 label. The tool never sets a table's source grade to verified based on these
 flags. Public availability for EOD data may remain a conservative estimate.
+The optional publication-evidence CSV must be backed by actual publisher/source
+evidence; an operator-entered timestamp is not independent proof of publication
+time or licence rights.
 
 A non-zero exit code means the import is incomplete, empty, quarantined, or
 requires review. Inspect the JSON report and coverage output before using any
