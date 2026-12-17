@@ -62,6 +62,8 @@ class CalibrationMetrics:
     conformal_interval_coverage: Optional[Decimal] = None
     nominal_interval_coverage: Optional[Decimal] = None
     mean_absolute_calibration_error: Optional[Decimal] = None
+    horizon_sessions: Optional[int] = None
+    model_version: Optional[str] = None
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -77,6 +79,16 @@ class CalibrationMetrics:
             raise ValueError("calibrated must be a boolean")
         if not isinstance(self.method, str) or not self.method.strip():
             raise ValueError("calibration method must be named")
+        if self.horizon_sessions is not None and (
+            isinstance(self.horizon_sessions, bool)
+            or not isinstance(self.horizon_sessions, int)
+            or self.horizon_sessions not in SUPPORTED_HORIZONS
+        ):
+            raise ValueError("calibration horizon_sessions must be a supported integer horizon")
+        if self.model_version is not None and (
+            not isinstance(self.model_version, str) or not self.model_version.strip()
+        ):
+            raise ValueError("calibration model_version must be non-empty")
         for name, value in (
             ("brier_score", self.brier_score),
             ("conformal_interval_coverage", self.conformal_interval_coverage),
@@ -254,10 +266,21 @@ class DistributionalForecast:
         cutoff_day = self.cutoff_at.date()
         for item in self.horizons:
             calibration = item.calibration
-            if calibration is not None and calibration.evaluation_end >= cutoff_day:
-                raise ValueError(
-                    "calibration evaluation window must end before the forecast cutoff date"
-                )
+            if calibration is not None:
+                if calibration.evaluation_end >= cutoff_day:
+                    raise ValueError(
+                        "calibration evaluation window must end before the forecast cutoff date"
+                    )
+                if (
+                    calibration.horizon_sessions is not None
+                    and calibration.horizon_sessions != item.horizon_sessions
+                ):
+                    raise ValueError("calibration horizon does not match its forecast horizon")
+                if (
+                    calibration.model_version is not None
+                    and calibration.model_version != self.model_version
+                ):
+                    raise ValueError("calibration model version does not match the forecast model")
         if not isinstance(self.invalidation_triggers, tuple):
             raise TypeError("invalidation_triggers must be a tuple")
         if any(
@@ -304,6 +327,10 @@ class DistributionalForecast:
         calibration = item.calibration
         if calibration is None:
             return False, "chronological out-of-fold calibration is absent"
+        if calibration.horizon_sessions != item.horizon_sessions:
+            return False, "calibration horizon provenance is missing or mismatched"
+        if calibration.model_version != self.model_version:
+            return False, "calibration model-version provenance is missing or mismatched"
         if not calibration.calibrated:
             return False, "forecast calibration is not approved"
         if calibration.sample_count < minimum_calibration_samples:
