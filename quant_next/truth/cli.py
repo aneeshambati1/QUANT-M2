@@ -10,19 +10,22 @@ import argparse
 import json
 import os
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, time as dt_time
 from pathlib import Path
 from typing import Any
 import csv
 import re
 import hashlib
-from uuid import UUID
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from quant_next.truth.canonical_pipeline import CanonicalHistoricalPipeline
 from quant_next.truth.coverage_report import CoverageGrade, PITCoverageReporter
 from quant_next.truth.exchange_calendar import CalendarGrade, ExchangeCalendar
 from quant_next.truth.corporate_actions_v2 import ExtendedCAType, ExtendedCorporateAction
 from quant_next.truth.historical_materializer import CanonicalHistoricalFeatureMaterializer
+from quant_next.truth.feature_engineering import PITFeatureEngineeringConfig
+from quant_next.evaluation.pit_dataset import PITTrainingDatasetBuilder
 from quant_next.truth.pit_feature_store import PITFeatureStore
 from quant_next.truth.pit_model import TemporalMode
 from quant_next.truth.historical_coverage import (
@@ -154,6 +157,41 @@ def _parser() -> argparse.ArgumentParser:
     materialize.add_argument("--allow-incomplete-session-calendar", action="store_true",
                               help="exploratory only; skips verified calendar and consecutive-session checks")
     materialize.add_argument("--output", type=Path)
+
+
+    dataset = commands.add_parser(
+        "build-pit-training-dataset",
+        help="build source-authorized PIT features and matured forward labels for a supplied instrument universe",
+    )
+    dataset.add_argument("--store-dir", type=Path, required=True)
+    dataset.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    dataset.add_argument("--instrument-ids-file", type=Path, required=True,
+                         help="CSV with one canonical instrument_id column; must include delisted securities")
+    dataset.add_argument("--series", default="EQ")
+    dataset.add_argument("--currency", default="INR")
+    dataset.add_argument("--start-date", type=_iso_date, required=True)
+    dataset.add_argument("--dataset-cutoff", type=_iso_date, required=True,
+                         help="last exchange session whose labels are fully known")
+    dataset.add_argument("--training-knowledge-cutoff", type=_iso_datetime, required=True)
+    dataset.add_argument("--session-cutoff-time", default="23:59:00",
+                         help="Asia/Kolkata time at which daily feature information is deemed available")
+    dataset.add_argument("--horizon-sessions", type=int, choices=(21, 63, 126, 189, 252, 378), required=True)
+    dataset.add_argument("--sample-stride-sessions", type=int)
+    dataset.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    dataset.add_argument("--mode", choices=tuple(x.value for x in TemporalMode),
+                         default=TemporalMode.HISTORICAL_PUBLIC.value)
+    dataset.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                         default=SourceUse.BACKTEST.value)
+    dataset.add_argument("--calendar-holidays-csv", type=Path, required=True)
+    dataset.add_argument("--calendar-date-column", default="holiday_date")
+    dataset.add_argument("--calendar-source-id", required=True)
+    dataset.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                         default=CalendarGrade.VERIFIED_OFFICIAL.value)
+    dataset.add_argument("--allow-incomplete-session-calendar", action="store_true",
+                         help="exploratory only; skips official-calendar and consecutive-session enforcement")
+    dataset.add_argument("--persist-features", action="store_true",
+                         help="append generated PIT feature revisions to the PIT store")
+    dataset.add_argument("--output", type=Path, required=True)
 
     coverage = commands.add_parser(
         "coverage",
@@ -667,6 +705,275 @@ def _materialize_features(args: argparse.Namespace) -> int:
         store.close()
 
 
+
+def _read_instrument_ids(path: Path) -> tuple[tuple[UUID, ...], str]:
+    if not path.exists() or not path.is_file():
+        raise ValueError(f"instrument ID file does not exist: {path}")
+    raw = path.read_bytes()
+    text = raw.decode("utf-8-sig")
+    rows = list(csv.reader(text.splitlines()))
+    if not rows:
+        raise ValueError("instrument ID file is empty")
+    if rows[0] and rows[0][0].strip().lower() == "instrument_id":
+        values = [row[0].strip() for row in rows[1:] if row and row[0].strip()]
+    else:
+        values = [row[0].strip() for row in rows if row and row[0].strip()]
+    if not values:
+        raise ValueError("instrument ID file contains no instrument IDs")
+    instruments = []
+    for index, value in enumerate(values, start=1):
+        try:
+            parsed = UUID(value)
+        except ValueError as exc:
+            raise ValueError(f"invalid canonical UUID at instrument list row {index}: {value!r}") from exc
+        if str(parsed) != value.lower():
+            raise ValueError(f"instrument ID at row {index} must use canonical UUID notation")
+        instruments.append(parsed)
+    if len(instruments) != len(set(instruments)):
+        raise ValueError("instrument ID file contains duplicates")
+    return tuple(instruments), hashlib.sha256(raw).hexdigest()
+
+
+def _build_pit_training_dataset(args: argparse.Namespace) -> int:
+    if not (args.store_dir / "pit.duckdb").exists():
+        raise ValueError(f"PIT store does not exist: {args.store_dir}")
+    if args.dataset_cutoff < args.start_date:
+        raise ValueError("--dataset-cutoff must be on or after --start-date")
+    instrument_ids, instrument_file_sha256 = _read_instrument_ids(args.instrument_ids_file)
+    try:
+        session_time = dt_time.fromisoformat(args.session_cutoff_time)
+    except ValueError as exc:
+        raise ValueError("--session-cutoff-time must be an ISO time such as 23:59:00") from exc
+    if session_time.tzinfo is not None:
+        raise ValueError("--session-cutoff-time must not include a timezone; Asia/Kolkata is used")
+    ist = ZoneInfo("Asia/Kolkata")
+    if (
+        not isinstance(args.training_knowledge_cutoff, datetime)
+        or args.training_knowledge_cutoff.tzinfo is None
+        or args.training_knowledge_cutoff.utcoffset() is None
+    ):
+        raise ValueError("--training-knowledge-cutoff must be timezone-aware")
+    if args.training_knowledge_cutoff.astimezone(ist).date() != args.dataset_cutoff:
+        raise ValueError("--training-knowledge-cutoff must fall on --dataset-cutoff in Asia/Kolkata")
+    if (
+        not isinstance(args.permission_cutoff, datetime)
+        or args.permission_cutoff.tzinfo is None
+        or args.permission_cutoff.utcoffset() is None
+    ):
+        raise ValueError("--permission-cutoff must be timezone-aware")
+    if not isinstance(args.use, str) or args.use not in {item.value for item in SourceUse}:
+        raise ValueError("--use is invalid")
+    mode = TemporalMode(args.mode)
+    use = SourceUse(args.use)
+
+    store = PersistentPITStore(args.store_dir)
+    run_id = uuid4().hex
+    started_at = datetime.now(timezone.utc)
+    store.record_ingestion_run(
+        run_id=run_id,
+        source_id="pit_training_dataset_builder",
+        started_at=started_at,
+        parser_version="pit-dataset-v1",
+        notes="Started operator-driven point-in-time dataset build.",
+    )
+    run_error = None
+    rows_written = 0
+    try:
+        calendar = ExchangeCalendar(exchange=args.exchange)
+        calendar_sha = calendar.load_holiday_csv(
+            args.calendar_holidays_csv,
+            date_column=args.calendar_date_column,
+            source_id=args.calendar_source_id,
+            grade=CalendarGrade(args.calendar_grade),
+            note="Operator-supplied exchange holiday calendar; grade is an attestation.",
+        )
+        if (
+            not args.allow_incomplete_session_calendar
+            and calendar.grade is not CalendarGrade.VERIFIED_OFFICIAL
+        ):
+            raise ValueError("strict dataset build requires a VERIFIED_OFFICIAL calendar grade")
+        sessions = tuple(calendar.trading_days(args.start_date, args.dataset_cutoff))
+        if not sessions or sessions[-1] != args.dataset_cutoff:
+            raise ValueError("--dataset-cutoff must be a trading session in the supplied calendar")
+        session_cutoffs = {
+            day: datetime.combine(day, session_time, tzinfo=ist)
+            for day in sessions
+        }
+        if args.training_knowledge_cutoff < session_cutoffs[args.dataset_cutoff]:
+            raise ValueError("training knowledge cutoff must be no earlier than the dataset session cutoff")
+
+        security_master = PITSecurityMaster(store)
+        universe = PITInstrumentUniverseBuilder(security_master, calendar)
+        ingestion = NSEIngestionEngine(
+            pit_store=store,
+            provider=NSEBhavcopyProvider(),
+            identity_resolver=PITIdentityResolver(store=store),
+        )
+        pipeline = CanonicalHistoricalPipeline(
+            store, ingestion, security_master, universe, SourceRegistry(store),
+            bse_provider=BSEBhavcopyProvider(),
+        )
+        feature_store = PITFeatureStore(store) if args.persist_features else None
+        feature_config = PITFeatureEngineeringConfig()
+        required_bars = feature_config.required_bars
+        if len(sessions) <= required_bars:
+            raise ValueError(
+                f"need more than {required_bars} exchange sessions for at least one matured feature/label candidate"
+            )
+        materializer = CanonicalHistoricalFeatureMaterializer(
+            pipeline,
+            calendar,
+            feature_config=feature_config,
+            feature_store=feature_store,
+            currency=args.currency,
+            require_complete_sessions=not args.allow_incomplete_session_calendar,
+        )
+        feature_snapshots = []
+        label_bars = []
+        source_ids = set()
+        source_hashes = set()
+        ca_revision_ids = set()
+        features_built = 0
+        # At each session cutoff, compute features only from information
+        # visible by that cutoff. The label-price panel is materialized once
+        # at the final dataset knowledge cutoff, separately from predictors.
+        decision_sessions = sessions[required_bars - 1:-1]
+        for instrument_id in instrument_ids:
+            for decision_day in decision_sessions:
+                result = materializer.materialize_session(
+                    instrument_id,
+                    args.start_date,
+                    decision_day,
+                    session_cutoffs[decision_day],
+                    permission_cutoff=args.permission_cutoff,
+                    use=use,
+                    mode=mode,
+                    series=(args.series,),
+                    persist=args.persist_features,
+                )
+                feature_snapshots.extend(result.feature_snapshots)
+                features_built += len(result.feature_snapshots)
+                source_ids.update(result.source_ids)
+                source_hashes.update(result.source_hashes)
+                ca_revision_ids.update(result.corporate_action_revisions)
+
+            bars, _basis_id, revision_ids = materializer.build_adjusted_bars(
+                instrument_id,
+                args.start_date,
+                args.dataset_cutoff,
+                args.training_knowledge_cutoff,
+                permission_cutoff=args.permission_cutoff,
+                use=use,
+                mode=mode,
+                series=(args.series,),
+            )
+            label_bars.extend(bars)
+            source_ids.update(bar.source_id for bar in bars)
+            source_hashes.update(bar.source_hash for bar in bars)
+            ca_revision_ids.update(revision_ids)
+
+        examples, report = PITTrainingDatasetBuilder().build(
+            feature_snapshots,
+            label_bars,
+            expected_sessions=sessions,
+            session_cutoffs=session_cutoffs,
+            training_cutoff=args.dataset_cutoff,
+            training_knowledge_cutoff=args.training_knowledge_cutoff,
+            horizon_sessions=args.horizon_sessions,
+            required_features=(
+                "momentum_12_1",
+                "short_term_reversal_1m",
+                "realized_volatility_63",
+                "average_daily_turnover_20",
+                "price_vs_sma_50",
+            ),
+            mode=mode,
+            sample_stride_sessions=args.sample_stride_sessions,
+        )
+        if not examples:
+            raise ValueError("no matured, non-overlapping training examples were produced")
+        payload = {
+            "schema_version": 1,
+            "operation": "pit_training_dataset",
+            "dataset_cutoff": args.dataset_cutoff.isoformat(),
+            "training_knowledge_cutoff": args.training_knowledge_cutoff.isoformat(),
+            "temporal_mode": mode.value,
+            "exchange": args.exchange,
+            "series": args.series,
+            "currency": args.currency,
+            "horizon_sessions": args.horizon_sessions,
+            "required_features": [
+                "momentum_12_1",
+                "short_term_reversal_1m",
+                "realized_volatility_63",
+                "average_daily_turnover_20",
+                "price_vs_sma_50",
+            ],
+            "feature_version": feature_config.feature_version,
+            "instrument_ids": [str(item) for item in instrument_ids],
+            "instrument_ids_file_sha256": instrument_file_sha256,
+            "session_count": len(sessions),
+            "session_cutoff_schedule_sha256": report.session_cutoff_schedule_sha256,
+            "calendar_grade": calendar.grade.value,
+            "calendar_file_sha256": calendar_sha,
+            "features_materialized": features_built,
+            "label_bars_materialized": len(label_bars),
+            "persisted_features": bool(args.persist_features),
+            "source_ids": sorted(source_ids),
+            "source_hashes": sorted(source_hashes),
+            "corporate_action_revision_ids": sorted(ca_revision_ids),
+            "dataset_report": {
+                "candidate_feature_snapshots": report.candidate_feature_snapshots,
+                "accepted_examples": report.accepted_examples,
+                "rejected_missing_features": report.rejected_missing_features,
+                "rejected_unavailable_features": report.rejected_unavailable_features,
+                "rejected_unmatured_labels": report.rejected_unmatured_labels,
+                "rejected_missing_label_bars": report.rejected_missing_label_bars,
+                "rejected_adjustment_basis_changes": report.rejected_adjustment_basis_changes,
+                "skipped_overlapping_windows": report.skipped_overlapping_windows,
+                "dataset_sha256": report.dataset_sha256,
+            },
+            "examples": [
+                {
+                    "instrument_id": str(row.instrument_id),
+                    "feature_as_of": row.feature_as_of.isoformat(),
+                    "target_start": row.target_start.isoformat(),
+                    "target_end": row.target_end.isoformat(),
+                    "target_horizon_sessions": row.target_horizon_sessions,
+                    "feature_snapshot_id": row.feature_snapshot_id,
+                    "label_snapshot_id": row.label_snapshot_id,
+                    "feature_version": row.feature_version,
+                    "features": {key: str(value) for key, value in sorted(row.features.items())},
+                    "target_return": str(row.target_return),
+                }
+                for row in examples
+            ],
+        }
+        canonical = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
+        payload["dataset_bundle_sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        _write_json(args.output, payload)
+        rows_written = len(examples)
+        return 0
+    except Exception as exc:
+        run_error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        store.record_ingestion_run(
+            run_id=run_id,
+            source_id="pit_training_dataset_builder",
+            started_at=started_at,
+            finished_at=datetime.now(timezone.utc),
+            parser_version="pit-dataset-v1",
+            files_seen=len(instrument_ids),
+            rows_ok=rows_written,
+            rows_error=1 if run_error else 0,
+            notes=run_error or f"features_built={features_built if 'features_built' in locals() else 0}",
+        )
+        store.close()
+
+
 def _ingest_local(args: argparse.Namespace) -> int:
     if not args.confirm_authorized_use:
         raise ValueError(
@@ -865,6 +1172,8 @@ def main(argv: list[str] | None = None) -> int:
             return _ingest_corporate_actions(args)
         if args.command == "materialize-features":
             return _materialize_features(args)
+        if args.command == "build-pit-training-dataset":
+            return _build_pit_training_dataset(args)
         if args.command == "audit-coverage":
             return _audit_coverage(args)
         return _read_store(args)
