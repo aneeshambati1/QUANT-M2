@@ -15,10 +15,16 @@ from pathlib import Path
 from typing import Any
 import csv
 import re
+import hashlib
+from uuid import UUID
 
 from quant_next.truth.canonical_pipeline import CanonicalHistoricalPipeline
 from quant_next.truth.coverage_report import CoverageGrade, PITCoverageReporter
-from quant_next.truth.exchange_calendar import ExchangeCalendar
+from quant_next.truth.exchange_calendar import CalendarGrade, ExchangeCalendar
+from quant_next.truth.corporate_actions_v2 import ExtendedCAType, ExtendedCorporateAction
+from quant_next.truth.historical_materializer import CanonicalHistoricalFeatureMaterializer
+from quant_next.truth.pit_feature_store import PITFeatureStore
+from quant_next.truth.pit_model import TemporalMode
 from quant_next.truth.historical_coverage import (
     HistoricalCoverageAuditor,
     HistoricalSourceEvidence,
@@ -107,7 +113,47 @@ def _parser() -> argparse.ArgumentParser:
     )
     ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
     ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse), required=True)
+    ingest.add_argument("--publication-evidence-csv", type=Path,
+                        help="CSV with trade_date,public_available_at; archived and linked by SHA-256")
     ingest.add_argument("--output", type=Path)
+
+    ca_ingest = commands.add_parser(
+        "ingest-corporate-actions",
+        help="append source-attributed corporate-action revisions from an operator-supplied JSON file",
+    )
+    ca_ingest.add_argument("--store-dir", type=Path, required=True)
+    ca_ingest.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    ca_ingest.add_argument("--source-id", required=True)
+    ca_ingest.add_argument("--actions-json", type=Path, required=True)
+    ca_ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    ca_ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse), required=True)
+    ca_ingest.add_argument("--output", type=Path)
+
+    materialize = commands.add_parser(
+        "materialize-features",
+        help="build source-authorized PIT adjusted bars and one-session features for one instrument",
+    )
+    materialize.add_argument("--store-dir", type=Path, required=True)
+    materialize.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    materialize.add_argument("--instrument-id", required=True)
+    materialize.add_argument("--series", default="EQ")
+    materialize.add_argument("--currency", default="INR")
+    materialize.add_argument("--start-date", type=_iso_date, required=True)
+    materialize.add_argument("--as-of-date", type=_iso_date, required=True)
+    materialize.add_argument("--decision-cutoff", type=_iso_datetime, required=True)
+    materialize.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    materialize.add_argument("--mode", choices=tuple(x.value for x in TemporalMode),
+                             default=TemporalMode.HISTORICAL_PUBLIC.value)
+    materialize.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                             default=SourceUse.BACKTEST.value)
+    materialize.add_argument("--calendar-holidays-csv", type=Path, required=True)
+    materialize.add_argument("--calendar-date-column", default="holiday_date")
+    materialize.add_argument("--calendar-source-id", required=True)
+    materialize.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                             default=CalendarGrade.VERIFIED_OFFICIAL.value)
+    materialize.add_argument("--allow-incomplete-session-calendar", action="store_true",
+                              help="exploratory only; skips verified calendar and consecutive-session checks")
+    materialize.add_argument("--output", type=Path)
 
     coverage = commands.add_parser(
         "coverage",
@@ -404,6 +450,223 @@ def _audit_coverage(args: argparse.Namespace) -> int:
         store.close()
 
 
+def _read_publication_evidence_csv(path: Path) -> dict[date, datetime]:
+    """Read one explicitly supplied publisher timestamp for each session date."""
+    if not path.exists() or not path.is_file():
+        raise ValueError(f"publication evidence CSV does not exist: {path}")
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames:
+            raise ValueError("publication evidence CSV must have a header")
+        columns = {name.strip().lower(): name for name in reader.fieldnames}
+        if not {"trade_date", "public_available_at"}.issubset(columns):
+            raise ValueError("publication evidence CSV requires trade_date,public_available_at columns")
+        result = {}
+        for line, row in enumerate(reader, start=2):
+            try:
+                day = date.fromisoformat((row.get(columns["trade_date"]) or "").strip())
+                published = _iso_datetime((row.get(columns["public_available_at"]) or "").strip())
+            except Exception as exc:
+                raise ValueError(f"invalid publication evidence at CSV line {line}: {exc}") from exc
+            if published.date() < day:
+                raise ValueError(f"publication timestamp precedes trade date at CSV line {line}")
+            if day in result:
+                raise ValueError(f"duplicate publication evidence for {day}")
+            result[day] = published
+    if not result:
+        raise ValueError("publication evidence CSV contains no rows")
+    return result
+
+
+def _ingest_corporate_actions(args: argparse.Namespace) -> int:
+    if not args.actions_json.exists() or not args.actions_json.is_file():
+        raise ValueError(f"corporate-action JSON file does not exist: {args.actions_json}")
+    raw = args.actions_json.read_bytes()
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("corporate-action input must be UTF-8 JSON") from exc
+    if not isinstance(payload, list) or not payload:
+        raise ValueError("corporate-action JSON must contain a non-empty array")
+    evidence_hash = hashlib.sha256(raw).hexdigest()
+
+    def parse_day(value, field):
+        if value is None:
+            return None
+        try:
+            return date.fromisoformat(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{field} must use YYYY-MM-DD or be null") from exc
+
+    def parse_time(value, field):
+        if value is None:
+            return None
+        return _iso_datetime(value)
+
+    from decimal import Decimal
+    actions = []
+    for index, row in enumerate(payload):
+        if not isinstance(row, dict):
+            raise ValueError(f"corporate-action array item {index} must be an object")
+        actions.append(ExtendedCorporateAction(
+            action_id=row["action_id"],
+            instrument_id=row["instrument_id"],
+            issuer_id=row.get("issuer_id"),
+            action_type=ExtendedCAType(row["action_type"]),
+            announced_at=parse_time(row.get("announced_at"), "announced_at"),
+            public_available_at=parse_time(row.get("public_available_at"), "public_available_at"),
+            system_ingested_at=parse_time(row.get("system_ingested_at"), "system_ingested_at"),
+            ex_date=parse_day(row.get("ex_date"), "ex_date"),
+            record_date=parse_day(row.get("record_date"), "record_date"),
+            effective_date=parse_day(row.get("effective_date"), "effective_date"),
+            ratio_numerator=int(row.get("ratio_numerator", 1)),
+            ratio_denominator=int(row.get("ratio_denominator", 1)),
+            cash_amount_per_share=Decimal(str(row.get("cash_amount_per_share", "0"))),
+            rights_subscription_price=(
+                Decimal(str(row["rights_subscription_price"]))
+                if row.get("rights_subscription_price") is not None else None
+            ),
+            rights_ratio=row.get("rights_ratio"),
+            demerger_allocation_pct=(
+                Decimal(str(row["demerger_allocation_pct"]))
+                if row.get("demerger_allocation_pct") is not None else None
+            ),
+            successor_isin=row.get("successor_isin"),
+            successor_instrument_id=row.get("successor_instrument_id"),
+            predecessor_instrument_id=row.get("predecessor_instrument_id"),
+            source_url=row.get("source_url"),
+            source_hash=row.get("source_hash") or evidence_hash,
+            revision_id=row.get("revision_id", ""),
+            description=row.get("description", ""),
+            revision_number=int(row.get("revision_number", 1)),
+            source_id=args.source_id,
+            availability_uncertain=bool(row.get("availability_uncertain", False)),
+        ))
+
+    store = PersistentPITStore(args.store_dir)
+    try:
+        store.store_raw_file(
+            raw, args.source_id, args.actions_json.name,
+            license_tag="OPERATOR_SUPPLIED_CA_EVIDENCE",
+            acquired_method="operator_supplied_local",
+        )
+        security_master = PITSecurityMaster(store)
+        calendar = ExchangeCalendar(exchange=args.exchange)
+        universe = PITInstrumentUniverseBuilder(security_master, calendar)
+        nse = NSEIngestionEngine(pit_store=store, provider=NSEBhavcopyProvider(),
+                                 identity_resolver=PITIdentityResolver(store=store))
+        pipeline = CanonicalHistoricalPipeline(
+            store, nse, security_master, universe, SourceRegistry(store),
+            bse_provider=BSEBhavcopyProvider(),
+        )
+        revisions = pipeline.ingest_corporate_actions(
+            actions, args.source_id,
+            permission_cutoff=args.permission_cutoff,
+            use=SourceUse(args.use),
+        )
+        _write_json(args.output, {
+            "operation": "ingest_corporate_actions",
+            "source_id": args.source_id,
+            "input_sha256": evidence_hash,
+            "revisions_persisted": len(revisions),
+            "revision_ids": list(revisions),
+            "permission_use": args.use,
+            "source_registry_check": "PASSED",
+            "legal_or_source_validation": "NOT_INDEPENDENTLY_PERFORMED",
+        })
+        return 0
+    finally:
+        store.close()
+
+
+def _materialize_features(args: argparse.Namespace) -> int:
+    if not (args.store_dir / "pit.duckdb").exists():
+        raise ValueError(f"PIT store does not exist: {args.store_dir}")
+    if args.end_date < args.start_date:
+        raise ValueError("--as-of-date must be on or after --start-date")
+    try:
+        instrument_id = UUID(args.instrument_id)
+    except ValueError as exc:
+        raise ValueError("--instrument-id must be a canonical UUID") from exc
+
+    store = PersistentPITStore(args.store_dir)
+    try:
+        calendar = ExchangeCalendar(exchange=args.exchange)
+        calendar_sha = calendar.load_holiday_csv(
+            args.calendar_holidays_csv,
+            date_column=args.calendar_date_column,
+            source_id=args.calendar_source_id,
+            grade=CalendarGrade(args.calendar_grade),
+            note="Operator-supplied exchange holiday calendar; grade is an attestation.",
+        )
+        security_master = PITSecurityMaster(store)
+        universe = PITInstrumentUniverseBuilder(security_master, calendar)
+        nse = NSEIngestionEngine(
+            pit_store=store,
+            provider=NSEBhavcopyProvider(),
+            identity_resolver=PITIdentityResolver(store=store),
+        )
+        pipeline = CanonicalHistoricalPipeline(
+            store, nse, security_master, universe, SourceRegistry(store),
+            bse_provider=BSEBhavcopyProvider(),
+        )
+        materializer = CanonicalHistoricalFeatureMaterializer(
+            pipeline,
+            calendar,
+            feature_store=PITFeatureStore(store),
+            currency=args.currency,
+            require_complete_sessions=not args.allow_incomplete_session_calendar,
+        )
+        result = materializer.materialize_session(
+            instrument_id,
+            args.start_date,
+            args.as_of_date,
+            args.decision_cutoff,
+            permission_cutoff=args.permission_cutoff,
+            use=SourceUse(args.use),
+            mode=TemporalMode(args.mode),
+            series=(args.series,),
+            persist=True,
+        )
+        _write_json(args.output, {
+            "schema_version": 1,
+            "operation": "canonical_pit_feature_materialization",
+            "instrument_id": str(result.instrument_id),
+            "as_of_date": result.as_of_date.isoformat(),
+            "decision_cutoff": result.decision_cutoff.isoformat(),
+            "temporal_mode": result.mode.value,
+            "raw_bar_count": result.raw_bar_count,
+            "adjusted_bar_count": len(result.adjusted_bars),
+            "feature_snapshots": [
+                {
+                    "feature_name": item.feature_name,
+                    "value": str(item.value),
+                    "unit": item.unit,
+                    "feature_version": item.feature_version,
+                    "input_snapshot_id": item.input_snapshot_id,
+                    "effective_at": item.effective_at.isoformat(),
+                    "public_available_at": (
+                        item.public_available_at.isoformat() if item.public_available_at else None
+                    ),
+                    "availability_uncertain": item.availability_uncertain,
+                }
+                for item in result.feature_snapshots
+            ],
+            "adjustment_basis_id": result.adjustment_basis_id,
+            "corporate_action_revisions": list(result.corporate_action_revisions),
+            "source_ids": list(result.source_ids),
+            "source_hashes": list(result.source_hashes),
+            "calendar_grade": result.calendar_grade,
+            "calendar_file_sha256": calendar_sha,
+            "feature_store": "APPENDED",
+            "forecast_training": "NOT_PERFORMED",
+            "benchmark_or_tax_materialization": "NOT_PERFORMED",
+        })
+        return 0
+    finally:
+        store.close()
+
+
 def _ingest_local(args: argparse.Namespace) -> int:
     if not args.confirm_authorized_use:
         raise ValueError(
@@ -421,6 +684,33 @@ def _ingest_local(args: argparse.Namespace) -> int:
     source_id = f"{exchange.lower()}_bhavcopy"
     store = PersistentPITStore(args.store_dir)
     try:
+        availability_evidence_by_date = None
+        availability_evidence_sha256 = None
+        if args.publication_evidence_csv is not None:
+            availability_evidence_by_date_raw = _read_publication_evidence_csv(
+                args.publication_evidence_csv
+            )
+            evidence_bytes = args.publication_evidence_csv.read_bytes()
+            availability_evidence_sha256 = store.store_raw_file(
+                evidence_bytes,
+                f"{source_id}_publication_evidence",
+                args.publication_evidence_csv.name,
+                license_tag="OPERATOR_ATTESTED_PUBLICATION_EVIDENCE",
+                acquired_method="operator_supplied_local_evidence",
+            )
+            availability_evidence_by_date = {
+                day: (published_at, availability_evidence_sha256)
+                for day, published_at in availability_evidence_by_date_raw.items()
+            }
+            outside = [
+                day.isoformat() for day in availability_evidence_by_date
+                if not args.start_date <= day <= args.end_date
+            ]
+            if outside:
+                raise ValueError(
+                    "publication evidence contains dates outside the requested range: "
+                    + ", ".join(outside[:5])
+                )
         security_master = PITSecurityMaster(store)
         calendar = ExchangeCalendar(exchange=exchange)
         universe_builder = PITInstrumentUniverseBuilder(
@@ -455,12 +745,14 @@ def _ingest_local(args: argparse.Namespace) -> int:
                 args.directory, args.start_date, args.end_date,
                 source_id=source_id, permission_cutoff=args.permission_cutoff,
                 use=permission_use,
+                availability_evidence_by_date=availability_evidence_by_date,
             )
         else:
             results = pipeline.ingest_bse_directory(
                 args.directory, args.start_date, args.end_date,
                 source_id=source_id, permission_cutoff=args.permission_cutoff,
                 use=permission_use,
+                availability_evidence_by_date=availability_evidence_by_date,
             )
 
         rows = []
@@ -485,6 +777,11 @@ def _ingest_local(args: argparse.Namespace) -> int:
                 "identity_unresolved": unresolved,
                 "skipped_duplicate": result.skipped_duplicate,
                 "quarantined": result.quarantined,
+                "availability_uncertain": result.requested_date not in (availability_evidence_by_date or {}),
+                "availability_evidence_sha256": (
+                    availability_evidence_sha256
+                    if result.requested_date in (availability_evidence_by_date or {}) else None
+                ),
             }
             rows.append(record)
             total_observations += result.observations
@@ -510,6 +807,8 @@ def _ingest_local(args: argparse.Namespace) -> int:
             "permission_use": permission_use.value,
             "permission_cutoff": args.permission_cutoff.isoformat(),
             "source_grade": "UNVERIFIED_OR_CONSERVATIVE_LAG",
+            "publication_evidence_sha256": availability_evidence_sha256,
+            "publication_evidence_dates": len(availability_evidence_by_date or {}),
             "calendar_validation": "NOT_PERFORMED",
             "network_access": "NOT_USED",
             "requested_range": {
@@ -562,6 +861,10 @@ def main(argv: list[str] | None = None) -> int:
             return _register_source(args)
         if args.command == "ingest-local":
             return _ingest_local(args)
+        if args.command == "ingest-corporate-actions":
+            return _ingest_corporate_actions(args)
+        if args.command == "materialize-features":
+            return _materialize_features(args)
         if args.command == "audit-coverage":
             return _audit_coverage(args)
         return _read_store(args)
