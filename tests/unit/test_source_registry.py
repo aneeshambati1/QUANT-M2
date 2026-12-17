@@ -236,3 +236,17 @@ def test_reviewed_permission_cannot_be_ingested_before_review_completion():
             system_ingested_at=datetime(2026, 12, 17, 8, 5, tzinfo=UTC),
             revision_recorded_at=datetime(2026, 12, 17, 8, 7, tzinfo=UTC),
         )
+
+
+def test_source_permission_revision_timestamp_must_advance_monotonically(registry):
+    first_id = registry.register(_registration())
+    earlier = _registration(
+        public_available_at=datetime(2026, 12, 16, 8, 0, tzinfo=UTC),
+        system_ingested_at=datetime(2026, 12, 16, 8, 5, tzinfo=UTC),
+        revision_recorded_at=datetime(2026, 12, 16, 8, 6, tzinfo=UTC),
+        reviewed_at=datetime(2026, 12, 16, 8, 4, tzinfo=UTC),
+        supersedes_revision_id=first_id,
+        revision_reason="attempted out-of-order correction",
+    )
+    with pytest.raises(SourceRegistryError, match="must be later than the latest revision"):
+        registry.register(earlier)
