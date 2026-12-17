@@ -486,7 +486,9 @@ def test_historical_cash_query_does_not_reduce_current_withdrawal_capacity():
 
     historical = ledger.get_position(date(2026, 12, 16))
     assert historical.settled_cash == Decimal("1000")
-    assert historical.unsettled_receivables == Decimal("500")
+    # The deposit's transaction date is after the historical cutoff, so it
+    # must not leak into even the unsettled receivable projection.
+    assert historical.unsettled_receivables == Decimal("0")
     ledger.withdraw(
         Decimal("1200"),
         transaction_date=today,
