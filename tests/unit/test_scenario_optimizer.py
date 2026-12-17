@@ -365,3 +365,34 @@ def test_incumbent_candidate_requires_explicit_tax_on_sale_estimate():
     # New challengers have no existing lots to dispose of.
     challenger = PortfolioCandidate(forecast=base.forecast, sector="TECH")
     assert challenger.tax_cost_rate_on_sales == Decimal("0")
+
+
+def test_joint_scenario_rejects_untyped_path_rows_and_set_members():
+    with pytest.raises(TypeError, match="path_instrument_returns\\[0\\] must be a mapping"):
+        JointReturnScenario(
+            scenario_id="bad-path-row",
+            probability=Decimal("1"),
+            cash_return=Decimal("0.01"),
+            instrument_returns={UUID(int=1): Decimal("0.02")},
+            path_cash_returns=(Decimal("0.01"),),
+            path_instrument_returns=((("not-a-map", Decimal("0.02")),),),
+        )
+
+    with pytest.raises(TypeError, match="scenarios must contain JointReturnScenario"):
+        JointScenarioSet(
+            scenario_set_id=uuid4(),
+            cutoff_at=SCENARIO_CUTOFF,
+            horizon_sessions=2,
+            generator_version="test-v1",
+            provenance_ref="fixture:bad-scenario-member",
+            scenarios=("not-a-scenario",),
+        )
+
+
+def test_optimizer_rejects_untyped_candidate_collections_and_scenario_sets():
+    optimizer = ScenarioPortfolioOptimizer()
+    scenario_set = make_scenario_set({})
+    with pytest.raises(TypeError, match="candidates must contain PortfolioCandidate"):
+        optimizer.optimize((object(),), scenario_set)
+    with pytest.raises(TypeError, match="scenarios must be a JointScenarioSet"):
+        optimizer.optimize((), object())
