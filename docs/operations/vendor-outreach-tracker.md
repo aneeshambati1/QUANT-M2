@@ -34,7 +34,7 @@ The Gmail drafts contain a concise version of the RFQ requirements in their body
 
 ## Important licensing finding
 
-Accelpix's current public pricing/contact pages describe Pix Connect subscriptions as **personal, non-commercial use**. That is not sufficient for QUANT-M2's server-side application, commercial deployment or client-portfolio use. Accelpix has been asked to identify a separate institutional/commercial licence. No Accelpix retail plan is approved.
+Accelpix's current public pricing/contact pages describe Pix Connect subscriptions as **personal, non-commercial use**. That is not sufficient for QUANT-M2's server-side application, commercial deployment or client-portfolio use. The unsent Accelpix draft asks the vendor to identify a separate institutional/commercial licence; no enquiry has been sent. No Accelpix retail plan is approved.
 
 For every vendor, a public website, trial, API key or historical data sample is not evidence that the data is legally eligible for QUANT-M2. Register a source as approved only after:
 - A complete sample has passed the repository's schema, identity, PIT and coverage audits.
