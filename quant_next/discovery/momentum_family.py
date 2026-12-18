@@ -116,7 +116,7 @@ class MomentumFamily(DiscoveryFamily):
             if ret <= 0:
                 continue
             consistency_multiplier = min(1.0, consistency / self.CONSISTENCY_THRESHOLD)
-            scores[sym] = (ret * consistency_multiplier, consistency)
+            scores[sym] = (ret * consistency_multiplier, ret, consistency)
 
         if not scores:
             return []
@@ -125,7 +125,7 @@ class MomentumFamily(DiscoveryFamily):
         ranked = sorted(scores.items(), key=lambda x: (-x[1][0], x[0]))
         n = len(ranked)
         signals: List[DiscoverySignal] = []
-        for rank_idx, (sym, (score, consistency)) in enumerate(ranked):
+        for rank_idx, (sym, (score, raw_return, consistency)) in enumerate(ranked):
             pctile = 1.0 - rank_idx / max(n, 1)
             if pctile < 0.60:
                 continue
@@ -148,7 +148,7 @@ class MomentumFamily(DiscoveryFamily):
                 signal_date=as_of,
                 signal_strength=strength,
                 thesis=f"12-1 momentum rank {pctile:.0%}",
-                supporting_evidence=[f"return={score:.4f}", f"trend_consistency={consistency:.0%}", f"rank_pctile={pctile:.0%}"],
+                supporting_evidence=[f"return_12_1={raw_return:.4f}", f"consistency_adjusted_score={score:.4f}", f"trend_consistency={consistency:.0%}", f"rank_pctile={pctile:.0%}"],
                 contradicting_evidence=[],
                 bear_case="Momentum reversal risk in regime change",
                 estimated_edge=None,
@@ -156,6 +156,6 @@ class MomentumFamily(DiscoveryFamily):
                 expected_horizon=horizon,
                 causal_source_type=CausalSourceType.PRICE_PATTERN,
                 causal_entity_id=sym,
-                raw_features={"momentum_score": score, "trend_consistency": consistency, "percentile": pctile},
+                raw_features={"momentum_score": score, "raw_return_12_1": raw_return, "trend_consistency": consistency, "percentile": pctile},
             ))
         return signals
