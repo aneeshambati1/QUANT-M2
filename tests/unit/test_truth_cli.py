@@ -552,12 +552,12 @@ def test_materialize_features_batch_cli_reports_partial_universe_without_fabrica
 
     ids_file = tmp_path / "instrument_ids.csv"
     ids_file.write_text(
-        f"instrument_id\\n{instrument_id}\\n{missing_id}\\n",
+        f"instrument_id\n{instrument_id}\n{missing_id}\n",
         encoding="utf-8",
     )
     sessions_file = tmp_path / "sessions.csv"
     sessions_file.write_text(
-        "session_date\\n" + "".join(f"{day.isoformat()}\\n" for day in sessions),
+        "session_date\n" + "".join(f"{day.isoformat()}\n" for day in sessions),
         encoding="utf-8",
     )
     as_of = sessions[-1]
@@ -594,7 +594,7 @@ def test_materialize_features_batch_cli_reports_partial_universe_without_fabrica
     assert payload["results"][0]["adjusted_bar_count"] == 253
     assert payload["results"][1]["instrument_id"] == str(missing_id)
     assert payload["results"][1]["status"] == "failed"
-    assert payload["results"][1]["error_type"] == "InsufficientPITHistory"
+    assert payload["results"][1]["error_type"] == "HistoricalMaterializationError"
     assert payload["forecast_training"] == "NOT_PERFORMED"
     assert capsys.readouterr().out == ""
 
