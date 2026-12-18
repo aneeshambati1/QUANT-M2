@@ -8,6 +8,7 @@ import pytest
 from quant_next.research.pit_factor_model import (
     FactorFeatureSpec, FactorGroupSpec, PITCrossSectionalFactorRanker,
     PITFactorConfig, PITFactorInputRejected, PITFactorObservation,
+    PITSectorClassification,
 )
 from quant_next.truth.pit_feature_store import PITFeatureValue
 from quant_next.truth.pit_model import TemporalMode
@@ -32,6 +33,18 @@ def _feature(instrument_id, name, value, *, snapshot="a" * 64, public_at=None,
     )
 
 
+def _sector(name, *, public_at=None, effective_at=EFFECTIVE, uncertain=False):
+    digest = sha256(f"sector:{name}".encode()).hexdigest()
+    return PITSectorClassification(
+        sector=name, effective_at=effective_at,
+        public_available_at=public_at or EFFECTIVE - timedelta(hours=2),
+        system_ingested_at=EFFECTIVE - timedelta(hours=1),
+        source_id="sector-fixture", source_hash=digest,
+        revision_id=sha256(f"sector-revision:{name}".encode()).hexdigest(),
+        availability_uncertain=uncertain,
+    )
+
+
 def _observations(count=12, *, future=False):
     rows = []
     for index in range(count):
@@ -45,7 +58,7 @@ def _observations(count=12, *, future=False):
         }
         if future:
             features["momentum_12_1"] = _feature(instrument, "momentum_12_1", index, public_at=KNOWLEDGE + timedelta(seconds=1))
-        rows.append(PITFactorObservation(instrument, f"S{index:02d}", sector, features))
+        rows.append(PITFactorObservation(instrument, f"S{index:02d}", sector, features, _sector(sector)))
     return rows
 
 
@@ -86,7 +99,7 @@ def test_feature_effective_after_decision_cutoff_is_rejected():
     row = rows[0]
     features = dict(row.features)
     features["momentum_12_1"] = _feature(row.instrument_id, "momentum_12_1", 1, effective_at=EFFECTIVE + timedelta(seconds=1))
-    rows[0] = PITFactorObservation(row.instrument_id, row.symbol, row.sector, features)
+    rows[0] = PITFactorObservation(row.instrument_id, row.symbol, row.sector, features, row.sector_evidence)
     with pytest.raises(PITFactorInputRejected, match="effective after"):
         PITCrossSectionalFactorRanker(_config()).rank(rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
 
@@ -100,7 +113,7 @@ def test_mixed_feature_snapshots_for_one_instrument_are_rejected():
 
 
 def test_small_sector_cohorts_do_not_fall_back_to_global_scores():
-    rows = [PITFactorObservation(row.instrument_id, row.symbol, f"SECTOR_{i // 2}", row.features) for i, row in enumerate(_observations())]
+    rows = [PITFactorObservation(row.instrument_id, row.symbol, f"SECTOR_{i // 2}", row.features, _sector(f"SECTOR_{i // 2}")) for i, row in enumerate(_observations())]
     with pytest.raises(PITFactorInputRejected, match="not enough active factor groups"):
         PITCrossSectionalFactorRanker(_config()).rank(rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
 
@@ -110,16 +123,31 @@ def test_uncertain_availability_is_rejected():
     row = rows[0]
     features = dict(row.features)
     features["momentum_12_1"] = _feature(row.instrument_id, "momentum_12_1", 1, uncertain=True)
-    rows[0] = PITFactorObservation(row.instrument_id, row.symbol, row.sector, features)
+    rows[0] = PITFactorObservation(row.instrument_id, row.symbol, row.sector, features, row.sector_evidence)
     with pytest.raises(PITFactorInputRejected, match="uncertain availability"):
         PITCrossSectionalFactorRanker(_config()).rank(rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
 
 
 def test_duplicate_securities_are_rejected():
     rows = _observations()
-    rows[-1] = PITFactorObservation(rows[0].instrument_id, "DUPLICATE", rows[-1].sector, rows[-1].features)
+    rows[-1] = PITFactorObservation(rows[0].instrument_id, "DUPLICATE", rows[-1].sector, rows[-1].features, rows[-1].sector_evidence)
     with pytest.raises(PITFactorInputRejected, match="duplicate"):
         PITCrossSectionalFactorRanker(_config()).rank(rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
+
+
+
+def test_sector_assignment_not_public_by_cutoff_is_rejected():
+    rows = _observations()
+    row = rows[0]
+    rows[0] = PITFactorObservation(
+        row.instrument_id, row.symbol, row.sector, row.features,
+        _sector(row.sector, public_at=KNOWLEDGE + timedelta(seconds=1)),
+    )
+    with pytest.raises(PITFactorInputRejected, match="sector classification was not public"):
+        PITCrossSectionalFactorRanker(_config()).rank(
+            rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE,
+            mode=TemporalMode.HISTORICAL_PUBLIC,
+        )
 
 
 def test_global_standardization_is_an_explicit_comparator():
