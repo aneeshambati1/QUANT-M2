@@ -7,6 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Mapping, Tuple
+from zoneinfo import ZoneInfo
 import hashlib
 from uuid import UUID
 
@@ -177,7 +178,7 @@ def _validate_market_restrictions_cutoff(
         or decision_cutoff.utcoffset() is None
     ):
         raise PaperBundleError("decision cutoff must be timezone-aware")
-    if restrictions.trade_date != decision_cutoff.date():
+    if restrictions.trade_date != decision_cutoff.astimezone(ZoneInfo("Asia/Kolkata")).date():
         raise PaperBundleError(
             f"{label}.trade_date must match the decision session"
         )
