@@ -16,7 +16,7 @@ def _valid_manifest(root: Path) -> Path:
     }
     for name, value in artifacts.items():
         (root / ("evidence" if name in {"calendar.csv", "universe.csv"} else "data") / name).write_text(value)
-    dataset_names = (
+    licence_bytes = b"approved academic research terms fixture"\n    (root / "evidence" / "licence.pdf").write_bytes(licence_bytes)\n    licence_sha = hashlib.sha256(licence_bytes).hexdigest()\n    dataset_names = (
         "raw_eod_ohlcv", "corporate_actions", "historical_quotes", "volume_adv",
         "market_restrictions", "sectors", "nifty_500_tri",
         "investable_universe_benchmark", "broker_fee_schedule", "tax_policy_schedule",
@@ -36,18 +36,18 @@ def _valid_manifest(root: Path) -> Path:
             "exchange": "NSE", "timezone": "Asia/Kolkata",
         },
         "calendar": {
-            "source_id": "fixture:calendar", "path": "evidence/calendar.csv",
+            "source_id": "fixture:approved", "sha256": hashlib.sha256((root / "evidence" / "calendar.csv").read_bytes()).hexdigest(), "path": "evidence/calendar.csv",
             "grade": "verified_official", "sessions_complete_and_special_sessions_checked": True,
         },
         "historical_universe": {
-            "source_id": "fixture:universe", "path": "evidence/universe.csv",
+            "source_id": "fixture:approved", "sha256": hashlib.sha256((root / "evidence" / "universe.csv").read_bytes()).hexdigest(), "path": "evidence/universe.csv",
             "delisted_included": True, "listing_delisting_effective_dates_verified": True,
         },
         "source_permissions": [{
             "source_id": "fixture:approved", "provider": "Fixture",
             "data_types": ["eod_ohlcv"], "permitted_uses": ["research", "backtest"],
             "permission_status": "research_only", "terms_reference": "reviewed terms",
-            "licence_document_sha256": "b" * 64, "review_reference": "review-1",
+            "licence_document_sha256": licence_sha, "licence_document_path": "evidence/licence.pdf", "review_reference": "review-1",
             "reviewed_by": "reviewer", "reviewed_at": "2024-01-01T00:00:00Z",
             "valid_from": "2024-01-01T00:00:00Z", "valid_to": None,
         }],
@@ -83,7 +83,7 @@ def test_complete_structural_intake_still_requires_human_review(tmp_path):
     assert report["automatic_approval"] is False
     assert report["backtest_authorized"] is False
     assert report["manifest_sha256"]
-    assert len(report["artifacts"]) >= 4
+    assert len(report["artifacts"]) >= 5
 
 
 def test_default_template_style_missing_inputs_is_blocked(tmp_path):
@@ -142,3 +142,37 @@ def test_manifest_must_live_inside_repo_root(tmp_path):
         assert "inside --repo-root" in str(exc)
     else:
         raise AssertionError("expected manifest path traversal rejection")
+
+
+
+def test_dataset_source_must_match_a_reviewed_permission_record(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["datasets"]["raw_eod_ohlcv"]["source_id"] = "unreviewed:source"
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("no reviewed backtest permission" in item for item in report["blockers"])
+
+
+def test_boolean_schema_version_is_rejected(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["schema_version"] = True
+    manifest.write_text(json.dumps(payload))
+    try:
+        audit_experiment_intake(manifest, tmp_path)
+    except ValueError as exc:
+        assert "schema_version" in str(exc)
+    else:
+        raise AssertionError("boolean schema_version must not be accepted as integer 1")
+
+
+def test_licence_document_hash_must_match_evidence_file(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["source_permissions"][0]["licence_document_sha256"] = "0" * 64
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("licence_document SHA-256 does not match" in item for item in report["blockers"])
