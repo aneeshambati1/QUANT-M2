@@ -1617,6 +1617,7 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
                 )
             return permission_cache[key]
 
+        quote_revision_ids = []
         restriction_revision_ids = []
         sector_revision_ids = []
         source_ids = set()
@@ -1627,6 +1628,80 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
         effective_at = datetime.combine(session_date, dt_time.min, tzinfo=ist)
 
         for index, instrument_id, original_quote in parsed_ids:
+            quote_revision = store.query_at(
+                str(instrument_id),
+                "historical_quote_snapshot",
+                knowledge_cutoff=decision_cutoff,
+                effective_at=decision_cutoff,
+                mode=TemporalMode.HISTORICAL_PUBLIC,
+                require_vendor=True,
+            )
+            if quote_revision is None or quote_revision.availability_uncertain:
+                raise ValueError(
+                    f"no verified, decision-time historical quote snapshot for "
+                    f"{instrument_id} on {session_date}"
+                )
+            quote_payload = quote_revision.payload
+            quote_timestamp = _iso_datetime(quote_payload.get("timestamp", ""))
+            if (
+                quote_timestamp.astimezone(ist).date() != session_date
+                or quote_timestamp > decision_cutoff
+            ):
+                raise ValueError(
+                    f"quote snapshot for {instrument_id} is not from the requested decision session"
+                )
+            if quote_revision.public_available_at is None or quote_revision.vendor_available_at is None:
+                raise ValueError(f"quote revision {quote_revision.revision_id} lacks source availability clocks")
+            if quote_payload.get("exchange") != exchange:
+                raise ValueError(f"quote revision for {instrument_id} belongs to a different exchange")
+            security_for_quote = security_master.get_security(
+                str(instrument_id),
+                knowledge_cutoff=decision_cutoff,
+                effective_at=effective_at,
+                mode=TemporalMode.HISTORICAL_PUBLIC,
+            )
+            if (
+                security_for_quote is None
+                or security_for_quote.exchange != exchange
+                or security_for_quote.symbol.upper() != str(quote_payload.get("symbol", "")).upper()
+            ):
+                raise ValueError(
+                    f"historical quote symbol/exchange does not match the PIT security master for {instrument_id}"
+                )
+            quote_authorization = authorize(quote_revision.source_id, "historical_quotes")
+            permission_revision_ids.add(quote_authorization.revision_id)
+            quote_data = dict(original_quote)
+            quote_data.update({
+                "security_id": str(instrument_id),
+                "symbol": quote_payload["symbol"],
+                "exchange": quote_payload["exchange"],
+                "timestamp": quote_timestamp.isoformat(),
+                "last_price": quote_payload["last_price"],
+                "bid": quote_payload["bid"],
+                "ask": quote_payload["ask"],
+                "volume": quote_payload["volume"],
+                "volatility": quote_payload["volatility"],
+                "tick_size": quote_payload["tick_size"],
+                "average_daily_volume": quote_payload.get("average_daily_volume"),
+                "bid_size": quote_payload.get("bid_size"),
+                "ask_size": quote_payload.get("ask_size"),
+            })
+            adv_source_id = quote_payload.get("adv_source_id")
+            if quote_payload.get("average_daily_volume") is not None:
+                if not adv_source_id:
+                    raise ValueError(f"quote revision for {instrument_id} contains ADV without a separate source ID")
+                adv_authorization = authorize(adv_source_id, "derived_volume_adv")
+                permission_revision_ids.add(adv_authorization.revision_id)
+                adv_source_hash = quote_payload.get("adv_source_hash")
+                if not isinstance(adv_source_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", adv_source_hash):
+                    raise ValueError(f"quote revision for {instrument_id} contains ADV without a source hash")
+                source_ids.add(adv_source_id)
+                source_hashes.add(adv_source_hash)
+            quote_revision_ids.append(quote_revision.revision_id)
+            source_ids.add(quote_revision.source_id)
+            source_hashes.add(quote_revision.source_hash)
+            enriched_quotes[index] = quote_data
+
             entity_key = f"{instrument_id}|{session_date.isoformat()}"
             restriction_revision = store.query_at(
                 entity_key,
@@ -1727,6 +1802,7 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
                 "session_date": session_date.isoformat(),
                 "permission_cutoff": args.permission_cutoff.isoformat(),
                 "permission_use": use.value,
+                "quote_revision_ids": quote_revision_ids,
                 "restriction_revision_ids": restriction_revision_ids,
                 "sector_revision_ids": sector_revision_ids,
                 "permission_revision_ids": sorted(permission_revision_ids),
@@ -1781,6 +1857,7 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
             "status": "completed_requires_other_data_families",
             "output": str(args.output),
             "input_sha256": hashlib.sha256(raw).hexdigest(),
+            "quote_count": len(quote_revision_ids),
             "restriction_count": len(restriction_revision_ids),
             "sector_count": len(sector_revision_ids),
             "permission_revision_count": len(permission_revision_ids),
