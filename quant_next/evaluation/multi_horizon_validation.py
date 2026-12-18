@@ -42,6 +42,14 @@ def _sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _is_sha256(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
 def _read_json(path: Path, label: str) -> tuple[dict[str, Any], bytes]:
     try:
         raw = path.read_bytes()
@@ -268,17 +276,56 @@ def main(argv: list[str] | None = None) -> int:
                     f"{horizon}-session walk-forward run returned non-zero status {result}"
                 )
             report, report_raw = _read_json(report_path, f"{horizon}-session walk-forward report")
+            fold_reports = report.get("folds")
             if (
                 report.get("operation") != "pit_distributional_walk_forward"
                 or report.get("dataset_bundle_sha256") != row["dataset_bundle_sha256"]
                 or report.get("split_manifest_sha256") != row["split_sha256"]
                 or report.get("fold_count") != len(row["folds"])
+                or not isinstance(fold_reports, list)
+                or len(fold_reports) != len(row["folds"])
                 or report.get("allocation_eligible") is not False
                 or report.get("promotion") != "NOT_PERFORMED"
                 or report.get("real_money_execution") != "NOT_PERFORMED"
             ):
                 raise MultiHorizonValidationError(
                     f"{horizon}-session walk-forward report failed provenance or non-promotion checks"
+                )
+            model_ids: set[str] = set()
+            observed_oos = 0
+            for fold_index, fold_report in enumerate(fold_reports, start=1):
+                if not isinstance(fold_report, dict):
+                    raise MultiHorizonValidationError(
+                        f"{horizon}-session fold report {fold_index} must be an object"
+                    )
+                model_id = fold_report.get("model_id")
+                sample_count = fold_report.get("evaluation_sample_count")
+                if (
+                    not isinstance(model_id, str)
+                    or not model_id.strip()
+                    or model_id in model_ids
+                    or fold_report.get("approval_required") is not True
+                    or fold_report.get("allocation_eligible") is not False
+                    or not _is_sha256(fold_report.get("model_artifact_sha256"))
+                    or not _is_sha256(fold_report.get("evaluation_report_sha256"))
+                    or isinstance(sample_count, bool)
+                    or not isinstance(sample_count, int)
+                    or sample_count < 1
+                ):
+                    raise MultiHorizonValidationError(
+                        f"{horizon}-session fold {fold_index} failed model provenance, approval or sample checks"
+                    )
+                model_ids.add(model_id)
+                observed_oos += sample_count
+            reported_oos = report.get("total_oos_observations")
+            if (
+                isinstance(reported_oos, bool)
+                or not isinstance(reported_oos, int)
+                or reported_oos < 1
+                or reported_oos != observed_oos
+            ):
+                raise MultiHorizonValidationError(
+                    f"{horizon}-session OOS observation total does not match fold reports"
                 )
             artifact_inventory = []
             for artifact in sorted(path for path in model_dir.rglob("*") if path.is_file()):
