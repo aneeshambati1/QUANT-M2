@@ -386,7 +386,7 @@ class TestRiskAuthority:
         )
 
         assert not auth.authorized
-        assert "sector classifications are missing" in auth.reason.lower()
+        assert "sector industrials exposure" in auth.reason.lower()
 
     def test_sector_concentration_is_independently_enforced(self):
         """Same-sector holdings plus a new order cannot exceed the hard sector cap."""
