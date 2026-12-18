@@ -137,9 +137,9 @@ def _build_pit_fixture(store_dir, calendar_csv, market_input, sessions, *, with_
     )
     paper_cycle = {
         "as_of": datetime.combine(sessions[-1], time(16, 0), IST).isoformat(),
+        "quotes": [{"security_id": str(instrument_id)}],
     }
     if with_sector:
-        paper_cycle["quotes"] = [{"security_id": str(instrument_id)}]
         paper_cycle["sectors"] = {str(instrument_id): "STALE_CALLER_SECTOR"}
     market_input.write_text(json.dumps({
         "schema_version": 1,
