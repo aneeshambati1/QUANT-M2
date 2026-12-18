@@ -225,6 +225,37 @@ def test_factor_scores_persist_as_source_clocked_pit_features(tmp_path):
         persistent.close()
 
 
+def test_factor_score_persistence_rejects_changed_input_observations(tmp_path):
+    from dataclasses import replace
+    from quant_next.research.pit_factor_model import PITCrossSectionalFactorRanker
+    from quant_next.truth.pit_feature_store import PITFeatureStore
+    from quant_next.truth.pit_store import PersistentPITStore
+
+    rows = _observations()
+    ranker = PITCrossSectionalFactorRanker(_config())
+    result = ranker.rank(
+        rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE,
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+    changed = list(rows)
+    original = changed[0]
+    features = dict(original.features)
+    features["momentum_12_1"] = replace(
+        features["momentum_12_1"], value=features["momentum_12_1"].value + Decimal("0.01")
+    )
+    changed[0] = PITFactorObservation(
+        original.instrument_id, original.symbol, original.sector,
+        features, original.sector_evidence,
+    )
+
+    persistent = PersistentPITStore(tmp_path / "factor-pit-mismatch")
+    try:
+        with pytest.raises(PITFactorInputRejected, match="does not match"):
+            ranker.persist(result, changed, PITFeatureStore(persistent))
+    finally:
+        persistent.close()
+
+
 def test_global_standardization_is_an_explicit_comparator():
     result = PITCrossSectionalFactorRanker(_config("global")).rank(_observations(), effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
     assert result.report.neutralization == "global"
