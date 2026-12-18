@@ -21,7 +21,7 @@ KNOWLEDGE = datetime(2026, 12, 18, 11, 0, tzinfo=UTC)
 def _feature(instrument_id, name, value, *, snapshot="a" * 64, public_at=None,
              effective_at=EFFECTIVE, uncertain=False, revision_seed=None):
     source_hash = sha256(f"{instrument_id}:{name}:source".encode()).hexdigest()
-    revision_id = sha256((revision_seed or f"{instrument_id}:{name}:revision").encode()).hexdigest()
+    revision_id = sha256((revision_seed or f"{instrument_id}:{name}:revision").encode()).hexdigest()[:32]
     return PITFeatureValue(
         instrument_id=instrument_id, feature_name=name, value=Decimal(str(value)),
         unit="decimal", feature_version="fixture-v1", input_snapshot_id=snapshot,
@@ -40,7 +40,7 @@ def _sector(name, *, public_at=None, effective_at=EFFECTIVE, uncertain=False):
         public_available_at=public_at or EFFECTIVE - timedelta(hours=2),
         system_ingested_at=EFFECTIVE - timedelta(hours=1),
         source_id="sector-fixture", source_hash=digest,
-        revision_id=sha256(f"sector-revision:{name}".encode()).hexdigest(),
+        revision_id=sha256(f"sector-revision:{name}".encode()).hexdigest()[:32],
         availability_uncertain=uncertain,
     )
 
