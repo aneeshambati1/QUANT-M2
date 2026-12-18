@@ -192,6 +192,15 @@ class TestPortfolioHardCaps:
         assert buy.target_weight <= Decimal("0.05")
         assert result.total_deployed_weight <= Decimal("0.25")
 
+    def test_extreme_decimal_edge_cannot_overflow_float_score(self):
+        sig = _sig("X", edge="1e10000")
+        alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
+        with pytest.raises(ValueError, match="non-finite estimated edge"):
+            alloc.optimize(
+                [sig], [], _ms(MarketRegime.TRENDING_UP),
+                prices={"X": Decimal("100")},
+            )
+
     def test_missing_incumbent_mark_fails_closed(self):
         existing_id = UUID(int=1001)
         alloc = RegimeAwareAllocator(
