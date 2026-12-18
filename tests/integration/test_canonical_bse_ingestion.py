@@ -173,6 +173,37 @@ def test_current_bse_udiff_file_ingests_to_canonical_pit_store(tmp_path, service
     assert int(row[7]) == 868
 
 
+def test_bse_udiff_file_with_missing_row_date_is_quarantined(tmp_path, service):
+    store, pipeline = service
+    directory = tmp_path / "bse"
+    directory.mkdir()
+    filename = "BhavCopy_BSE_CM_0_0_0_20261218_F_0000.CSV"
+    invalid_row = BSE_UDIFF_ROW.replace("2026-12-18", "")
+    (directory / filename).write_text(
+        BSE_UDIFF_HEADER + invalid_row,
+        encoding="utf-8",
+    )
+
+    result = pipeline.ingest_bse_directory(
+        directory,
+        date(2026, 12, 18),
+        date(2026, 12, 18),
+        permission_cutoff=PERMISSION_CUTOFF,
+    )
+
+    assert len(result) == 1
+    assert result[0].quarantined
+    assert result[0].observations == 0
+    assert result[0].rows_persisted == 0
+    assert result[0].parse_errors == 1
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_eod_ohlcv_raw WHERE exchange='BSE'"
+    ).fetchone()[0] == 0
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_data_quality_issues WHERE category='invalid_internal_date'"
+    ).fetchone()[0] == 1
+
+
 def test_bse_udiff_download_output_flows_into_canonical_pit_store(tmp_path, service, monkeypatch):
     from quant_next.truth.providers.bse_downloader import BSEUDiffArchiveDownloader
 
