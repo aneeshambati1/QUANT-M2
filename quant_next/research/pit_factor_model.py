@@ -88,9 +88,6 @@ def default_factor_groups() -> tuple[FactorGroupSpec, ...]:
             FactorFeatureSpec("momentum_12_1", 1, Decimal("1")),
             FactorFeatureSpec("price_vs_sma_50", 1, Decimal("0.5")),
         )),
-        FactorGroupSpec("short_term_reversal", Decimal("1"), (
-            FactorFeatureSpec("short_term_reversal_1m", 1),
-        )),
         FactorGroupSpec("quality", Decimal("1"), (
             FactorFeatureSpec("return_on_equity", 1),
             FactorFeatureSpec("return_on_invested_capital", 1),
