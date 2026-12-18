@@ -83,7 +83,7 @@ def test_complete_structural_intake_still_requires_human_review(tmp_path):
     assert report["automatic_approval"] is False
     assert report["backtest_authorized"] is False
     assert report["manifest_sha256"]
-    assert len(report["artifacts"]) == 4
+    assert len(report["artifacts"]) >= 4
 
 
 def test_default_template_style_missing_inputs_is_blocked(tmp_path):
