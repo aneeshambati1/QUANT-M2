@@ -210,14 +210,18 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
             decision_date=decision_date if market_state is not None else None,
             routes=self._strategy_routes,
         )
-        routed_signals = (
+        selected_family_signals = (
             tuple(
                 signal for signal in signals
-                if signal.family_name == route.family_name
+                if route.family_name is not None
+                and signal.family_name == route.family_name
             )
-            if route.allow_new_entries and route.family_name is not None
+            if route.family_name is not None
             else ()
         )
+        # Watch-only routes retain their observed signal count for audit, but
+        # do not pass these signals into candidate scoring or allocation.
+        routed_signals = selected_family_signals if route.allow_new_entries else ()
         regime_cfg = self._get_regime_config(market_state)
         max_positions = (
             regime_cfg.max_positions_override
@@ -430,6 +434,10 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
             "n_unique_candidates": len(scored),
             "n_duplicate_signals_suppressed": len(duplicate_candidates),
             "n_signals_before_route": len(signals),
+            "n_selected_family_signals": len(selected_family_signals),
+            "n_signals_observed_only": (
+                len(selected_family_signals) if not route.allow_new_entries else 0
+            ),
             "n_signals_after_route": len(routed_signals),
             "selected_strategy_family": route.family_name or "none",
             "strategy_route_action": "allocate" if route.allow_new_entries else "hold_only",
