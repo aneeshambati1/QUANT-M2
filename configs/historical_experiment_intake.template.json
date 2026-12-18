@@ -42,7 +42,8 @@
       "reviewed_by": "REQUIRED",
       "reviewed_at": "ISO-8601_WITH_TIMEZONE",
       "valid_from": "ISO-8601_WITH_TIMEZONE",
-      "valid_to": null
+      "valid_to": null,
+      "licence_document_path": "evidence/licence-agreement.pdf"
     }
   ],
   "datasets": {
