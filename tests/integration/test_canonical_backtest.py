@@ -740,8 +740,8 @@ def test_canonical_backtest_active_uptrend_route_opens_momentum_candidate(tmp_pa
     pre_registration = BacktestPreRegistration(
         minimum_net_excess_return=Decimal("-0.99"),
         maximum_drawdown=Decimal("1"),
-        trial_budget=1,
-        kill_rule="Stop if the single preregistered paper trial violates the excess-return floor or drawdown maximum.",
+        trial_budget=2,
+        kill_rule="Stop if either preregistered paper trial violates the excess-return floor or drawdown maximum.",
     )
     try:
         report = CanonicalEngineBacktester(
@@ -751,18 +751,17 @@ def test_canonical_backtest_active_uptrend_route_opens_momentum_candidate(tmp_pa
             execution_journal_dir=tmp_path / "journals",
         ).run_grid(
             (session,),
-            aum_levels=(Decimal("1000000"),),
+            aum_levels=(Decimal("1000000"), Decimal("2000000")),
             cost_multipliers=(Decimal("1"),),
             manifest=manifest,
             pre_registration=pre_registration,
         )
         assert report.failures == ()
-        assert report.trial_count == 1
-        result = report.results[0]
-        assert result.orders_submitted >= 1
-        assert result.fills >= 1
-        assert Path(result.execution_journal_ref).exists()
+        assert report.trial_count == 2
+        assert all(result.orders_submitted >= 1 for result in report.results)
+        assert all(result.fills >= 1 for result in report.results)
+        assert all(Path(result.execution_journal_ref).exists() for result in report.results)
         assert session.strategy_entry_eligible_security_ids == (security_id,)
-        assert ledger.total_trials() == 1
+        assert ledger.total_trials() == 2
     finally:
         ledger.close()
