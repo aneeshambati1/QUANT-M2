@@ -210,6 +210,187 @@ class TestRiskAuthority:
         # Should fail buying power check
         assert not auth.authorized or auth.approved_quantity < Decimal('1000')
 
+    def test_cash_reserve_includes_proposed_buy_value(self):
+        """The hard cash floor applies after the proposed order, not before it."""
+        limit = RiskLimit(
+            limit_id=uuid4(),
+            limit_type=LimitType.CASH_RESERVE,
+            threshold=Decimal("0.05"),
+            severity=LimitSeverity.HARD,
+            scope="portfolio",
+        )
+        cash = CashLedger(initial_balance=Decimal("100000"))
+        lots = TaxLotLedger()
+        authority = RiskAuthority(
+            lots, cash, NAVCalculator(cash, lots), initial_limits=[limit]
+        )
+        security_id = uuid4()
+        order = OrderState(
+            order_id=uuid4(),
+            security_id=security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            original_quantity=Decimal("960"),
+            remaining_quantity=Decimal("960"),
+            status=OrderStatus.SUBMITTED,
+            last_event_sequence=1,
+        )
+
+        auth = authority.authorize_order(order, Decimal("100"))
+
+        assert not auth.authorized
+        assert "cash reserve" in auth.reason.lower()
+
+    def test_pending_buys_reduce_available_cash_before_new_authorization(self):
+        """Two unfilled buys cannot independently consume the same cash."""
+        limit = RiskLimit(
+            limit_id=uuid4(),
+            limit_type=LimitType.CASH_RESERVE,
+            threshold=Decimal("0.05"),
+            severity=LimitSeverity.HARD,
+            scope="portfolio",
+        )
+        cash = CashLedger(initial_balance=Decimal("100000"))
+        lots = TaxLotLedger()
+        authority = RiskAuthority(
+            lots, cash, NAVCalculator(cash, lots), initial_limits=[limit]
+        )
+        pending_security = uuid4()
+        pending = OrderState(
+            order_id=uuid4(),
+            security_id=pending_security,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            original_quantity=Decimal("900"),
+            remaining_quantity=Decimal("900"),
+            status=OrderStatus.SUBMITTED,
+            last_event_sequence=1,
+        )
+
+        class PendingOrderManager:
+            def get_active_orders(self):
+                return [pending]
+
+            def get_pending_buy_quantity(self, security_id, exclude_order_id=None):
+                if security_id == pending.security_id and exclude_order_id != pending.order_id:
+                    return pending.remaining_quantity
+                return Decimal("0")
+
+        authority.order_manager = PendingOrderManager()
+        new_order = OrderState(
+            order_id=uuid4(),
+            security_id=uuid4(),
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            original_quantity=Decimal("100"),
+            remaining_quantity=Decimal("100"),
+            status=OrderStatus.SUBMITTED,
+            last_event_sequence=1,
+        )
+
+        auth = authority.authorize_order(
+            new_order,
+            Decimal("100"),
+            security_prices={pending_security: Decimal("100")},
+        )
+
+        assert not auth.authorized
+        assert "cash reserve" in auth.reason.lower() or "buying power" in auth.reason.lower()
+
+    def test_gross_exposure_limit_is_independently_enforced(self):
+        """Gross exposure includes holdings plus the proposed order."""
+        limit = RiskLimit(
+            limit_id=uuid4(),
+            limit_type=LimitType.GROSS_EXPOSURE,
+            threshold=Decimal("0.20"),
+            severity=LimitSeverity.HARD,
+            scope="portfolio",
+        )
+        cash = CashLedger(initial_balance=Decimal("1000"))
+        lots = TaxLotLedger()
+        held_security = uuid4()
+        new_security = uuid4()
+        lots.acquire(
+            security_id=held_security,
+            acquisition_date=date.today(),
+            price=Decimal("100"),
+            quantity=Decimal("1"),
+        )
+        authority = RiskAuthority(
+            lots, cash, NAVCalculator(cash, lots), initial_limits=[limit]
+        )
+        order = OrderState(
+            order_id=uuid4(),
+            security_id=new_security,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            original_quantity=Decimal("2"),
+            remaining_quantity=Decimal("2"),
+            status=OrderStatus.SUBMITTED,
+            last_event_sequence=1,
+        )
+
+        auth = authority.authorize_order(
+            order,
+            Decimal("100"),
+            security_prices={
+                held_security: Decimal("100"),
+                new_security: Decimal("100"),
+            },
+        )
+
+        assert not auth.authorized
+        assert "gross exposure" in auth.reason.lower()
+
+    def test_sector_concentration_is_independently_enforced(self):
+        """Same-sector holdings plus a new order cannot exceed the hard sector cap."""
+        limit = RiskLimit(
+            limit_id=uuid4(),
+            limit_type=LimitType.SECTOR_CONCENTRATION,
+            threshold=Decimal("0.15"),
+            severity=LimitSeverity.HARD,
+            scope="sector",
+        )
+        cash = CashLedger(initial_balance=Decimal("1000"))
+        lots = TaxLotLedger()
+        held_security = uuid4()
+        new_security = uuid4()
+        lots.acquire(
+            security_id=held_security,
+            acquisition_date=date.today(),
+            price=Decimal("100"),
+            quantity=Decimal("1"),
+        )
+        authority = RiskAuthority(
+            lots, cash, NAVCalculator(cash, lots), initial_limits=[limit]
+        )
+        order = OrderState(
+            order_id=uuid4(),
+            security_id=new_security,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            original_quantity=Decimal("1"),
+            remaining_quantity=Decimal("1"),
+            status=OrderStatus.SUBMITTED,
+            last_event_sequence=1,
+        )
+
+        auth = authority.authorize_order(
+            order,
+            Decimal("100"),
+            security_prices={
+                held_security: Decimal("100"),
+                new_security: Decimal("100"),
+            },
+            sector_by_security={
+                held_security: "INDUSTRIALS",
+                new_security: "INDUSTRIALS",
+            },
+        )
+
+        assert not auth.authorized
+        assert "sector" in auth.reason.lower()
+
 
 class TestRiskAuthorityEventIdentity:
     """Regression tests: every risk event gets a distinct random UUID."""
