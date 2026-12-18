@@ -436,6 +436,24 @@ class PITCrossSectionalFactorRanker:
         by_id = {row.instrument_id: row for row in rows if isinstance(row, PITFactorObservation)}
         if len(by_id) != len(rows):
             raise TypeError("observations must contain unique PITFactorObservation values")
+        try:
+            temporal_mode = TemporalMode(result.report.temporal_mode)
+        except (TypeError, ValueError) as exc:
+            raise PITFactorInputRejected("factor result has an unsupported temporal mode") from exc
+        # Recompute the complete ranking before persistence. This binds the
+        # result to the exact observation set, PIT clocks, sector revisions,
+        # and factor methodology; a caller cannot pair old scores with new
+        # observations merely because the instrument IDs still match.
+        verified_result = self.rank(
+            rows,
+            effective_cutoff=result.report.effective_cutoff,
+            knowledge_cutoff=result.report.knowledge_cutoff,
+            mode=temporal_mode,
+        )
+        if verified_result != result:
+            raise PITFactorInputRejected(
+                "factor result does not match the supplied PIT observations and current ranker configuration"
+            )
         score_ids = {score.instrument_id for score in result.scores}
         if not score_ids or not score_ids.issubset(by_id):
             raise ValueError("every scored instrument must exist in the supplied observations")
