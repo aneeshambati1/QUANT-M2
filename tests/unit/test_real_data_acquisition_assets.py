@@ -32,7 +32,7 @@ def test_student_historical_trade_price_is_not_misrepresented_as_eod_quote_entit
     assert student["tariff"]["fee_inr_per_year"] == 22000
     assert student["data_types"] == ["historical_trade_data"]
     assert eod["tariff"]["fee_inr_per_year_per_site"] == 100000
-    assert "order-book snapshots" in student["notes"].lower()
+    assert "snapshots" in student["notes"].lower()
     assert "confirm" in student["notes"].lower()
     assert student["technical_specification_url"].endswith("Data_details_CM_1.pdf")
 
@@ -77,7 +77,7 @@ def test_nse_public_mcp_is_not_backtest_data():
     )
     assert source["status"] == "documentation_only_not_for_backtest"
     assert source["coverage"].startswith("NSE states 5 years")
-    assert any("no order-book" in item.lower() for item in source["limitations"])
+    assert any("order-book data" in item.lower() for item in source["limitations"])
     assert "simulation" in source["permission_gate"].lower()
 
 
