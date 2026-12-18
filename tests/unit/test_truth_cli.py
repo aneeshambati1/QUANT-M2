@@ -799,7 +799,7 @@ def test_download_nse_range_cli_requires_attestation_and_emits_archive_hashes(tm
     _register_source(store_dir, "fixture:nse-eod", "eod_ohlcv")
     rc = main(common + ["--confirm-public-report-use"])
     assert rc == 2
-    assert "not registered for data type" in capsys.readouterr().err
+    assert "no source permission revision" in capsys.readouterr().err
     assert "sessions" not in captured
 
     _register_source(store_dir, "fixture:nse-calendar", "exchange_calendar")
