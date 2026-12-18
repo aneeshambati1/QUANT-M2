@@ -16,25 +16,26 @@ This register separates code that exists from evidence that has actually been co
 
 ## Current verified baseline
 
-The PR #7 follow-up branch head `d0ba3ac3047a0d0183a3c3be56f1de90028378c3` passed [GitHub Actions run 50342459937](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50342459937) on 18 December 2026. The exact pushed branch head completed:
-- Full regression suite: **2,099 passed on each of Python 3.10, 3.11, 3.12 and 3.13**.
+The current PR #7 head `b946352d191d5f3118f4041af4b01525860d84dd` passed [GitHub Actions run 50343221427](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50343221427) on 18 December 2026:
+- Full regression suite: **2,103 passed on each of Python 3.10, 3.11, 3.12 and 3.13**.
 - Critical risk/execution suite: **95 passed**.
-- No failed or skipped tests were reported in these five jobs.
+- All five jobs completed successfully; no failed tests were reported.
 
-This CI evidence covers the PR #6 application code at base commit `239a73ff43e6d404e932424b041f71d3bc186374` plus PR #7's CI changes. The Python support matrix matches `requires-python = ">=3.10"`. Test success is engineering evidence only; it does not establish real-data coverage, forecast quality, profitability or live readiness.
+The added `tests/unit/test_github_workflow_contracts.py` contributes four checks for the private-repository paper-state guard, limited workflow token permissions, bounded artifact retention, stacked-PR CI triggers and supported Python matrix, and current action majors. The exact-head run validates those checks along with the PR #6 application code inherited through the branch stack.
 
-PR #7 also upgrades the repository's GitHub Actions to current Node 24-compatible major releases: checkout v7, setup-python v7, github-script v9, download-artifact v8 and upload-artifact v7. The exact-head run above validates the updated CI workflow and all four Python versions. The previously observed Node 20 deprecation warning no longer appeared in the completed jobs.
+PR #7 upgrades GitHub Actions to Node 24-compatible major releases: checkout v7, setup-python v7, github-script v9, download-artifact v8 and upload-artifact v7. The current exact-head run completed without the previously observed Node 20 deprecation warnings.
 
-The paper workflow now has a fail-closed prerequisite: it exits before checkout unless the GitHub repository is private. This is necessary because the workflow uploads the SQLite execution journal, runtime manifest and reports as Actions artifacts; GitHub documents that repository readers can download artifacts. The same requirement is documented in `docs/operations/paper-bot-runbook.md`. The repository is still **public**; no visibility change was made. The available workflow-dispatch history contained no prior paper-account run, so there was no state artifact to migrate or remove.
+The paper workflow now has a fail-closed prerequisite: it exits before checkout unless the GitHub repository is private. This protects the SQLite execution journal, runtime manifest and session reports uploaded as Actions artifacts. The operator runbook documents the same requirement. The repository is still **public**; no visibility change was made. The available workflow-dispatch history contains no paper-account runs, so there was no paper-state artifact to migrate or remove.
 
 ## Repository state at this review
 
-- PR #6 remains open and draft, based on `build/historical-simulation-readiness`; its head is `build/quant-m2-completion-engineering-2026-12-18`.
-- PR #7 remains open and draft, based on the PR #6 completion-engineering branch; it has not been merged.
+- PRs #1–#7 remain open and draft; none has been merged.
+- The PR stack is linear: #1 targets `main`; #2 targets #1's head branch; #3 targets #2's head; #4 targets #3's head; #5 targets #4's head; #6 targets #5's head; and #7 targets #6's completion-engineering branch.
+- PR #6 head is `239a73ff43e6d404e932424b041f71d3bc186374`; PR #7 head is `b946352d191d5f3118f4041af4b01525860d84dd`.
+- PR #7 branch is `build/quant-m2-ci-compat-dependabot-2026-12-18`; its base is `build/quant-m2-completion-engineering-2026-12-18`.
 - The default branch `main` is unchanged.
-- The compatibility/dependency follow-up branch is `build/quant-m2-ci-compat-dependabot-2026-12-18`.
-- No PR in the current seven-PR stack has been merged; keep the dependency sequence intact until the full stack receives code review and integration validation.
 - Dependabot weekly updates are configured for Python dependencies and GitHub Actions. These are automated proposals, not automatic dependency approval or deployment.
+- Keep the stacked PR sequence intact until the full stack receives code review and integration validation. Do not merge the child PR directly into `main` out of order.
 
 ## Workstream register
 
@@ -53,7 +54,7 @@ The paper workflow now has a fail-closed prerequisite: it exits before checkout 
 | W10 | Strategy research and promotion | Partial | Family-by-family pre-registered experiments, baselines/ablations/placebos, net returns, capacity, DSR/PBO/SPA, sealed holdout and independent review. |
 | W11 | Operational reliability | Partial | `quant-m2-state-backup create/verify/restore` provides SHA-256 inventory, SQLite-consistent backup, archive verification and restore to a new directory only. It is not encryption or broker reconciliation. Still requires encrypted off-host storage, scheduled backups, a tested restore/reconciliation drill, feed monitoring, incident runbooks and prospective paper evidence. |
 | W12 | Bounded AI research | Partial | Filing/news archive with clocks and source spans, issuer/entity resolution, conflict handling, prompt/model provenance and verified advisory-only influence. |
-| W13 | Repository CI and paper artifact privacy | Implemented / operator gate | Python 3.10–3.13 full-suite matrix and critical risk/execution workflow pass on the current PR #7 head; weekly Dependabot is configured. Node 24-compatible Actions are pinned by major version. Paper workflow now refuses public repositories before checkout because it stores SQLite state and reports as Actions artifacts. Operator must change repository visibility to private before paper execution; no visibility change or paper dispatch was performed here. |
+| W13 | Repository CI and paper artifact privacy | Implemented / operator gate | Exact PR #7 head run 50343221427 passed 2,103 tests on each of Python 3.10–3.13 plus 95 critical risk/execution tests, including four workflow-contract tests. Weekly Dependabot is configured. Node 24-compatible Actions are pinned by major version. Paper workflow refuses public repositories before checkout because it stores SQLite state and reports as Actions artifacts. Operator must change repository visibility to private before paper execution; no visibility change or paper dispatch was performed here. |
 
 The security-master intake path now includes a permission-checked local CSV importer, full-batch transactional persistence and an as-of-date PIT universe export. These commands enforce structural/source-registry gates but do not make an operator-supplied file complete, legally usable, or independently verified. See `docs/operations/eod-data-ingestion.md` for schema and command examples.\n\nThe PIT market-input chain now also has permission-gated imports for timestamped historical quotes (including optional bid/ask sizes and separately permitted ADV), instrument/session execution restrictions, effective-dated issuer-sector history, a complete aligned asset-return/cash-return panel with a `VERIFIED_OFFICIAL` exchange calendar, and separate NIFTY 500 TRI/investable-universe benchmark return series. `enrich-pit-market-input` joins the applicable PIT quote, restriction, issuer-sector and benchmark revisions at the exact decision cutoff and optionally attaches the return panel. All outputs preserve source/permission/revision provenance and reject incomplete session coverage rather than fabricating missing observations. These are ingestion contracts only: no vendor files, licences or completeness certifications have yet been supplied.
 
