@@ -186,6 +186,42 @@ def test_paper_bot_optimizes_and_submits_risk_authorized_target_order():
     assert result.settlement.orders_filled == 0
 
 
+def test_explicit_empty_strategy_entry_universe_keeps_bot_in_cash():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+
+    result = bot.run_cycle(
+        as_of=as_of,
+        quotes=(quote,),
+        forecasts=(forecast,),
+        return_panel=panel,
+        sector_by_security={security_id: "TECH"},
+        entry_eligible_security_ids=(),
+    )
+
+    assert result.optimization.allocations == ()
+    assert result.cash_weight == Decimal("1")
+    assert result.submitted_order_count == 0
+    assert engine.portfolio.order_manager.get_active_orders() == []
+
+
+def test_strategy_entry_universe_rejects_unknown_instruments_before_engine_mutation():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+
+    with pytest.raises(PaperBotCycleRejected, match="within the complete PIT quote/forecast universe"):
+        bot.run_cycle(
+            as_of=as_of,
+            quotes=(quote,),
+            forecasts=(forecast,),
+            return_panel=panel,
+            sector_by_security={security_id: "TECH"},
+            entry_eligible_security_ids=(uuid4(),),
+        )
+    assert engine._current_date is None
+    assert engine.portfolio.order_manager.get_active_orders() == []
+
+
 def test_paper_bot_stays_in_cash_when_joint_scenarios_underperform_cash():
     security_id, as_of, panel, quote, forecast, engine, config = _setup(positive=False)
     bot = PaperTradingBot(engine, config)
