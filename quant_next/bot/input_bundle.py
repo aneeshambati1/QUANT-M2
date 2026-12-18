@@ -163,6 +163,34 @@ def _parse_market_restrictions(raw: Any, label: str) -> MarketExecutionRestricti
     except (TypeError, ValueError) as exc:
         raise PaperBundleError(f"{label}: {exc}") from exc
 
+def _validate_market_restrictions_cutoff(
+    restrictions: MarketExecutionRestrictions,
+    decision_cutoff: datetime,
+    label: str,
+) -> None:
+    """Reject restriction evidence that was not knowable at the decision cutoff."""
+    if not isinstance(restrictions, MarketExecutionRestrictions):
+        raise PaperBundleError(f"{label} must be a MarketExecutionRestrictions value")
+    if (
+        not isinstance(decision_cutoff, datetime)
+        or decision_cutoff.tzinfo is None
+        or decision_cutoff.utcoffset() is None
+    ):
+        raise PaperBundleError("decision cutoff must be timezone-aware")
+    if restrictions.trade_date != decision_cutoff.date():
+        raise PaperBundleError(
+            f"{label}.trade_date must match the decision session"
+        )
+    if restrictions.public_available_at > decision_cutoff:
+        raise PaperBundleError(
+            f"{label}.public_available_at exceeds the decision cutoff"
+        )
+    if restrictions.system_ingested_at > decision_cutoff:
+        raise PaperBundleError(
+            f"{label}.system_ingested_at exceeds the decision cutoff"
+        )
+
+
 def _parse_quote(raw: Any, index: int) -> PaperMarketQuote:
     label = f"quotes[{index}]"
     obj = _mapping(raw, label)
@@ -445,6 +473,13 @@ def parse_paper_cycle_bundle(raw: Any) -> PaperCycleBundle:
         _parse_quote(item, i)
         for i, item in enumerate(_list(_required(obj, "quotes", "bundle"), "bundle.quotes"))
     )
+    for index, quote in enumerate(quotes):
+        if quote.market_restrictions is not None:
+            _validate_market_restrictions_cutoff(
+                quote.market_restrictions,
+                as_of,
+                f"quotes[{index}].market_restrictions",
+            )
     forecasts = tuple(
         _parse_forecast(item, i)
         for i, item in enumerate(_list(_required(obj, "forecasts", "bundle"), "bundle.forecasts"))
