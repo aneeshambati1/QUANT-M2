@@ -135,17 +135,28 @@ The vendor will be evaluated on:
 
 Lowest price or longest advertised history will not automatically win. A source is accepted only after sample reconciliation, coverage audit, documented licence approval and successful ingestion tests.
 
-## 8. Initial provider contact routes
+## 8. Current official contact routes verified on 18 December 2026
 
-These are official contact paths found on provider pages; confirm them before sending.
+The following are published organizational channels checked against the provider/exchange pages on 18 December 2026. They are contact routes only, not vendor approval or licence evidence.
 
-- **NSE Data & Analytics:** [EOD/historical data subscriptions](https://www.nse.in/market-data/eod-historical-data-subscription) and [data subscription fees](https://www.nse.in/market-data/data-subscription-fees).
-- **NSE corporate data:** [Corporate Data and EOD Corporate Announcement subscriptions](https://www.nseindia.in/static/market-data/corporate-data-subscription); request the exact historic filing, timestamp and backtest-use scope separately from EOD OHLCV.
-- **BSE Data Services:** [market-data products](https://www.bseindia.com/marketdata-products); business enquiries `datafeed.sales@bseindia.com`; [research/analysis data-seeking form](https://www.bseindia.com/downloads1/Data_seeking_Purpose_Research.pdf).
-  - Direct API/data delivery portal: [BSE Self Data Feed](https://marketdata.bseindia.com/). Registration, KYC, plan selection and a pricing/agreement step are required; selected feeds advertise limited trial access. Request the current quote and full sample/coverage matrix.
-- **Accelpix:** [sales and bulk-ID enquiry](https://accelpix.com/contact/#sales), `sales@accelpix.com`; their public contact page asks bulk customers to state IDs/seats, segments, symbol count and whether use is own desk, team or onward customer use.
-- **EODData:** [historical EOD products and exchange tariff](https://www.eoddata.com/products/historicaldata.aspx); request confirmation of exactly what the NSE 5–30-year package contains, since symbol pages also expose per-security purchase links.
-- **TrueData:** [Market Data API](https://www.truedata.in/products/marketdataapi), `contact@truedata.in` for partnering and `support@truedata.in` for technical/billing queries.
-- **Accord Fintech / ACE Datafeed:** [market data feed](https://www.accordfintech.com/market-data-feed), [enquiry form](https://www.accordfintech.com/enquiry), `info@accordfintech.com`.
+| Provider | Published contact | Verification source | Enquiry route / notes |
+|---|---|---|---|
+| **NSE Data & Analytics** | `marketdata@nse.co.in` | [NSE data subscription fees](https://www.nse.in/market-data/data-subscription-fees) | Ask the market-data team for the exact historical EOD, master, corporate-data and benchmark products. Product scope and exact contract terms must be confirmed in writing. |
+| **BSE Data Services** | `datafeed.sales@bseindia.com` | [BSE Market Data Products](https://www.bseindia.com/marketdata-products) | Use the sales address for a bulk data quote. The [BSE Self Data Feed portal](https://marketdata.bseindia.com/) is a separate registration/KYC/subscription route. |
+| **EODData** | `sales@eoddata.com` | [EODData Contact Us](https://www.eoddata.com/about/contact.aspx) | Request exact NSE exchange-package contents, all-symbol vs per-symbol scope, inactive/delisted history, and bulk/server-side licence terms. |
+| **Accelpix** | `support@accelpix.com` | [Accelpix Contact](https://accelpix.com/contact/) | The public contact page routes enquiries by purpose and exposes a **Sales & bulk IDs** route; it does not publish a separate sales mailbox. Ask the support inbox to route the enquiry, or use the sales/bulk-ID option on the contact page. **Important:** published Pix Connect plans are described as personal, non-commercial use. QUANT-M2 must obtain a separate written commercial/institutional licence before treating any plan as eligible for server-side research, backtesting or client-facing use. |
+| **TrueData** | `contact@truedata.in` | [TrueData Contact](https://www.truedata.in/information/contact) | Ask for the institutional/API team and exact historical backfill scope. The published contact page also lists `support@truedata.in` for support. Confirm internal-use vs commercial/client-work rights separately. |
+| **Accord Fintech / ACE Datafeed** | `info@accordfintech.com` | [Accord Contact Us](https://www.accordfintech.com/contact-us) | Ask to route the enquiry to ACE Datafeed sales. The official [ACE Datafeed product page](https://www.accordfintech.com/market-data-feed) describes product capability; it does not by itself prove historical completeness or licence scope. |
 
-No enquiry has been sent and no subscription or API credential has been purchased or configured.
+### 8.1 Contact and licensing safeguards
+
+- These contacts were collected from official exchange/vendor pages; they are not private employee addresses.
+- An email address or public price page does not establish that a data product is licensed for QUANT-M2's intended use.
+- Obtain a written response covering server-side ingestion, persistent storage, ML training, backtesting, walk-forward validation, paper/shadow use, cloud/VPS deployment and future client-portfolio analytics separately.
+- Do not send API secrets, broker credentials, identity documents or payment details by email.
+- Do not sign up for a retail plan or initiate a payment merely to obtain a sample. Request the sample and exact licence first.
+- No vendor enquiry, subscription, account registration, KYC process or contract is initiated by this document.
+
+### 8.2 Outreach status
+
+Draft enquiries were prepared for NSE Data & Analytics, BSE Data Services, EODData, Accelpix, TrueData and Accord Fintech. **All remain unsent Gmail drafts.** Their status is tracked in `vendor-outreach-tracker.md`; a draft is not a vendor enquiry and creates no external commitment.
