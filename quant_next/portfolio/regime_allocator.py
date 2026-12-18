@@ -499,16 +499,24 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
                            else str(sig.expected_horizon))
             holding_days = self.HORIZON_DAYS.get(horizon_key, 60)
 
-            denom = vol * math.sqrt(holding_days / 252.0) if vol > 0 else 1.0
-            raw_score = edge / denom if denom > 0 else 0.0
+            if not math.isfinite(edge):
+                raise ValueError(f"non-finite estimated edge for signal {sig.signal_id}")
+            if not math.isfinite(vol) or vol <= 0:
+                raise ValueError(f"invalid volatility estimate for signal {sig.signal_id}")
+            if isinstance(holding_days, bool) or not isinstance(holding_days, int) or holding_days <= 0:
+                raise ValueError(f"invalid holding horizon for signal {sig.signal_id}")
+
+            denom = vol * math.sqrt(holding_days / 252.0)
+            raw_score = edge / denom
             cost_drag = float(self.COST_BPS_BASELINE) / 10000.0
             net_score = raw_score - cost_drag
-
             strength_bonus = 0.02 if sig.signal_strength == SignalStrength.STRONG else 0.0
             net_score += strength_bonus
 
             family_mult = regime_cfg.family_weight_multiplier.get(sig.family_name, 1.0)
             net_score *= family_mult
+            if not math.isfinite(raw_score) or not math.isfinite(net_score):
+                raise ValueError(f"non-finite regime score for signal {sig.signal_id}")
 
             candidates.append({
                 "signal": sig, "symbol": sym, "score": net_score,
