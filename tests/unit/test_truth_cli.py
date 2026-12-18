@@ -1580,9 +1580,11 @@ def _prepare_market_input_enrichment_store(store_dir, *, include_restriction=Tru
     security_source = "fixture:enrich-security-master"
     sector_source = "fixture:enrich-sector"
     restriction_source = "fixture:enrich-restrictions"
+    quote_source = "fixture:enrich-quotes"
     _register_backtest_source(store, security_source, "security_master")
     _register_backtest_source(store, sector_source, "sector_classification")
     _register_backtest_source(store, restriction_source, "market_restrictions")
+    _register_backtest_source(store, quote_source, "historical_quotes")
 
     instrument_id = uuid4()
     master = PITSecurityMaster(store)
@@ -1611,6 +1613,30 @@ def _prepare_market_input_enrichment_store(store_dir, *, include_restriction=Tru
         availability_uncertain=False,
     )
     store.close()
+
+    quotes_csv = store_dir.parent / "enrichment-quotes.csv"
+    quotes_csv.write_text(
+        "instrument_id,exchange,symbol,timestamp,last_price,bid,ask,volume,volatility,"
+        "tick_size,source_ref,public_available_at,system_ingested_at,bid_size,ask_size\\n"
+        f"{instrument_id},NSE,ENRICHTEST,2026-12-17T15:29:00+05:30,100,99,101,"
+        "10000,0.02,0.05,exchange:quote-enrich,2026-12-17T15:29:00+05:30,"
+        "2026-12-17T15:29:01+05:30,500,600\\n",
+        encoding="utf-8",
+    )
+    quote_rc = main([
+        "ingest-historical-quotes",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--quotes-csv", str(quotes_csv),
+        "--source-id", quote_source,
+        "--start-date", "2026-12-17",
+        "--end-date", "2026-12-17",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(store_dir.parent / "quote-import.json"),
+    ])
+    assert quote_rc == 0
 
     if include_restriction:
         restrictions_csv = store_dir.parent / "enrichment-restrictions.csv"
@@ -1674,6 +1700,12 @@ def test_enrich_pit_market_input_attaches_decision_time_restrictions_and_issuer_
     assert input_file.read_text(encoding="utf-8").find('"market_restrictions"') == -1
     enriched = json.loads(output_file.read_text(encoding="utf-8"))
     quote = enriched["paper_cycle"]["quotes"][0]
+    assert quote["timestamp"] == "2026-12-17T15:29:00+05:30"
+    assert quote["last_price"] == "100"
+    assert quote["bid"] == "99"
+    assert quote["ask"] == "101"
+    assert quote["bid_size"] == "500"
+    assert quote["ask_size"] == "600"
     assert quote["market_restrictions"]["market_status"] == "OPEN"
     assert quote["market_restrictions"]["buy_allowed"] is True
     assert quote["market_restrictions"]["source_ref"] == "exchange:circular-enrich"
@@ -1685,8 +1717,9 @@ def test_enrich_pit_market_input_attaches_decision_time_restrictions_and_issuer_
     assert provenance["status"] == "ENRICHED_REQUIRES_QUOTES_RETURN_PANEL_BENCHMARK_TAX_AND_COVERAGE_REVIEW"
     assert provenance["restriction_snapshot_count"] == 1
     assert provenance["sector_classification_count"] == 1
-    assert len(provenance["permission_revision_ids"]) == 3
-    assert len(provenance["source_hashes"]) == 3
+    assert len(provenance["permission_revision_ids"]) == 4
+    assert len(provenance["source_hashes"]) == 4
+    assert len(provenance["quote_revision_ids"]) == 1
     assert input_file.read_text(encoding="utf-8").find('"market_restrictions"') == -1
 
     # The enrichment command never overwrites an existing output file.
