@@ -9,7 +9,8 @@
     "exchange": "NSE",
     "timezone": "Asia/Kolkata",
     "purpose": "internal_research_backtest",
-    "sealed_holdout_start": "YYYY-MM-DD"
+    "sealed_holdout_start": "YYYY-MM-DD",
+    "permission_evaluation_at": "ISO-8601_WITH_TIMEZONE"
   },
   "calendar": {
     "source_id": "REQUIRED",
