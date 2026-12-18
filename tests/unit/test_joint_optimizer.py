@@ -52,6 +52,7 @@ class TestOptimizationBasics:
         buys = [a for a in result.allocations if a.action == "BUY"]
         assert len(buys) == 1
         assert buys[0].target_weight > 0
+        assert buys[0].target_weight <= Decimal("0.05")
         assert buys[0].marginal_score != 0
 
     def test_higher_edge_gets_higher_score(self):
@@ -251,9 +252,8 @@ class TestCashBudgetAndExistingExposure:
         )
         buys = [allocation for allocation in result.allocations if allocation.action == "BUY"]
 
-        assert len(buys) == 1
-        assert buys[0].target_weight <= Decimal("0.05")
-        assert result.total_deployed_weight <= Decimal("0.30")
+        assert buys == []  # The incumbent already consumes the 25% hard sector limit.
+        assert result.total_deployed_weight <= Decimal("0.25")
 
     def test_missing_incumbent_mark_rejects_optimization(self):
         existing_id = UUID(int=1002)
@@ -345,7 +345,7 @@ class TestSectorCorrelation:
         result = opt.optimize(sigs, [], prices={f"S{i}": Decimal("100") for i in range(10)})
         tech_weight = sum(a.target_weight for a in result.allocations
                           if a.action == "BUY" and sectors.get(a.symbol) == "TECH")
-        assert tech_weight <= Decimal("0.30")
+        assert tech_weight <= Decimal("0.25")
 
 
 class TestResultStructure:
@@ -401,6 +401,26 @@ class TestOptimizerConstructorValidation:
                 existing_positions={},
                 min_cash_reserve=Decimal("NaN"),
             )
+
+    def test_optimizer_exposure_caps_are_validated_and_customizable(self):
+        with pytest.raises(ValueError, match="max_position_weight"):
+            JointPortfolioOptimizer(
+                nav=Decimal("100"), available_cash=Decimal("100"), existing_positions={},
+                max_position_weight=Decimal("0"),
+            )
+        with pytest.raises(ValueError, match="cannot exceed"):
+            JointPortfolioOptimizer(
+                nav=Decimal("100"), available_cash=Decimal("100"), existing_positions={},
+                max_position_weight=Decimal("0.30"), max_sector_weight=Decimal("0.25"),
+            )
+        signal = _make_signal("CAP", SignalStrength.STRONG, edge="0.20")
+        optimizer = JointPortfolioOptimizer(
+            nav=Decimal("1000000"), available_cash=Decimal("1000000"), existing_positions={},
+            max_position_weight=Decimal("0.03"), max_sector_weight=Decimal("0.20"),
+        )
+        result = optimizer.optimize([signal], [], prices={"CAP": Decimal("100")})
+        buy = next(item for item in result.allocations if item.action == "BUY")
+        assert buy.target_weight <= Decimal("0.03")
 
     def test_universe_and_risk_metadata_must_be_well_typed(self):
         with pytest.raises(TypeError, match="UUID keys"):

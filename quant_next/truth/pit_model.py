@@ -118,7 +118,9 @@ def select_revision(revisions: List[PITRevision], entity_key: str, record_type: 
 
     def sort_key(r: PITRevision) -> Tuple:
         avail = r.availability_at(mode) or datetime.min.replace(tzinfo=timezone.utc)
-        return (avail, r.revision_recorded_at, r.revision_id)
+        # A later effective revision wins when availability and record clocks
+        # tie (common when a historical archive is materialized in one batch).
+        return (avail, r.revision_recorded_at, r.effective_from, r.revision_id)
 
     return max(covering, key=sort_key)
 

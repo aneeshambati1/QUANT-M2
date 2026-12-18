@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from quant_next.bot.paper_bot import PaperBotConfig, PaperMarketQuote
+from quant_next.discovery.base import DiscoverySignal, SignalStrength
 from quant_next.discovery.forecast import (
     CalibrationMetrics,
     DistributionalForecast,
@@ -17,6 +18,8 @@ from quant_next.discovery.forecast import (
 from quant_next.evaluation.experiment_manifest import ExperimentManifest
 from quant_next.evaluation.trial_ledger import SQLiteTrialLedger
 from quant_next.paper.broker import PaperBrokerConfig
+from quant_next.market_state.aggregate import AggregateMarketState, MarketRegime
+from quant_next.research.mechanism_spec import MechanismHorizon
 from quant_next.portfolio.scenario_generation import (
     HistoricalReturnObservation,
     PITHistoricalReturnPanel,
@@ -339,6 +342,213 @@ def test_canonical_engine_backtester_runs_same_paper_stack_across_aum_and_cost_b
         ledger.close()
 
 
+def _strategy_signal(security_id, family, signal_day):
+    return DiscoverySignal(
+        signal_id=uuid4(),
+        security_id=security_id,
+        family_name=family,
+        signal_date=signal_day,
+        signal_strength=SignalStrength.MODERATE,
+        thesis=f"Research candidate from {family}",
+        supporting_evidence=["PIT signal fixture"],
+        contradicting_evidence=["Synthetic integration fixture"],
+        bear_case="Signal does not guarantee a positive return.",
+        expected_horizon=MechanismHorizon.SHORT_TERM,
+        causal_entity_id="TEST",
+        raw_features={"fixture": True},
+    )
+
+
+def _aggregate_state(day, regime):
+    return AggregateMarketState(
+        as_of=day,
+        regime=regime,
+        advance_decline_ratio=0.65,
+        pct_above_50dma=0.65,
+        pct_above_200dma=0.55,
+        median_realized_vol_20d=0.20,
+        vol_regime_percentile=0.50,
+        cross_sectional_return_std_20d=0.05,
+        universe_median_return_60d=0.04,
+        n_securities=30,
+        data_quality_flag="ok",
+    )
+
+
+def _routed_session(security_id, day, regime, signals):
+    session = _runner_session(day, security_id)
+    return replace(
+        session,
+        aggregate_market_state=_aggregate_state(day, regime),
+        discovery_signals=tuple(signals),
+        aggregate_market_state_knowledge_cutoff=session.return_panel.cutoff_at,
+        aggregate_market_state_source_ref="fixture:aggregate-market-state",
+        aggregate_market_state_source_sha256="a" * 64,
+    )
+
+
+def test_canonical_session_routes_uptrend_to_momentum_signal_ids():
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1201)
+    session = _routed_session(
+        security_id,
+        day,
+        MarketRegime.TRENDING_UP,
+        (
+            _strategy_signal(security_id, "momentum_cross_sectional", day),
+            _strategy_signal(security_id, "reversal_cross_sectional", day),
+        ),
+    )
+    assert session.strategy_route.family_name == "momentum_cross_sectional"
+    assert session.strategy_entry_eligible_security_ids == (security_id,)
+    assert session.strategy_route_manifest["route_action"] == "allocate"
+    assert session.strategy_route_manifest["selected_family_signal_count"] == 1
+    assert session.strategy_route_manifest["router_version"] == "regime-strategy-router-v1"
+
+
+def test_canonical_session_observe_only_regime_produces_an_empty_entry_universe():
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1202)
+    session = _routed_session(
+        security_id,
+        day,
+        MarketRegime.HIGH_VOLATILITY,
+        (_strategy_signal(security_id, "volatility_timing", day),),
+    )
+    assert session.strategy_route.family_name == "volatility_timing"
+    assert session.strategy_route.allow_new_entries is False
+    assert session.strategy_entry_eligible_security_ids == ()
+    assert session.strategy_route_manifest["route_action"] == "observe_only"
+    assert session.strategy_route_manifest["selected_family_signal_count"] == 1
+
+
+def test_canonical_session_decision_hash_includes_regime_and_discovery_signals():
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1203)
+    signal = _strategy_signal(security_id, "momentum_cross_sectional", day)
+    original = _routed_session(
+        security_id, day, MarketRegime.TRENDING_UP, (signal,)
+    )
+    changed = replace(
+        original,
+        discovery_signals=(
+            _strategy_signal(security_id, "reversal_cross_sectional", day),
+        ),
+    )
+    assert original.decision_input_hash() != changed.decision_input_hash()
+
+
+def test_canonical_session_rejects_stale_strategy_signal():
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1204)
+    session = _runner_session(day, security_id)
+    with pytest.raises(CanonicalBacktestRejected, match="exact decision session"):
+        replace(
+            session,
+            aggregate_market_state=_aggregate_state(day, MarketRegime.TRENDING_UP),
+            discovery_signals=(
+                _strategy_signal(
+                    security_id, "momentum_cross_sectional", day - timedelta(days=1)
+                ),
+            ),
+            aggregate_market_state_knowledge_cutoff=session.return_panel.cutoff_at,
+            aggregate_market_state_source_ref="fixture:aggregate-market-state",
+            aggregate_market_state_source_sha256="a" * 64,
+        )
+
+
+def test_canonical_session_rejects_market_state_with_previous_day_knowledge_cutoff():
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1207)
+    session = _runner_session(day, security_id)
+    with pytest.raises(CanonicalBacktestRejected, match="exact as_of session"):
+        replace(
+            session,
+            aggregate_market_state=_aggregate_state(day, MarketRegime.TRENDING_UP),
+            aggregate_market_state_knowledge_cutoff=session.return_panel.cutoff_at - timedelta(days=1),
+            aggregate_market_state_source_ref="fixture:aggregate-market-state",
+            aggregate_market_state_source_sha256="a" * 64,
+        )
+
+
+def test_canonical_session_rejects_market_state_known_after_pit_panel_cutoff():
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1205)
+    session = _runner_session(day, security_id)
+    with pytest.raises(CanonicalBacktestRejected, match="newer than the PIT decision inputs"):
+        replace(
+            session,
+            aggregate_market_state=_aggregate_state(day, MarketRegime.TRENDING_UP),
+            aggregate_market_state_knowledge_cutoff=session.return_panel.cutoff_at + timedelta(minutes=1),
+            aggregate_market_state_source_ref="fixture:aggregate-market-state",
+            aggregate_market_state_source_sha256="a" * 64,
+        )
+
+
+def test_legacy_canonical_session_keeps_existing_unfiltered_forecast_path():
+    session = _runner_session(date(2025, 1, 10), UUID(int=1206))
+    assert session.strategy_route is None
+    assert session.strategy_entry_eligible_security_ids is None
+    assert session.strategy_route_manifest is None
+
+
+def test_canonical_backtest_keeps_cash_in_watch_only_volatility_regime(tmp_path):
+    from pathlib import Path
+
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1301)
+    session = _routed_session(
+        security_id,
+        day,
+        MarketRegime.HIGH_VOLATILITY,
+        (_strategy_signal(security_id, "volatility_timing", day),),
+    )
+    ledger = SQLiteTrialLedger(":memory:")
+    manifest = ExperimentManifest(
+        experiment_name="canonical-watch-only-regime-route",
+        code_version="test-commit-123",
+        data_snapshot_id="synthetic-fixture-v1",
+        hypothesis="Watch-only volatility timing must not open a directional position.",
+    )
+    manifest.config_hash = manifest.compute_hash()
+    config = PaperBotConfig(
+        scenario_count=4,
+        block_length=2,
+        minimum_history_sessions=8,
+        max_quote_age=timedelta(minutes=2),
+        max_forecast_age=timedelta(days=1),
+        max_panel_age=timedelta(days=1),
+        minimum_order_value=Decimal("0"),
+        max_participation_rate=Decimal("0.01"),
+        scenario_seed=17,
+    )
+    pre_registration = BacktestPreRegistration(
+        minimum_net_excess_return=Decimal("-0.99"),
+        maximum_drawdown=Decimal("1"),
+        trial_budget=6,
+        kill_rule="Stop on the preregistered excess-return or drawdown boundary.",
+    )
+    try:
+        report = CanonicalEngineBacktester(
+            trial_ledger=ledger,
+            bot_config=config,
+            execution_journal_dir=tmp_path / "journals",
+        ).run_grid(
+            (session,),
+            aum_levels=(Decimal("1000000"), Decimal("2000000")),
+            cost_multipliers=(Decimal("1"), Decimal("2"), Decimal("3")),
+            manifest=manifest,
+            pre_registration=pre_registration,
+        )
+        assert report.failures == ()
+        assert report.trial_count == 6
+        assert all(result.orders_submitted == 0 for result in report.results)
+        assert all(result.fills == 0 for result in report.results)
+        assert all(Path(result.execution_journal_ref).exists() for result in report.results)
+    finally:
+        ledger.close()
+
+
 def test_session_decision_hash_ignores_post_decision_archive_metadata():
     session = _runner_session(date(2025, 1, 10), UUID(int=202))
     later_archive_metadata = replace(
@@ -425,3 +635,132 @@ def test_backtest_report_discloses_pre_capital_gains_tax_return_basis():
         pre_registration_survived=True,
     )
     assert "excludes final statutory capital-gains-tax settlement" in result.return_basis
+
+
+
+def test_evaluation_metadata_hash_is_separate_from_strategy_decision_hash():
+    original = _runner_session(date(2025, 1, 10), UUID(int=901))
+    changed_benchmark = replace(
+        original,
+        nifty_500_tri_return=Decimal("0.006"),
+        nifty_500_tri_source_ref="fixture:revised-benchmark-source",
+    )
+    assert original.decision_input_hash() == changed_benchmark.decision_input_hash()
+    assert original.evaluation_metadata_hash() != changed_benchmark.evaluation_metadata_hash()
+
+
+def test_evaluation_metadata_hash_includes_coverage_and_tax_evidence():
+    original = _runner_session(date(2025, 1, 10), UUID(int=902))
+    changed_evidence = replace(
+        original,
+        coverage_grade="REVIEWED_DIFFERENT_COVERAGE",
+        tax_policy_grade="REVIEWED_POLICY",
+        tax_estimate_source_ref="fixture:reconciled-tax-source",
+    )
+    assert original.decision_input_hash() == changed_evidence.decision_input_hash()
+    assert original.evaluation_metadata_hash() != changed_evidence.evaluation_metadata_hash()
+
+
+def test_canonical_backtest_binds_pit_discovery_snapshot_to_decision_hash():
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1401)
+    session = _routed_session(
+        security_id,
+        day,
+        MarketRegime.TRENDING_UP,
+        (_strategy_signal(security_id, "momentum_cross_sectional", day),),
+    )
+    source_ref = "pit-discovery-scan://sha256/" + "b" * 64
+    routed = replace(
+        session,
+        discovery_source_ref=source_ref,
+        discovery_source_sha256="b" * 64,
+    )
+    changed_source = replace(routed, discovery_source_sha256="c" * 64)
+
+    assert routed.strategy_route_manifest["discovery_source_ref"] == source_ref
+    assert routed.strategy_route_manifest["discovery_source_sha256"] == "b" * 64
+    assert routed.decision_input_hash() != changed_source.decision_input_hash()
+
+
+def test_canonical_session_rejects_partial_discovery_source_provenance():
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1402)
+    session = _routed_session(
+        security_id,
+        day,
+        MarketRegime.TRENDING_UP,
+        (_strategy_signal(security_id, "momentum_cross_sectional", day),),
+    )
+    with pytest.raises(CanonicalBacktestRejected, match="discovery source SHA-256"):
+        replace(
+            session,
+            discovery_source_ref="pit-discovery-scan://incomplete",
+        )
+
+
+
+def test_canonical_backtest_active_uptrend_route_submits_momentum_candidate(tmp_path):
+    from pathlib import Path
+
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1501)
+    session = _routed_session(
+        security_id,
+        day,
+        MarketRegime.TRENDING_UP,
+        (_strategy_signal(security_id, "momentum_cross_sectional", day),),
+    )
+    ledger = SQLiteTrialLedger(":memory:")
+    manifest = ExperimentManifest(
+        experiment_name="canonical-active-momentum-route",
+        code_version="test-commit-123",
+        data_snapshot_id="synthetic-fixture-v1",
+        hypothesis="The active uptrend route admits its selected momentum candidate to paper-order submission.",
+    )
+    manifest.config_hash = manifest.compute_hash()
+    broker_config = PaperBrokerConfig(
+        market_fill_probability=Decimal("1"),
+        limit_fill_probability=Decimal("1"),
+        partial_fill_probability=Decimal("0"),
+        circuit_lock_probability=Decimal("0"),
+        random_seed=23,
+    )
+    bot_config = PaperBotConfig(
+        scenario_count=4,
+        block_length=2,
+        minimum_history_sessions=8,
+        max_quote_age=timedelta(minutes=2),
+        max_forecast_age=timedelta(days=1),
+        max_panel_age=timedelta(days=1),
+        minimum_order_value=Decimal("0"),
+        max_participation_rate=Decimal("0.01"),
+        scenario_seed=29,
+    )
+    pre_registration = BacktestPreRegistration(
+        minimum_net_excess_return=Decimal("-0.99"),
+        maximum_drawdown=Decimal("1"),
+        trial_budget=6,
+        kill_rule="Stop if a preregistered paper trial violates the excess-return floor or drawdown maximum.",
+    )
+    try:
+        report = CanonicalEngineBacktester(
+            trial_ledger=ledger,
+            broker_config=broker_config,
+            bot_config=bot_config,
+            execution_journal_dir=tmp_path / "journals",
+        ).run_grid(
+            (session,),
+            aum_levels=(Decimal("1000000"), Decimal("2000000")),
+            cost_multipliers=(Decimal("1"), Decimal("2"), Decimal("3")),
+            manifest=manifest,
+            pre_registration=pre_registration,
+        )
+        assert report.failures == ()
+        assert report.trial_count == 6
+        assert all(result.orders_submitted >= 1 for result in report.results)
+        assert all(Path(result.execution_journal_ref).exists() for result in report.results)
+        assert session.strategy_entry_eligible_security_ids == (security_id,)
+        assert ledger.total_trials() == 6
+    finally:
+        ledger.close()

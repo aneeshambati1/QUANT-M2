@@ -182,6 +182,119 @@ class PITSecurityMaster:
             source_id=revision.source_id,
         )
 
+    def get_sector_classification(
+        self,
+        instrument_id: str,
+        knowledge_cutoff: datetime,
+        effective_at: Optional[date | datetime] = None,
+        mode: TemporalMode = TemporalMode.HISTORICAL_PUBLIC,
+    ):
+        """Resolve source-attributed PIT sector evidence through the issuer link.
+
+        The returned digest binds the exact security-master revision to the
+        exact issuer-sector revision. Missing upstream source hashes or either
+        side of the issuer link fail closed and return None.
+        """
+        from quant_next.research.pit_factor_model import PITSectorClassification
+
+        if not isinstance(instrument_id, str) or not instrument_id.strip():
+            raise ValueError("instrument_id must be a non-empty canonical ID")
+        if (
+            not isinstance(knowledge_cutoff, datetime)
+            or knowledge_cutoff.tzinfo is None
+            or knowledge_cutoff.utcoffset() is None
+        ):
+            raise ValueError("knowledge_cutoff must be timezone-aware")
+        if not isinstance(mode, TemporalMode):
+            raise TypeError("mode must be a TemporalMode")
+        effective = _as_datetime(effective_at or knowledge_cutoff)
+
+        security_revision = self.store.query_at(
+            instrument_id.strip(),
+            self.SECURITY_RECORD,
+            knowledge_cutoff,
+            effective,
+            mode=mode,
+        )
+        if security_revision is None:
+            return None
+        issuer_id = security_revision.payload.get("issuer_id")
+        if not isinstance(issuer_id, str) or not issuer_id.strip():
+            return None
+
+        issuer_revision = self.store.query_at(
+            issuer_id,
+            self.ISSUER_RECORD,
+            knowledge_cutoff,
+            effective,
+            mode=mode,
+        )
+        if issuer_revision is None:
+            return None
+        sector = issuer_revision.payload.get("sector")
+        if not isinstance(sector, str) or not sector.strip():
+            return None
+
+        revisions = (security_revision, issuer_revision)
+        source_hashes = tuple(item.source_hash for item in revisions)
+        if any(
+            not isinstance(value, str)
+            or len(value) != 64
+            or any(char not in "0123456789abcdef" for char in value)
+            for value in source_hashes
+        ):
+            return None
+
+        public_times = tuple(item.public_available_at for item in revisions)
+        public_available_at = (
+            max(public_times) if all(value is not None for value in public_times) else None
+        )
+        system_ingested_at = max(item.system_ingested_at for item in revisions)
+        effective_from = max(item.effective_from for item in revisions)
+        evidence_payload = {
+            "instrument_id": instrument_id.strip(),
+            "issuer_id": issuer_id.strip(),
+            "security_revision_id": security_revision.revision_id,
+            "issuer_revision_id": issuer_revision.revision_id,
+            "security_source_id": security_revision.source_id,
+            "issuer_source_id": issuer_revision.source_id,
+            "security_source_hash": security_revision.source_hash,
+            "issuer_source_hash": issuer_revision.source_hash,
+            "sector": sector.strip(),
+            "effective_from": effective_from.isoformat(),
+            "public_available_at": (
+                public_available_at.isoformat() if public_available_at is not None else None
+            ),
+            "system_ingested_at": system_ingested_at.isoformat(),
+        }
+        canonical = json.dumps(
+            evidence_payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        )
+        source_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        revision_id = hashlib.sha256(
+            f"{security_revision.revision_id}|{issuer_revision.revision_id}".encode("utf-8")
+        ).hexdigest()[:32]
+
+        return PITSectorClassification(
+            sector=sector.strip(),
+            effective_at=effective_from,
+            public_available_at=public_available_at,
+            system_ingested_at=system_ingested_at,
+            source_id=(
+                f"pit-security-master:{security_revision.source_id}:"
+                f"{issuer_revision.source_id}"
+            ),
+            source_hash=source_hash,
+            revision_id=revision_id,
+            availability_uncertain=any(
+                item.availability_uncertain for item in revisions
+            ),
+        )
+
     def register_security(
         self,
         exchange: str,

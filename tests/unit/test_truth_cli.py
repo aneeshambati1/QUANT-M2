@@ -3,6 +3,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
+from uuid import UUID
 
 from quant_next.truth.cli import main
 from quant_next.truth.pit_store import PersistentPITStore
@@ -16,13 +17,13 @@ from quant_next.truth.source_registry import (
 
 
 
-def _register_source(store_dir, source_id):
+def _register_source(store_dir, source_id, data_types="eod_ohlcv"):
     rc = main([
         "register-source", "--store-dir", str(store_dir),
         "--source-id", source_id,
         "--provider-name", "Fixture Licensed Provider",
         "--source-type", "licensed_market_data",
-        "--data-types", "eod_ohlcv",
+        "--data-types", data_types,
         "--permission-status", "research_only",
         "--allowed-uses", "research,backtest",
         "--effective-from", "2020-01-01T00:00:00+00:00",
@@ -59,13 +60,14 @@ def test_local_nse_ingestion_archives_and_reports_unverified_grade(tmp_path, cap
     input_dir.mkdir()
     (input_dir / "PR010124.csv").write_text(NSE_FIXTURE, encoding="utf-8")
     store_dir = tmp_path / "pit"
-    _register_source(store_dir, "nse_bhavcopy")
+    _register_source(store_dir, "fixture:nse-eod")
 
     rc = main([
         "ingest-local", "--exchange", "NSE",
         "--directory", str(input_dir),
         "--start-date", "2024-01-01", "--end-date", "2024-01-01",
         "--store-dir", str(store_dir),
+        "--source-id", "fixture:nse-eod",
         "--license-tag", "OPERATOR_SUPPLIED",
         "--confirm-authorized-use",
         *_permission_args(),
@@ -76,6 +78,7 @@ def test_local_nse_ingestion_archives_and_reports_unverified_grade(tmp_path, cap
     assert payload["files_seen"] == 1
     assert payload["rows_persisted"] == 1
     assert payload["status"] == "INGESTED"
+    assert payload["source_id"] == "fixture:nse-eod"
     assert payload["license_validation"] == "NOT_INDEPENDENTLY_PERFORMED"
     assert payload["network_access"] == "NOT_USED"
     assert payload["operator_authorized_use_attested"] is True
@@ -310,3 +313,630 @@ def test_audit_coverage_cli_uses_archived_csv_and_reports_complete_synthetic_fix
     assert report["eod_source_grades"] == [
         {"source_id": "eod_fixture", "grade": "verified_exchange"}
     ]
+
+
+def test_local_nse_ingestion_can_attach_archived_publication_evidence(tmp_path, capsys):
+    input_dir = tmp_path / "nse"
+    input_dir.mkdir()
+    (input_dir / "PR010124.csv").write_text(NSE_FIXTURE, encoding="utf-8")
+    evidence = tmp_path / "publication.csv"
+    evidence.write_text(
+        "trade_date,public_available_at\n"
+        "2024-01-01,2024-01-01T19:00:00+05:30\n",
+        encoding="utf-8",
+    )
+    store_dir = tmp_path / "pit"
+    _register_source(store_dir, "nse_bhavcopy")
+    rc = main([
+        "ingest-local", "--exchange", "NSE",
+        "--directory", str(input_dir),
+        "--start-date", "2024-01-01", "--end-date", "2024-01-01",
+        "--store-dir", str(store_dir),
+        "--license-tag", "OPERATOR_SUPPLIED",
+        "--confirm-authorized-use",
+        "--publication-evidence-csv", str(evidence),
+        *_permission_args(),
+    ])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    expected_hash = sha256(evidence.read_bytes()).hexdigest()
+    assert report["publication_evidence_sha256"] == expected_hash
+    assert report["files"][0]["availability_uncertain"] is False
+    store = PersistentPITStore(store_dir)
+    try:
+        row = store.con.execute(
+            """SELECT public_available_at, availability_uncertain, availability_evidence_hash
+               FROM fact_eod_ohlcv_raw"""
+        ).fetchone()
+        assert row[0] == datetime(2024, 1, 1, 13, 30)
+        assert row[1] is False
+        assert row[2] == expected_hash
+    finally:
+        store.close()
+
+
+def test_corporate_action_cli_persists_source_authorized_revision(tmp_path, capsys):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "ca_fixture", "corporate_actions")
+    store.close()
+    instrument_id = uuid4()
+    actions_file = tmp_path / "actions.json"
+    actions_file.write_text(json.dumps([{
+        "action_id": "fixture-split",
+        "instrument_id": instrument_id.hex,
+        "issuer_id": "fixture-issuer",
+        "action_type": "SPLIT",
+        "announced_at": "2024-01-03T10:00:00+05:30",
+        "public_available_at": "2024-01-03T10:00:00+05:30",
+        "system_ingested_at": "2026-12-17T20:00:00+00:00",
+        "ex_date": "2024-01-10",
+        "record_date": "2024-01-10",
+        "effective_date": "2024-01-10",
+        "ratio_numerator": 2,
+        "ratio_denominator": 1,
+        "source_url": "https://fixture.example/corporate-action",
+        "revision_id": "fixture-split-r1",
+        "revision_number": 1,
+        "availability_uncertain": False,
+    }]), encoding="utf-8")
+    rc = main([
+        "ingest-corporate-actions",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--source-id", "ca_fixture",
+        "--actions-json", str(actions_file),
+        "--permission-cutoff", "2026-12-18T01:00:00+00:00",
+        "--use", "backtest",
+    ])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["revisions_persisted"] == 1
+    assert report["input_sha256"] == sha256(actions_file.read_bytes()).hexdigest()
+
+    store = PersistentPITStore(store_dir)
+    try:
+        revisions = store.list_corporate_action_revisions(instrument_id.hex)
+        assert len(revisions) == 1
+        assert revisions[0].action_id == "fixture-split"
+        assert revisions[0].source_hash == report["input_sha256"]
+        assert revisions[0].source_id == "ca_fixture"
+    finally:
+        store.close()
+
+
+def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys):
+    from datetime import time
+    from uuid import uuid4
+    from zoneinfo import ZoneInfo
+
+    IST = ZoneInfo("Asia/Kolkata")
+    from quant_next.truth.exchange_calendar import ExchangeCalendar
+    from quant_next.truth.pit_store import PersistentPITStore
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    source_id = "eod_feature_fixture"
+    _register_backtest_source(store, source_id, "eod_ohlcv")
+    instrument_id = uuid4()
+    raw_hash = store.store_raw_file(
+        b"SYNTHETIC FIXTURE ONLY - not exchange market data",
+        source_id,
+        "synthetic-eod-fixture.csv",
+        license_tag="SYNTHETIC_TEST_FIXTURE",
+        acquired_method="test_fixture",
+    )
+
+    # 253 consecutive weekdays are enough for the default 12-1 momentum feature.
+    calendar_helper = ExchangeCalendar("NSE")
+    sessions = calendar_helper.trading_days(date(2024, 1, 1), date(2025, 2, 1))[-253:]
+    for index, day in enumerate(sessions):
+        price = Decimal(100 + index)
+        store.insert_eod({
+            "instrument_id": instrument_id.hex,
+            "exchange": "NSE",
+            "symbol": "FIXTURE",
+            "isin": "INE002A01018",
+            "trade_date": day,
+            "series": "EQ",
+            "open": price,
+            "high": price,
+            "low": price,
+            "close": price,
+            "last_price": price,
+            "volume": 1000,
+            "turnover": price * 1000,
+            "identity_resolved": True,
+            "source_file_hash": raw_hash,
+            "source_id": source_id,
+            "parser_version": "fixture-1",
+            "public_available_at": datetime.combine(day, time(19), IST),
+            "system_ingested_at": datetime.combine(day, time(16), IST),
+            "availability_uncertain": True,
+        })
+    store.close()
+
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text(
+        "session_date\n" + "".join(f"{day.isoformat()}\n" for day in sessions),
+        encoding="utf-8",
+    )
+    as_of = sessions[-1]
+    rc = main([
+        "materialize-features",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--instrument-id", str(instrument_id),
+        "--series", "EQ",
+        "--currency", "INR",
+        "--start-date", sessions[0].isoformat(),
+        "--as-of-date", as_of.isoformat(),
+        "--decision-cutoff", datetime.combine(as_of, time(20), IST).isoformat(),
+        "--permission-cutoff", "2026-12-18T01:00:00+00:00",
+        "--mode", "system_replay",
+        "--use", "backtest",
+        "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:verified-calendar-attestation",
+        "--calendar-grade", "verified_official",
+    ])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["operation"] == "canonical_pit_feature_materialization"
+    assert report["raw_bar_count"] == 253
+    assert report["adjusted_bar_count"] == 253
+    assert {feature["feature_name"] for feature in report["feature_snapshots"]} == {
+        "momentum_12_1",
+        "momentum_6_2",
+        "momentum_12_7",
+        "short_term_reversal_1m",
+        "realized_volatility_63",
+        "realized_volatility_252",
+        "average_daily_turnover_20",
+        "price_vs_sma_50",
+    }
+    assert report["calendar_grade"] == "verified_official"
+    assert report["forecast_training"] == "NOT_PERFORMED"
+
+
+
+def test_build_pit_training_dataset_cli_materializes_features_and_matured_labels(tmp_path, capsys):
+    from datetime import time
+    from uuid import uuid4
+    from zoneinfo import ZoneInfo
+    from quant_next.truth.exchange_calendar import ExchangeCalendar
+
+    ist = ZoneInfo("Asia/Kolkata")
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    source_id = "eod_training_fixture"
+    _register_backtest_source(store, source_id, "eod_ohlcv")
+    instrument_id = uuid4()
+    raw_hash = store.store_raw_file(
+        b"SYNTHETIC FIXTURE ONLY - not exchange market data",
+        source_id,
+        "synthetic-history.csv",
+        license_tag="SYNTHETIC_TEST_FIXTURE",
+        acquired_method="test_fixture",
+    )
+    sessions = ExchangeCalendar("NSE").trading_days(
+        date(2024, 1, 1), date(2025, 2, 15)
+    )[:275]
+    for index, day in enumerate(sessions):
+        price = Decimal("100") + Decimal(index) / Decimal("10")
+        store.insert_eod({
+            "instrument_id": instrument_id.hex,
+            "exchange": "NSE",
+            "symbol": "FIXTURE",
+            "isin": "INE002A01018",
+            "trade_date": day,
+            "series": "EQ",
+            "open": price,
+            "high": price,
+            "low": price,
+            "close": price,
+            "last_price": price,
+            "volume": 100_000 + index,
+            "turnover": price * Decimal(100_000 + index),
+            "identity_resolved": True,
+            "source_file_hash": raw_hash,
+            "source_id": source_id,
+            "parser_version": "fixture-1",
+            "public_available_at": datetime.combine(day, time(19), ist),
+            "system_ingested_at": datetime.combine(day, time(16), ist),
+            "availability_uncertain": True,
+        })
+    store.close()
+
+    ids_file = tmp_path / "instruments.csv"
+    ids_file.write_text(f"instrument_id\n{instrument_id}\n", encoding="utf-8")
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text(
+        "session_date\n" + "".join(f"{day.isoformat()}\n" for day in sessions),
+        encoding="utf-8",
+    )
+    dataset_cutoff = sessions[-1]
+    cutoff = datetime.combine(dataset_cutoff, time(23, 59), ist)
+    output = tmp_path / "dataset.json"
+
+    rc = main([
+        "build-pit-training-dataset",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--instrument-ids-file", str(ids_file),
+        "--series", "EQ",
+        "--currency", "INR",
+        "--start-date", sessions[0].isoformat(),
+        "--dataset-cutoff", dataset_cutoff.isoformat(),
+        "--training-knowledge-cutoff", cutoff.isoformat(),
+        "--horizon-sessions", "21",
+        "--permission-cutoff", "2026-12-18T01:00:00+00:00",
+        "--mode", "system_replay",
+        "--use", "backtest",
+        "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:calendar-attestation",
+        "--calendar-grade", "verified_official",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["operation"] == "pit_training_dataset"
+    assert payload["instrument_ids"] == [str(instrument_id)]
+    assert payload["dataset_report"]["accepted_examples"] == 1
+    assert payload["examples"][0]["target_horizon_sessions"] == 21
+    assert len(payload["examples"][0]["label_snapshot_id"]) == 64
+    assert len(payload["dataset_bundle_sha256"]) == 64
+    assert payload["source_hashes"] == [raw_hash]
+    assert capsys.readouterr().out == ""
+
+
+def _write_forecaster_fixture_bundle(path):
+    from uuid import UUID
+
+    examples = []
+    base = date(2020, 1, 1)
+    for sample in range(50):
+        feature_day = base + timedelta(days=sample * 45)
+        for security in range(6):
+            instrument_id = UUID(int=security + 1)
+            momentum = Decimal(sample % 13 - 6) / Decimal("100")
+            reversal = Decimal((sample * 2 + security) % 9 - 4) / Decimal("100")
+            volatility = Decimal((sample * 3 + security) % 11 + 1) / Decimal("100")
+            turnover = Decimal((sample * 5 + security) % 19 + 2) / Decimal("100")
+            trend = Decimal((sample * 7 + security * 2) % 17 - 8) / Decimal("100")
+            noise = Decimal((sample * 5 + security * 3) % 9 - 4) / Decimal("10000")
+            target = (
+                Decimal("0.08") * momentum
+                - Decimal("0.05") * volatility
+                + Decimal("0.03") * trend
+                + Decimal("0.02") * reversal
+                + Decimal("0.001") * turnover
+                + noise
+            )
+            examples.append({
+                "instrument_id": str(instrument_id),
+                "feature_as_of": feature_day.isoformat(),
+                "target_start": (feature_day + timedelta(days=1)).isoformat(),
+                "target_end": (feature_day + timedelta(days=30)).isoformat(),
+                "target_horizon_sessions": 21,
+                "feature_snapshot_id": sha256(
+                    f"feature:{security}:{sample}".encode()
+                ).hexdigest(),
+                "label_snapshot_id": sha256(
+                    f"label:{security}:{sample}".encode()
+                ).hexdigest(),
+                "feature_version": "pit-feature-v1",
+                "features": {
+                    "average_daily_turnover_20": str(turnover),
+                    "momentum_12_1": str(momentum),
+                    "price_vs_sma_50": str(trend),
+                    "realized_volatility_63": str(volatility),
+                    "short_term_reversal_1m": str(reversal),
+                },
+                "target_return": str(target),
+            })
+    payload = {
+        "schema_version": 1,
+        "operation": "pit_training_dataset",
+        "dataset_cutoff": "2026-01-01",
+        "examples": examples,
+    }
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+    payload["dataset_bundle_sha256"] = sha256(canonical.encode("utf-8")).hexdigest()
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_fit_pit_forecaster_cli_verifies_bundle_and_writes_frozen_model(tmp_path):
+    dataset = tmp_path / "dataset.json"
+    model = tmp_path / "model.json"
+    report = tmp_path / "report.json"
+    _write_forecaster_fixture_bundle(dataset)
+    rc = main([
+        "fit-pit-forecaster",
+        "--dataset-json", str(dataset),
+        "--training-cutoff", "2022-01-01",
+        "--evaluation-start", "2023-07-01",
+        "--evaluation-cutoff", "2026-01-01",
+        "--minimum-training-samples", "30",
+        "--minimum-residual-samples", "40",
+        "--minimum-evaluation-samples", "40",
+        "--model-output", str(model),
+        "--report-output", str(report),
+    ])
+    assert rc == 0
+    model_payload = json.loads(model.read_text(encoding="utf-8"))
+    report_payload = json.loads(report.read_text(encoding="utf-8"))
+    assert model_payload["model_id"] == report_payload["model_id"]
+    assert report_payload["training_sample_count"] >= 30
+    assert report_payload["residual_sample_count"] >= 40
+    assert report_payload["evaluation_sample_count"] >= 40
+    assert report_payload["approval_required"] is True
+    assert report_payload["allocation_eligible"] is False
+    assert report_payload["promotion"] == "NOT_PERFORMED"
+    assert report_payload["real_money_execution"] == "NOT_PERFORMED"
+
+
+def test_fit_pit_forecaster_cli_rejects_tampered_dataset_bundle(tmp_path, capsys):
+    dataset = tmp_path / "dataset.json"
+    _write_forecaster_fixture_bundle(dataset)
+    payload = json.loads(dataset.read_text(encoding="utf-8"))
+    payload["examples"][0]["target_return"] = "0.123"
+    dataset.write_text(json.dumps(payload), encoding="utf-8")
+    rc = main([
+        "fit-pit-forecaster",
+        "--dataset-json", str(dataset),
+        "--training-cutoff", "2022-01-01",
+        "--evaluation-start", "2023-07-01",
+        "--evaluation-cutoff", "2026-01-01",
+        "--model-output", str(tmp_path / "model.json"),
+        "--report-output", str(tmp_path / "report.json"),
+    ])
+    assert rc == 2
+    assert "dataset bundle integrity check failed" in capsys.readouterr().err
+
+
+def test_walk_forward_pit_forecaster_cli_fits_sequential_disjoint_folds(tmp_path):
+    dataset = tmp_path / "dataset.json"
+    _write_forecaster_fixture_bundle(dataset)
+    manifest = tmp_path / "folds.json"
+    manifest.write_text(json.dumps([
+        {
+            "training_cutoff": "2021-01-01",
+            "evaluation_start": "2022-01-01",
+            "evaluation_cutoff": "2023-01-01",
+        },
+        {
+            "training_cutoff": "2022-01-01",
+            "evaluation_start": "2023-01-01",
+            "evaluation_cutoff": "2024-01-01",
+        },
+    ]), encoding="utf-8")
+    output_dir = tmp_path / "fold-artifacts"
+    report_path = tmp_path / "walk-forward.json"
+    rc = main([
+        "walk-forward-pit-forecaster",
+        "--dataset-json", str(dataset),
+        "--split-manifest-json", str(manifest),
+        "--model-output-dir", str(output_dir),
+        "--report-output", str(report_path),
+        "--minimum-training-samples", "30",
+        "--minimum-residual-samples", "30",
+        "--minimum-evaluation-samples", "30",
+    ])
+    assert rc == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["fold_count"] == 2
+    assert report["total_oos_observations"] >= 60
+    assert report["allocation_eligible"] is False
+    assert (output_dir / "fold-01-model.json").exists()
+    assert (output_dir / "fold-02-model.json").exists()
+    assert all(fold["approval_required"] for fold in report["folds"])
+    assert all(not fold["allocation_eligible"] for fold in report["folds"])
+
+
+def test_walk_forward_pit_forecaster_cli_rejects_overlapping_oos_windows(tmp_path, capsys):
+    dataset = tmp_path / "dataset.json"
+    _write_forecaster_fixture_bundle(dataset)
+    manifest = tmp_path / "folds.json"
+    manifest.write_text(json.dumps([
+        {
+            "training_cutoff": "2021-01-01",
+            "evaluation_start": "2022-01-01",
+            "evaluation_cutoff": "2023-01-01",
+        },
+        {
+            "training_cutoff": "2022-01-01",
+            "evaluation_start": "2022-12-01",
+            "evaluation_cutoff": "2024-01-01",
+        },
+    ]), encoding="utf-8")
+    rc = main([
+        "walk-forward-pit-forecaster",
+        "--dataset-json", str(dataset),
+        "--split-manifest-json", str(manifest),
+        "--model-output-dir", str(tmp_path / "models"),
+        "--report-output", str(tmp_path / "report.json"),
+    ])
+    assert rc == 2
+    assert "OOS evaluation windows must not overlap" in capsys.readouterr().err
+
+
+def test_download_nse_range_cli_requires_attestation_and_emits_archive_hashes(tmp_path, monkeypatch, capsys):
+    from quant_next.truth.providers.nse_downloader import DownloadReport, DownloadResult
+    from quant_next.truth.cli import NSEArchiveDownloader
+
+    captured = {}
+    def fake_download_sessions(self, sessions):
+        captured["sessions"] = sessions
+        day = sessions[0]
+        return DownloadReport(
+            requested=1, downloaded=1, failed=0, skipped_existing=0,
+            results=[DownloadResult(day, "downloaded", str(tmp_path / "PR010124.csv"), 120,
+                archive_path=str(tmp_path / "archives" / "bhav.zip"),
+                archive_sha256="a" * 64, csv_sha256="b" * 64)],
+        )
+    monkeypatch.setattr(NSEArchiveDownloader, "download_sessions", fake_download_sessions)
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text("session_date\n2024-01-01\n2024-01-02\n2024-01-03\n", encoding="utf-8")
+    store_dir = tmp_path / "pit"
+    output = tmp_path / "download.json"
+    common = [
+        "download-nse-range", "--start-date", "2024-01-01", "--end-date", "2024-01-03",
+        "--directory", str(tmp_path / "downloads"), "--store-dir", str(store_dir),
+        "--source-id", "fixture:nse-eod", "--permission-cutoff", "2026-12-17T09:00:00+00:00",
+        "--use", "backtest", "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:nse-calendar", "--calendar-grade", "verified_official",
+        "--output", str(output),
+    ]
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 2
+    assert "no source permission revision" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    _register_source(store_dir, "fixture:nse-eod", "eod_ohlcv")
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 2
+    assert "no source permission revision" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    _register_source(store_dir, "fixture:nse-calendar", "exchange_calendar")
+    rc = main(common)
+    assert rc == 2
+    assert "requires --confirm-public-report-use" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 0
+    assert captured["sessions"] == (date(2024, 1, 1), date(2024, 1, 2), date(2024, 1, 3))
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["operator_use_attestation"] == "CONFIRMED_NOT_INDEPENDENTLY_VERIFIED"
+    assert report["source_id"] == "fixture:nse-eod"
+    assert report["source_permission_revision_id"]
+    assert report["calendar_permission_revision_id"]
+    assert report["files"][0]["archive_sha256"] == "a" * 64
+    assert report["files"][0]["csv_sha256"] == "b" * 64
+
+
+def test_download_nse_range_cli_reports_failed_dates_with_nonzero_exit(tmp_path, monkeypatch):
+    from quant_next.truth.providers.nse_downloader import DownloadReport, DownloadResult
+    from quant_next.truth.cli import NSEArchiveDownloader
+
+    def fake_download_sessions(self, sessions):
+        return DownloadReport(requested=len(sessions), downloaded=0, failed=len(sessions),
+            skipped_existing=0, failed_dates=list(sessions),
+            results=[DownloadResult(day, "failed", None, 0, "fixture failure") for day in sessions])
+    monkeypatch.setattr(NSEArchiveDownloader, "download_sessions", fake_download_sessions)
+    store_dir = tmp_path / "pit"
+    _register_source(store_dir, "fixture:nse-eod", "eod_ohlcv")
+    _register_source(store_dir, "fixture:nse-calendar", "exchange_calendar")
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text("session_date\n2024-01-01\n", encoding="utf-8")
+    rc = main([
+        "download-nse-range", "--start-date", "2024-01-01", "--end-date", "2024-01-01",
+        "--directory", str(tmp_path / "downloads"), "--store-dir", str(store_dir),
+        "--source-id", "fixture:nse-eod", "--permission-cutoff", "2026-12-17T09:00:00+00:00",
+        "--use", "backtest", "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:nse-calendar", "--confirm-public-report-use",
+        "--output", str(tmp_path / "report.json"),
+    ])
+    assert rc == 1
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert report["failed"] == 1
+    assert report["failed_dates"] == ["2024-01-01"]
+
+def test_forecast_pit_session_cli_builds_paper_compatible_forecasts(tmp_path):
+    from datetime import time
+    from zoneinfo import ZoneInfo
+
+    from quant_next.evaluation.pit_distributional_forecaster import PITDistributionalForecaster
+    from quant_next.truth.pit_feature_store import PITFeatureSnapshot, PITFeatureStore
+
+    dataset = tmp_path / "dataset.json"
+    model_path = tmp_path / "model.json"
+    report = tmp_path / "fit-report.json"
+    _write_forecaster_fixture_bundle(dataset)
+    assert main([
+        "fit-pit-forecaster",
+        "--dataset-json", str(dataset),
+        "--training-cutoff", "2022-01-01",
+        "--evaluation-start", "2023-07-01",
+        "--evaluation-cutoff", "2026-01-01",
+        "--minimum-training-samples", "30",
+        "--minimum-residual-samples", "40",
+        "--minimum-evaluation-samples", "40",
+        "--model-output", str(model_path),
+        "--report-output", str(report),
+    ]) == 0
+    model = PITDistributionalForecaster.load(model_path)
+    feature_day = model.evaluation_end + timedelta(days=10)
+    ist = ZoneInfo("Asia/Kolkata")
+    close = datetime.combine(feature_day, time(15, 30), ist)
+    cutoff = datetime.combine(feature_day, time(17, 0), ist)
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    feature_store = PITFeatureStore(store)
+    input_id = sha256(b"forecast-session-input").hexdigest()
+    values = {
+        "average_daily_turnover_20": Decimal("1000000"),
+        "momentum_12_1": Decimal("0.08"),
+        "price_vs_sma_50": Decimal("0.03"),
+        "realized_volatility_63": Decimal("0.04"),
+        "short_term_reversal_1m": Decimal("-0.01"),
+    }
+    for name, value in values.items():
+        feature_store.append(PITFeatureSnapshot(
+            instrument_id=UUID(int=101),
+            feature_name=name,
+            value=value,
+            unit="fixture_unit",
+            feature_version=model.point_model.feature_version,
+            input_snapshot_id=input_id,
+            effective_at=close,
+            public_available_at=close + timedelta(minutes=5),
+            system_ingested_at=close + timedelta(minutes=10),
+            source_id="reviewed-feature-pipeline",
+        ))
+    store.close()
+
+    request_path = tmp_path / "forecast-request.json"
+    request_path.write_text(json.dumps({
+        "schema_version": 1,
+        "operation": "pit_forecast_session",
+        "requests": [{
+            "instrument_id": str(UUID(int=101)),
+            "feature_as_of": feature_day.isoformat(),
+            "cutoff_at": cutoff.isoformat(),
+            "data_grade": "unverified",
+            "out_of_distribution_score": "0.05",
+            "estimated_round_trip_cost": "0.002",
+            "duration": {
+                "expected_sessions": "63",
+                "q10_sessions": "21",
+                "q50_sessions": "63",
+                "q90_sessions": "126",
+            },
+        }],
+    }), encoding="utf-8")
+    output = tmp_path / "forecasts.json"
+    rc = main([
+        "forecast-pit-session",
+        "--store-dir", str(store_dir),
+        "--model-json", str(model_path),
+        "--request-json", str(request_path),
+        "--mode", "historical_public",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["operation"] == "pit_forecast_session"
+    assert result["approval_supplied"] is False
+    assert result["promotion"] == "NOT_PERFORMED"
+    assert len(result["forecasts"]) == 1
+    forecast = result["forecasts"][0]["forecast"]
+    assert forecast["instrument_id"] == str(UUID(int=101))
+    assert forecast["data_grade"] == "unverified"
+    assert len(forecast["horizons"][0]["quantiles"]) == 5
+    assert result["forecasts"][0]["provenance"]["allocation_eligible"] is False

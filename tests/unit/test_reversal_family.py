@@ -64,6 +64,20 @@ class TestReversalSignalGeneration:
         signals = self.family.scan(_with_test_instrument_ids(md), {}, self.as_of)
         assert len(signals) <= 1
 
+    def test_one_month_reversal_uses_21_exchange_session_returns(self):
+        full = _calendar_series(self.as_of, 22, trend="down")
+        instrument = UUID(int=42)
+        enough = {
+            "adjusted_prices": {"X": full}, "universe": {"X"},
+            "instrument_ids": {"X": instrument},
+        }
+        too_short = {
+            "adjusted_prices": {"X": full[1:]}, "universe": {"X"},
+            "instrument_ids": {"X": instrument},
+        }
+        assert ReversalFamily().scan(enough, {}, self.as_of)
+        assert ReversalFamily().scan(too_short, {}, self.as_of) == []
+
     def test_insufficient_history_filtered(self):
         short = _calendar_series(self.as_of, 5, trend="down")
         md = {"adjusted_prices": {"SHORT": short}, "universe": {"SHORT"}}
@@ -79,6 +93,21 @@ class TestReversalSignalGeneration:
         sigs = self.family.scan(_with_test_instrument_ids(md), {}, self.as_of)
         assert len(sigs) >= 1
         assert all(s.raw_features["reversal_score"] < 0 for s in sigs)
+
+
+    def test_unsorted_prices_match_sorted_prices_and_future_rows_are_ignored(self):
+        from datetime import timedelta
+        import uuid
+
+        prices = _calendar_series(self.as_of, 30, trend="down")
+        instrument = uuid.uuid4()
+        base = {"adjusted_prices": {"X": prices}, "universe": {"X"}, "instrument_ids": {"X": instrument}}
+        later = list(reversed(prices)) + [(self.as_of + timedelta(days=1), Decimal("1"))]
+        changed = {"adjusted_prices": {"X": later}, "universe": {"X"}, "instrument_ids": {"X": instrument}}
+        expected = self.family.scan(base, {}, self.as_of)
+        actual = self.family.scan(changed, {}, self.as_of)
+        assert [item.signal_id for item in expected] == [item.signal_id for item in actual]
+        assert expected[0].raw_features == actual[0].raw_features
 
 
 class TestReversalMechanismSpec:
@@ -147,3 +176,29 @@ class TestReversalSignalStructure:
         ]
         assert all(signal.estimated_edge is None for signal in first)
         assert all(signal.confidence_score is None for signal in first)
+
+
+
+def test_pit_liquidity_gate_rejects_missing_or_sub_floor_turnover():
+    prices = _calendar_series(AS_OF_DATE, 30, trend="down")
+    family = ReversalFamily()
+    instrument_data = _with_test_instrument_ids({
+        "adjusted_prices": {"LOSER": prices},
+        "universe": {"LOSER"},
+        "average_daily_turnover_20": {"LOSER": Decimal("4999999")},
+    })
+    assert family.scan(instrument_data, {}, AS_OF_DATE) == []
+
+    instrument_data["average_daily_turnover_20"] = {}
+    assert family.scan(instrument_data, {}, AS_OF_DATE) == []
+
+
+def test_pit_liquidity_gate_accepts_turnover_at_the_declared_floor():
+    prices = _calendar_series(AS_OF_DATE, 30, trend="down")
+    family = ReversalFamily()
+    instrument_data = _with_test_instrument_ids({
+        "adjusted_prices": {"LOSER": prices},
+        "universe": {"LOSER"},
+        "average_daily_turnover_20": {"LOSER": Decimal("5000000")},
+    })
+    assert family.scan(instrument_data, {}, AS_OF_DATE)

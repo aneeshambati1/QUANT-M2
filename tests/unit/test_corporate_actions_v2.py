@@ -19,7 +19,8 @@ def _ca(aid, iid, cat, ex, pub, num=2, den=1, successor=None, alloc_pct=None, re
         effective_date=ex,
         ratio_numerator=num, ratio_denominator=den,
         demerger_allocation_pct=alloc_pct,
-        successor_instrument_id=successor, revision_id=f"v{revision}", revision_number=revision)
+        successor_instrument_id=successor, revision_id=f"v{revision}", revision_number=revision,
+        availability_uncertain=False)
 
 
 class TestExtendedCA:
@@ -259,6 +260,7 @@ def test_dividend_and_rights_price_factors_require_reference_close():
         effective_date=None,
         rights_ratio="1:4",
         rights_subscription_price=Decimal("80"),
+        availability_uncertain=False,
     )
     assert rights.price_adjustment_factor_for_reference(
         Decimal("100")
@@ -303,3 +305,142 @@ def test_record_date_must_not_precede_ex_date():
             record_date=date(2024, 5, 31),
             effective_date=None,
         )
+
+
+def test_historical_price_factor_applies_only_actions_after_bar_and_known_by_cutoff():
+    timeline = CorporateActionTimeline()
+    timeline.add(_ca(
+        "split-known", "I1", ExtendedCAType.SPLIT,
+        date(2024, 6, 1), dt(2024, 5, 15), 2, 1,
+    ))
+    timeline.add(_ca(
+        "split-future-known", "I1", ExtendedCAType.SPLIT,
+        date(2024, 7, 1), dt(2024, 6, 25), 3, 1,
+    ))
+    timeline.add(_ca(
+        "split-not-yet-ingested", "I1", ExtendedCAType.SPLIT,
+        date(2024, 8, 1), dt(2024, 6, 20), 4, 1,
+        ingested=dt(2024, 7, 5),
+    ))
+    factor = timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 7, 10), dt(2024, 7, 1),
+    )
+    assert abs(factor - (Decimal("1") / Decimal("6"))) < Decimal("1e-27")
+
+
+def test_historical_price_factor_uses_prior_close_for_dividend_and_rights():
+    timeline = CorporateActionTimeline()
+    dividend = ExtendedCorporateAction(
+        action_id="div", instrument_id="I1", issuer_id=None,
+        action_type=ExtendedCAType.DIVIDEND,
+        announced_at=dt(2024, 5, 1), public_available_at=dt(2024, 5, 1),
+        system_ingested_at=dt(2024, 5, 1), ex_date=date(2024, 6, 1),
+        record_date=date(2024, 6, 1), effective_date=None,
+        cash_amount_per_share=Decimal("5"),
+        availability_uncertain=False,
+    )
+    timeline.add(dividend)
+    factor = timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 6, 10),
+        previous_close_by_ex_date={date(2024, 6, 1): Decimal("100")},
+    )
+    assert factor == Decimal("0.95")
+
+
+def test_historical_price_factor_fails_closed_on_missing_reference_and_merger():
+    timeline = CorporateActionTimeline()
+    timeline.add(ExtendedCorporateAction(
+        action_id="div", instrument_id="I1", issuer_id=None,
+        action_type=ExtendedCAType.DIVIDEND,
+        announced_at=dt(2024, 5, 1), public_available_at=dt(2024, 5, 1),
+        system_ingested_at=dt(2024, 5, 1), ex_date=date(2024, 6, 1),
+        record_date=date(2024, 6, 1), effective_date=None,
+        cash_amount_per_share=Decimal("5"),
+        availability_uncertain=False,
+    ))
+    with pytest.raises(ValueError, match="missing prior-session raw close"):
+        timeline.historical_price_factor(
+            "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 6, 10),
+        )
+    timeline.add(_ca(
+        "demerger", "I1", ExtendedCAType.DEMERGER,
+        date(2024, 6, 5), dt(2024, 5, 1), successor="I2",
+        alloc_pct=Decimal("0.3"),
+    ))
+    with pytest.raises(ValueError, match="requires explicit successor-series"):
+        timeline.historical_price_factor(
+            "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 6, 10),
+            previous_close_by_ex_date={date(2024, 6, 1): Decimal("100")},
+        )
+
+
+def test_historical_price_factor_uses_explicit_temporal_mode_and_excludes_uncertain_publication():
+    timeline = CorporateActionTimeline()
+    uncertain = ExtendedCorporateAction(
+        action_id="uncertain-split", instrument_id="I1", issuer_id=None,
+        action_type=ExtendedCAType.SPLIT,
+        announced_at=dt(2024, 5, 15), public_available_at=dt(2024, 5, 15),
+        system_ingested_at=dt(2024, 5, 16), ex_date=date(2024, 6, 1),
+        record_date=date(2024, 6, 1), effective_date=date(2024, 6, 1),
+        ratio_numerator=2, ratio_denominator=1, availability_uncertain=True,
+    )
+    timeline.add(uncertain)
+    from quant_next.truth.pit_model import TemporalMode
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 6, 10),
+    ) == Decimal("1")
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 5, 17),
+        mode=TemporalMode.SYSTEM_REPLAY,
+    ) == Decimal("0.5")
+
+
+def test_historical_adjustment_uses_latest_revision_visible_in_selected_clock():
+    timeline = CorporateActionTimeline()
+    timeline.add(_ca(
+        "revision", "I1", ExtendedCAType.SPLIT,
+        date(2024, 6, 1), dt(2024, 5, 15), 2, 1, revision=1,
+    ))
+    timeline.add(_ca(
+        "revision", "I1", ExtendedCAType.SPLIT,
+        date(2024, 7, 1), dt(2024, 6, 20), 3, 1, revision=2,
+    ))
+    from quant_next.truth.pit_model import TemporalMode
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 15), dt(2024, 6, 1),
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    ) == Decimal("0.5")
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 15), dt(2024, 6, 25),
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    ) == Decimal("1")
+
+
+def test_corporate_action_availability_defaults_to_uncertain_for_public_replay():
+    from quant_next.truth.pit_model import TemporalMode
+
+    action = ExtendedCorporateAction(
+        action_id="default-uncertain",
+        instrument_id="I1",
+        issuer_id=None,
+        action_type=ExtendedCAType.SPLIT,
+        announced_at=dt(2024, 5, 15),
+        public_available_at=dt(2024, 5, 15),
+        system_ingested_at=dt(2024, 5, 16),
+        ex_date=date(2024, 6, 1),
+        record_date=date(2024, 6, 1),
+        effective_date=date(2024, 6, 1),
+        ratio_numerator=2,
+        ratio_denominator=1,
+    )
+    assert action.availability_uncertain is True
+    timeline = CorporateActionTimeline()
+    timeline.add(action)
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 6, 10),
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    ) == Decimal("1")
+    assert timeline.historical_price_factor(
+        "I1", date(2024, 5, 1), date(2024, 6, 10), dt(2024, 5, 17),
+        mode=TemporalMode.SYSTEM_REPLAY,
+    ) == Decimal("0.5")

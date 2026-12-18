@@ -103,3 +103,27 @@ def test_feature_store_rejects_untrusted_feature_names_and_nonfinite_values():
             instrument, "momentum_12_1", Decimal("NaN"), "return", "v1",
             "input", dt(3), dt(3, 18), dt(4, 9), "pipeline",
         )
+
+
+def test_identical_feature_values_on_distinct_sessions_get_distinct_revisions(pit):
+    from dataclasses import replace
+
+    _, features = pit
+    instrument = uuid4()
+    first = snapshot(instrument, "0.15", dt(3, 18), dt(4, 9))
+    second = replace(first, effective_at=dt(4))
+    first_revision = features.append(first)
+    second_revision = features.append(second)
+
+    assert first_revision != second_revision
+    at_first = features.query(
+        instrument, "momentum_12_1", knowledge_cutoff=dt(5, 18),
+        effective_at=dt(3, 23), mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+    at_second = features.query(
+        instrument, "momentum_12_1", knowledge_cutoff=dt(5, 18),
+        effective_at=dt(4, 23), mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+    assert at_first is not None and at_first.value == Decimal("0.15")
+    assert at_second is not None and at_second.value == Decimal("0.15")
+    assert at_first.revision_id != at_second.revision_id

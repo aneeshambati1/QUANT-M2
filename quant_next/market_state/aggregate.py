@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Tuple, Mapping, Sequence
 from enum import Enum
 from dataclasses import dataclass
 import math
+from bisect import bisect_right
 import logging
 
 logger = logging.getLogger(__name__)
@@ -81,12 +82,20 @@ def compute_aggregate_state(
     adjusted_prices: Mapping[str, Sequence[Tuple[date, Decimal]]],
     as_of: date,
     min_securities: int = 20,
+    volatility_lookback_sessions: int = 252,
+    minimum_volatility_reference_sessions: int = 60,
 ) -> AggregateMarketState:
     """Compute aggregate market state from validated chronological PIT prices."""
     if type(as_of) is not date:
         raise TypeError("as_of must be a datetime.date")
     if isinstance(min_securities, bool) or not isinstance(min_securities, int) or min_securities < 2:
         raise ValueError("min_securities must be an integer of at least 2")
+    for name, value, minimum in (
+        ("volatility_lookback_sessions", volatility_lookback_sessions, 2),
+        ("minimum_volatility_reference_sessions", minimum_volatility_reference_sessions, 2),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError(f"{name} must be an integer of at least {minimum}")
     if not isinstance(adjusted_prices, Mapping):
         raise TypeError("adjusted_prices must be a mapping of symbol to price history")
 
@@ -98,6 +107,8 @@ def compute_aggregate_state(
     valid_50dma = 0
     valid_200dma = 0
     total_valid = 0
+    available_dates: set[date] = set()
+    available_series: dict[str, list[tuple[date, float]]] = {}
 
     for sym, series in adjusted_prices.items():
         if not isinstance(sym, str) or not sym.strip():
@@ -121,8 +132,10 @@ def compute_aggregate_state(
                 raise ValueError(f"adjusted prices for {sym} must be positive finite Decimals")
             if session_date <= as_of:
                 avail.append((session_date, price))
+                available_dates.add(session_date)
         if len(avail) < 60:
             continue
+        available_series[sym] = [(day, float(price)) for day, price in avail]
         total_valid += 1
         closes = [float(price) for _, price in avail]
         if any(not math.isfinite(value) or value <= 0 for value in closes):
@@ -136,13 +149,13 @@ def compute_aggregate_state(
             r60 = (closes[-1] - closes[-61]) / closes[-61] if closes[-61] > 0 else 0.0
             returns_60d.append(r60)
 
-        if len(closes) >= 22:
+        if len(closes) >= 21:
             daily_rets = [(closes[i] - closes[i-1]) / closes[i-1]
                           for i in range(len(closes)-20, len(closes))
                           if closes[i-1] > 0]
-            if len(daily_rets) >= 10:
+            if len(daily_rets) == 20:
                 mean_r = sum(daily_rets) / len(daily_rets)
-                var_r = sum((r - mean_r)**2 for r in daily_rets) / max(len(daily_rets)-1, 1)
+                var_r = sum((r - mean_r)**2 for r in daily_rets) / (len(daily_rets)-1)
                 vols_20d.append(math.sqrt(var_r * 252))
 
         if len(closes) >= 50:
@@ -167,6 +180,54 @@ def compute_aggregate_state(
     med_vol = (
         sorted(vols_20d)[len(vols_20d) // 2] if vols_20d else None
     )
+
+    # Build one cross-sectional median volatility observation per historical
+    # exchange session. Each constituent uses only its own latest 20 observed
+    # daily returns at that session. The percentile compares today's universe
+    # median with prior session medians; future prices are removed above.
+    session_days = sorted(available_dates)
+    selected_days = session_days[-(volatility_lookback_sessions + 1):]
+    selected_set = set(selected_days)
+    volatility_by_day: dict[date, list[float]] = {day: [] for day in selected_days}
+    for observations in available_series.values():
+        dates = [item[0] for item in observations]
+        prices = [item[1] for item in observations]
+        for day in selected_days:
+            end_index = bisect_right(dates, day) - 1
+            if end_index < 20 or dates[end_index] != day:
+                continue
+            returns = [
+                (prices[index] - prices[index - 1]) / prices[index - 1]
+                for index in range(end_index - 19, end_index + 1)
+                if prices[index - 1] > 0
+            ]
+            if len(returns) != 20:
+                continue
+            mean_return = sum(returns) / 20
+            variance = sum((value - mean_return) ** 2 for value in returns) / 19
+            volatility = math.sqrt(variance * 252)
+            if math.isfinite(volatility):
+                volatility_by_day[day].append(volatility)
+
+    daily_medians = {
+        day: sorted(values)[len(values) // 2]
+        for day, values in volatility_by_day.items()
+        if len(values) >= min_securities
+    }
+    prior_reference = [
+        daily_medians[day]
+        for day in selected_days
+        if day < as_of and day in daily_medians
+    ]
+    vol_regime_percentile = None
+    if (
+        med_vol is not None
+        and len(prior_reference) >= minimum_volatility_reference_sessions
+    ):
+        vol_regime_percentile = sum(
+            value <= med_vol for value in prior_reference
+        ) / len(prior_reference)
+
     ret_std = _std(returns_20d) if len(returns_20d) >= 2 else None
     med_ret60 = (
         sorted(returns_60d)[len(returns_60d) // 2] if returns_60d else None
@@ -182,7 +243,10 @@ def compute_aggregate_state(
         pct_above_50dma=round(pct_50, 4) if pct_50 is not None else None,
         pct_above_200dma=round(pct_200, 4) if pct_200 is not None else None,
         median_realized_vol_20d=round(med_vol, 4) if med_vol is not None else None,
-        vol_regime_percentile=None,  # Requires a causal trailing reference distribution.
+        vol_regime_percentile=(
+            round(vol_regime_percentile, 4)
+            if vol_regime_percentile is not None else None
+        ),
         cross_sectional_return_std_20d=round(ret_std, 4) if ret_std is not None else None,
         universe_median_return_60d=round(med_ret60, 4) if med_ret60 is not None else None,
         n_securities=n, data_quality_flag=quality,

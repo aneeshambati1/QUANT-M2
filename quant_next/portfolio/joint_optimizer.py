@@ -78,6 +78,8 @@ class JointPortfolioOptimizer:
     """
 
     MAX_POSITIONS = 20
+    DEFAULT_MAX_POSITION_WEIGHT = Decimal("0.05")
+    DEFAULT_MAX_SECTOR_WEIGHT = Decimal("0.25")
     MIN_CASH_RESERVE = Decimal("0.05")
     HIGH_VOL_CASH_RESERVE = Decimal("0.25")
     TRANSITIONAL_CASH_RESERVE = Decimal("0.12")
@@ -95,7 +97,9 @@ class JointPortfolioOptimizer:
                  sector_map: Optional[Dict[str, str]] = None,
                  instrument_vols: Optional[Dict[str, float]] = None,
                  min_cash_reserve: Decimal = Decimal("0.05"),
-                 max_positions: int = MAX_POSITIONS):
+                 max_positions: int = MAX_POSITIONS,
+                 max_position_weight: Decimal = DEFAULT_MAX_POSITION_WEIGHT,
+                 max_sector_weight: Decimal = DEFAULT_MAX_SECTOR_WEIGHT):
         if isinstance(max_positions, bool) or not isinstance(max_positions, int) or max_positions < 1:
             raise ValueError("max_positions must be a positive integer")
         if not isinstance(nav, Decimal) or not nav.is_finite() or nav <= 0:
@@ -112,6 +116,14 @@ class JointPortfolioOptimizer:
             or not Decimal("0") <= min_cash_reserve < Decimal("1")
         ):
             raise ValueError("min_cash_reserve must be a finite Decimal in [0, 1)")
+        for name, value in (
+            ("max_position_weight", max_position_weight),
+            ("max_sector_weight", max_sector_weight),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite() or not Decimal("0") < value <= Decimal("1"):
+                raise ValueError(f"{name} must be a finite Decimal in (0, 1]")
+        if max_position_weight > max_sector_weight:
+            raise ValueError("max_position_weight cannot exceed max_sector_weight")
         if not isinstance(existing_positions, dict):
             raise TypeError("existing_positions must be a mapping keyed by instrument UUID")
         if any(
@@ -146,6 +158,8 @@ class JointPortfolioOptimizer:
         self.sector_map = sector_map or {}
         self.instrument_vols = instrument_vols or {}
         self.min_cash_reserve = min_cash_reserve
+        self.max_position_weight = max_position_weight
+        self.max_sector_weight = max_sector_weight
 
     def optimize(self, signals: List[DiscoverySignal],
                  exit_signals: List[ExitSignal],
@@ -311,11 +325,18 @@ class JointPortfolioOptimizer:
                 max(candidate["score"] / top_score, 0.0)
                 if top_score > 0 else 0.0
             )
-            requested_weight = Decimal(str(round(0.08 * score_ratio, 4)))
+            # Proposal sizing is bounded by the same conservative defaults as
+            # DefaultLimits (5% per name, 25% per sector). RiskAuthority still
+            # performs the independent final veto; caller-supplied tighter
+            # limits can be passed here without weakening that authority.
+            requested_weight = min(
+                Decimal(str(round(0.08 * score_ratio, 4))),
+                self.max_position_weight,
+            )
             sector = self.sector_map.get(symbol, "UNKNOWN")
             sector_remaining = max(
                 Decimal("0"),
-                Decimal("0.30") - sector_weights.get(sector, Decimal("0")),
+                self.max_sector_weight - sector_weights.get(sector, Decimal("0")),
             )
             requested_weight = min(requested_weight, sector_remaining)
 

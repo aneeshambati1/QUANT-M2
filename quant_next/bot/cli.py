@@ -41,7 +41,7 @@ def _decimal_argument(value: str) -> Decimal:
     return result
 
 
-def _load_config(path: Path | None) -> PaperBotConfig:
+def load_paper_bot_config(path: Path | None) -> PaperBotConfig:
     if path is None:
         return PaperBotConfig()
     try:
@@ -86,6 +86,11 @@ def _load_config(path: Path | None) -> PaperBotConfig:
         else:
             kwargs[key] = int(value)
     return PaperBotConfig(**kwargs)
+
+
+def _load_config(path: Path | None) -> PaperBotConfig:
+    """Backward-compatible alias for the shared config loader."""
+    return load_paper_bot_config(path)
 
 
 def _validate_calendar(

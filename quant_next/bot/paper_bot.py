@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from decimal import Decimal, ROUND_FLOOR
 from typing import Mapping, Optional, Tuple
 from uuid import UUID
@@ -40,6 +41,7 @@ from quant_next.portfolio.scenario_optimizer import (
     ScenarioPortfolioOptimizer,
 )
 from quant_next.risk.limits import LimitSeverity, LimitType
+from quant_next.core.exceptions import OrderError
 
 _ZERO = Decimal("0")
 _ONE = Decimal("1")
@@ -217,6 +219,9 @@ class PaperBotCycleResult:
     market_state_version: Optional[str] = None
     market_state_snapshot_id: Optional[str] = None
     market_state_knowledge_cutoff: Optional[datetime] = None
+    strategy_entry_filter_applied: bool = False
+    strategy_entry_eligible_count: Optional[int] = None
+    cancelled_pending_buy_order_ids: Tuple[UUID, ...] = ()
 
     @property
     def submitted_order_count(self) -> int:
@@ -335,6 +340,7 @@ class PaperTradingBot:
         market_snapshot_id: Optional[str] = None,
         market_provenance_ref: Optional[str] = None,
         market_state_axes: Optional[MarketStateAxes] = None,
+        entry_eligible_security_ids: Optional[Tuple[UUID, ...]] = None,
     ) -> PaperBotCycleResult:
         """Mark the portfolio, settle prior orders, optimize, and submit orders.
 
@@ -374,7 +380,7 @@ class PaperTradingBot:
                 for key, value in tax_cost_rate_on_sales.items()
             ):
                 raise ValueError("tax_cost_rate_on_sales must map UUIDs to finite rates in [0, 1]")
-        trade_date = as_of.date()
+        trade_date = as_of.astimezone(ZoneInfo("Asia/Kolkata")).date()
         if market_state_axes is not None:
             if not isinstance(market_state_axes, MarketStateAxes):
                 raise TypeError("market_state_axes must be MarketStateAxes or None")
@@ -412,6 +418,22 @@ class PaperTradingBot:
             raise PaperBotCycleRejected(
                 "fresh quote coverage must match the forecast/scenario universe exactly"
             )
+        entry_filter_enabled = entry_eligible_security_ids is not None
+        if entry_filter_enabled:
+            if not isinstance(entry_eligible_security_ids, tuple):
+                raise TypeError("entry_eligible_security_ids must be a tuple of UUID values or None")
+            if any(not isinstance(item, UUID) for item in entry_eligible_security_ids):
+                raise TypeError("entry_eligible_security_ids must contain only UUID values")
+            if len(set(entry_eligible_security_ids)) != len(entry_eligible_security_ids):
+                raise PaperBotCycleRejected("entry_eligible_security_ids contains duplicate instruments")
+            unknown_eligible = set(entry_eligible_security_ids) - panel_ids
+            if unknown_eligible:
+                raise PaperBotCycleRejected(
+                    "strategy entry-eligible instruments must be within the complete PIT quote/forecast universe"
+                )
+            eligible_entry_ids = set(entry_eligible_security_ids)
+        else:
+            eligible_entry_ids = panel_ids
         if self.config.require_optimizer_capacity and any(
             quote.average_daily_volume is None for quote in quote_by_id.values()
         ):
@@ -464,8 +486,16 @@ class PaperTradingBot:
 
         current_positions = self.engine.portfolio.get_positions()
         active_orders = self.engine.portfolio.order_manager.get_active_orders()
+        cancelled_buy_orders = tuple(
+            order for order in active_orders
+            if entry_filter_enabled
+            and order.side.value == "buy"
+            and order.security_id not in eligible_entry_ids
+        )
         pending_buy_ids = {
-            order.security_id for order in active_orders if order.side.value == "buy"
+            order.security_id for order in active_orders
+            if order.side.value == "buy"
+            and order.security_id not in {item.security_id for item in cancelled_buy_orders}
         }
         expected_incumbent_ids = set(current_positions) | pending_buy_ids
         missing_holding_quotes = expected_incumbent_ids - set(quote_by_id)
@@ -506,6 +536,22 @@ class PaperTradingBot:
         # processing pass for this exchange date.
         optimizer = self._build_optimizer_from_risk_limits(market_state_axes)
 
+        cancelled_order_ids = []
+        for order in cancelled_buy_orders:
+            try:
+                self.engine.portfolio.order_manager.cancel_order(
+                    order.order_id,
+                    reason=(
+                        "Cancelled before settlement: today's PIT regime route "
+                        "does not select this instrument for new entries."
+                    ),
+                )
+            except OrderError as exc:
+                raise PaperBotCycleRejected(
+                    f"unable to cancel a pending buy outside today's strategy route: {order.order_id}"
+                ) from exc
+            cancelled_order_ids.append(order.order_id)
+
         tick_sizes = {sid: quote.tick_size for sid, quote in quote_by_id.items()}
         bids = {sid: quote.bid for sid, quote in quote_by_id.items()}
         asks = {sid: quote.ask for sid, quote in quote_by_id.items()}
@@ -532,11 +578,29 @@ class PaperTradingBot:
         candidates = []
         sector_map = sector_by_security
         for security_id in sorted(forecast_by_id, key=lambda item: item.hex):
-            quote = quote_by_id[security_id]
             position = current_positions.get(security_id, {})
+            is_incumbent = security_id in current_positions
+            if (
+                entry_filter_enabled
+                and security_id not in eligible_entry_ids
+                and not is_incumbent
+            ):
+                continue
+            quote = quote_by_id[security_id]
             quantity = position.get("quantity", _ZERO)
             current_weight = quantity * quote.last_price / nav
             sector = sector_map.get(security_id, "UNKNOWN")
+            # An incumbent outside the selected discovery family remains in
+            # the risk optimizer so it may be held or reduced, but this
+            # session's selected family cannot add to that position.
+            incumbent_max_weight = (
+                current_weight
+                if entry_filter_enabled and is_incumbent
+                and security_id not in eligible_entry_ids
+                else Decimal("1")
+            )
+            if incumbent_max_weight <= 0:
+                continue
             if not isinstance(sector, str) or not sector.strip():
                 raise PaperBotCycleRejected(
                     f"invalid sector classification for {quote.symbol}"
@@ -546,6 +610,7 @@ class PaperTradingBot:
                     forecast=forecast_by_id[security_id],
                     sector=sector.strip().upper(),
                     current_weight=current_weight,
+                    max_weight=incumbent_max_weight,
                     tax_cost_rate_on_sales=sale_tax.get(security_id, _ZERO),
                     reference_price=quote.last_price,
                     average_daily_volume=quote.average_daily_volume,
@@ -652,6 +717,11 @@ class PaperTradingBot:
                 market_state_axes.knowledge_cutoff
                 if market_state_axes is not None else None
             ),
+            strategy_entry_filter_applied=entry_filter_enabled,
+            strategy_entry_eligible_count=(
+                len(eligible_entry_ids) if entry_filter_enabled else None
+            ),
+            cancelled_pending_buy_order_ids=tuple(cancelled_order_ids),
         )
 
     def _validate_quotes(
@@ -673,7 +743,7 @@ class PaperTradingBot:
                 )
             if quote.market_restrictions is not None:
                 restriction = quote.market_restrictions
-                if restriction.trade_date != as_of.date():
+                if restriction.trade_date != as_of.astimezone(ZoneInfo("Asia/Kolkata")).date():
                     raise PaperBotCycleRejected(
                         f"market restriction date does not match the quote session for {quote.symbol}"
                     )

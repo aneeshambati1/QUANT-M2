@@ -48,6 +48,9 @@ class PITAdjustedBar:
     adjustment_basis_id: str
     vendor_available_at: Optional[datetime] = None
     availability_uncertain: bool = False
+    # Source-reported traded value for this exchange session, in the bar currency.
+    # None means the source did not provide a usable turnover field.
+    turnover: Optional[Decimal] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.instrument_id, UUID):
@@ -85,35 +88,50 @@ class PITAdjustedBar:
             raise ValueError("source_hash must be a lowercase SHA-256 hex digest")
         if not isinstance(self.availability_uncertain, bool):
             raise TypeError("availability_uncertain must be a boolean")
+        if self.turnover is not None and (
+            not isinstance(self.turnover, Decimal)
+            or not self.turnover.is_finite()
+            or self.turnover < 0
+        ):
+            raise ValueError("turnover must be None or a non-negative finite Decimal")
 
 
 @dataclass(frozen=True)
 class PITFeatureEngineeringConfig:
     momentum_lookback_sessions: int = 252
     momentum_skip_sessions: int = 21
+    momentum_6_2_lookback_sessions: int = 126
+    momentum_6_2_skip_sessions: int = 42
+    momentum_12_7_lookback_sessions: int = 252
+    momentum_12_7_skip_sessions: int = 147
     reversal_lookback_sessions: int = 21
     volatility_lookback_sessions: int = 63
+    long_volatility_lookback_sessions: int = 252
     turnover_lookback_sessions: int = 20
     trend_lookback_sessions: int = 50
-    feature_version: str = "pit-feature-engineering-v1"
+    feature_version: str = "pit-feature-engineering-v3"
 
     def __post_init__(self) -> None:
         for name in (
             "momentum_lookback_sessions",
+            "momentum_6_2_lookback_sessions",
+            "momentum_12_7_lookback_sessions",
             "reversal_lookback_sessions",
             "volatility_lookback_sessions",
+            "long_volatility_lookback_sessions",
             "turnover_lookback_sessions",
             "trend_lookback_sessions",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 2:
                 raise ValueError(f"{name} must be an integer of at least 2")
-        if (
-            isinstance(self.momentum_skip_sessions, bool)
-            or not isinstance(self.momentum_skip_sessions, int)
-            or not 1 <= self.momentum_skip_sessions < self.momentum_lookback_sessions
+        for name, skip, lookback in (
+            ("momentum_skip_sessions", self.momentum_skip_sessions, self.momentum_lookback_sessions),
+            ("momentum_6_2_skip_sessions", self.momentum_6_2_skip_sessions, self.momentum_6_2_lookback_sessions),
+            ("momentum_12_7_skip_sessions", self.momentum_12_7_skip_sessions, self.momentum_12_7_lookback_sessions),
         ):
-            raise ValueError("momentum_skip_sessions must be positive and less than momentum lookback")
+            if isinstance(skip, bool) or not isinstance(skip, int) or not 1 <= skip < lookback:
+                raise ValueError(f"{name} must be positive and less than its momentum lookback")
         if not isinstance(self.feature_version, str) or not self.feature_version.strip():
             raise ValueError("feature_version must be non-empty")
 
@@ -121,8 +139,11 @@ class PITFeatureEngineeringConfig:
     def required_bars(self) -> int:
         return max(
             self.momentum_lookback_sessions + 1,
+            self.momentum_6_2_lookback_sessions + 1,
+            self.momentum_12_7_lookback_sessions + 1,
             self.reversal_lookback_sessions + 1,
             self.volatility_lookback_sessions + 1,
+            self.long_volatility_lookback_sessions + 1,
             self.turnover_lookback_sessions,
             self.trend_lookback_sessions,
         )
@@ -147,7 +168,10 @@ class PITFeatureEngineeringPipeline:
         raise TypeError("mode must explicitly be a TemporalMode")
 
     @staticmethod
-    def _input_snapshot_id(bars: list[PITAdjustedBar]) -> str:
+    def _input_snapshot_id(
+        bars: list[PITAdjustedBar],
+        mode: TemporalMode,
+    ) -> str:
         payload = [
             {
                 "instrument_id": str(bar.instrument_id),
@@ -156,17 +180,19 @@ class PITFeatureEngineeringPipeline:
                 "adjusted_close": str(bar.adjusted_close),
                 "traded_price": str(bar.traded_price),
                 "volume": bar.volume,
+                "turnover": str(bar.turnover) if bar.turnover is not None else None,
                 "currency": bar.currency,
-                "public_available_at": (
-                    bar.public_available_at.isoformat() if bar.public_available_at else None
+                # Hash only the availability clock that made the row eligible.
+                # Later internal ingestion metadata must not rewrite a historical-
+                # public feature snapshot's identity.
+                "availability_clock": (
+                    bar.public_available_at.isoformat()
+                    if mode is TemporalMode.HISTORICAL_PUBLIC and bar.public_available_at
+                    else bar.system_ingested_at.isoformat()
                 ),
-                "system_ingested_at": bar.system_ingested_at.isoformat(),
                 "source_id": bar.source_id,
                 "source_hash": bar.source_hash,
                 "adjustment_basis_id": bar.adjustment_basis_id,
-                "vendor_available_at": (
-                    bar.vendor_available_at.isoformat() if bar.vendor_available_at else None
-                ),
                 "availability_uncertain": bar.availability_uncertain,
             }
             for bar in bars
@@ -232,6 +258,16 @@ class PITFeatureEngineeringPipeline:
                     / closes[-self.config.momentum_lookback_sessions - 1]
                     - Decimal("1")
                 )
+                momentum_6_2 = (
+                    closes[-self.config.momentum_6_2_skip_sessions - 1]
+                    / closes[-self.config.momentum_6_2_lookback_sessions - 1]
+                    - Decimal("1")
+                )
+                momentum_12_7 = (
+                    closes[-self.config.momentum_12_7_skip_sessions - 1]
+                    / closes[-self.config.momentum_12_7_lookback_sessions - 1]
+                    - Decimal("1")
+                )
                 reversal = (
                     closes[-self.config.reversal_lookback_sessions - 1]
                     / closes[-1]
@@ -251,12 +287,24 @@ class PITFeatureEngineeringPipeline:
                     len(log_returns) - 1
                 )
                 realized_vol = Decimal(str(math.sqrt(sample_variance * 252.0)))
+                long_prices = closes[-self.config.long_volatility_lookback_sessions - 1:]
+                long_log_returns = [
+                    math.log(float(right / left))
+                    for left, right in zip(long_prices, long_prices[1:])
+                ]
+                long_average = sum(long_log_returns) / len(long_log_returns)
+                long_variance = sum((value - long_average) ** 2 for value in long_log_returns) / (len(long_log_returns) - 1)
+                long_realized_vol = Decimal(str(math.sqrt(long_variance * 252.0)))
                 turnover_bars = required[-self.config.turnover_lookback_sessions:]
                 currencies = {bar.currency for bar in turnover_bars}
                 if len(currencies) != 1:
                     raise ValueError("turnover feature requires a single consistent currency")
+                if any(bar.turnover is None for bar in turnover_bars):
+                    raise ValueError(
+                        "source-reported turnover is required for the average_daily_turnover_20 feature"
+                    )
                 average_turnover = sum(
-                    (bar.traded_price * Decimal(bar.volume) for bar in turnover_bars),
+                    (bar.turnover for bar in turnover_bars),
                     Decimal("0"),
                 ) / Decimal(len(turnover_bars))
                 trend_bars = required[-self.config.trend_lookback_sessions:]
@@ -265,7 +313,7 @@ class PITFeatureEngineeringPipeline:
                 )
                 price_vs_sma = closes[-1] / sma - Decimal("1")
 
-            input_id = self._input_snapshot_id(required)
+            input_id = self._input_snapshot_id(required, mode)
             latest = required[-1]
             public_times = [bar.public_available_at for bar in required]
             vendor_times = [bar.vendor_available_at for bar in required]
@@ -284,8 +332,11 @@ class PITFeatureEngineeringPipeline:
 
             values = (
                 ("momentum_12_1", momentum, "decimal_return"),
+                ("momentum_6_2", momentum_6_2, "decimal_return"),
+                ("momentum_12_7", momentum_12_7, "decimal_return"),
                 ("short_term_reversal_1m", reversal, "decimal_return"),
                 ("realized_volatility_63", realized_vol, "annualized_decimal_volatility"),
+                ("realized_volatility_252", long_realized_vol, "annualized_decimal_volatility"),
                 ("average_daily_turnover_20", average_turnover, f"{turnover_bars[-1].currency}_per_session"),
                 ("price_vs_sma_50", price_vs_sma, "decimal_return"),
             )

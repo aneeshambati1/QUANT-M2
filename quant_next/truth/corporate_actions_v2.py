@@ -65,6 +65,8 @@ class ExtendedCorporateAction:
     revision_id: str = ""
     description: str = ""
     revision_number: int = 1
+    source_id: Optional[str] = None
+    availability_uncertain: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "action_type", ExtendedCAType(self.action_type))
@@ -117,13 +119,15 @@ class ExtendedCorporateAction:
             raise ValueError("record_date must be on or after ex_date")
         for field_name in (
             "successor_isin", "successor_instrument_id",
-            "predecessor_instrument_id", "source_url", "source_hash",
+            "predecessor_instrument_id", "source_url", "source_hash", "source_id",
         ):
             value = getattr(self, field_name)
             if value is not None and (
                 not isinstance(value, str) or not value.strip()
             ):
                 raise ValueError(f"{field_name} must be a non-empty string or None")
+        if not isinstance(self.availability_uncertain, bool):
+            raise TypeError("availability_uncertain must be a boolean")
         if (
             not isinstance(self.cash_amount_per_share, Decimal)
             or not self.cash_amount_per_share.is_finite()
@@ -335,6 +339,52 @@ class CorporateActionTimeline:
         ]
         return sorted(applicable, key=lambda c: (c.ex_date or date.min, c.action_id))
 
+
+    def get_historical_adjusting_actions(
+        self, instrument_id: str, trade_date: date, as_of_date: date,
+        decision_cutoff: datetime, *, mode=None,
+    ) -> List[ExtendedCorporateAction]:
+        """Resolve corporate-action revisions for events after a bar and by as-of."""
+        from quant_next.truth.pit_model import TemporalMode
+        if mode is None:
+            mode = TemporalMode.HISTORICAL_PUBLIC
+        if not isinstance(mode, TemporalMode):
+            raise TypeError("mode must be an explicit TemporalMode")
+        if not isinstance(instrument_id, str) or not instrument_id.strip():
+            raise ValueError("instrument_id must be a non-empty string")
+        if type(trade_date) is not date or type(as_of_date) is not date:
+            raise TypeError("trade_date and as_of_date must be datetime.date values")
+        if as_of_date < trade_date:
+            raise ValueError("as_of_date cannot precede trade_date")
+        if not isinstance(decision_cutoff, datetime) or decision_cutoff.tzinfo is None or decision_cutoff.utcoffset() is None:
+            raise ValueError("decision_cutoff must be timezone-aware")
+        cutoff = decision_cutoff.astimezone(timezone.utc)
+        eligible = []
+        for action in self._actions.get(instrument_id, []):
+            if mode is TemporalMode.HISTORICAL_PUBLIC:
+                visible = (
+                    not action.availability_uncertain
+                    and action.public_available_at is not None
+                    and action.public_available_at.astimezone(timezone.utc) <= cutoff
+                )
+            else:
+                visible = action.system_ingested_at.astimezone(timezone.utc) <= cutoff
+            if visible:
+                eligible.append(action)
+        by_id: Dict[str, List[ExtendedCorporateAction]] = {}
+        for action in eligible:
+            by_id.setdefault(action.action_id, []).append(action)
+        selected = []
+        for action_id, revisions in by_id.items():
+            highest = max(item.revision_number for item in revisions)
+            latest = [item for item in revisions if item.revision_number == highest]
+            if len(latest) != 1:
+                raise ValueError(f"ambiguous latest revision for corporate action {action_id}")
+            action = latest[0]
+            if action.ex_date is not None and trade_date < action.ex_date <= as_of_date:
+                selected.append(action)
+        return sorted(selected, key=lambda item: (item.ex_date or date.min, item.action_id))
+
     def cumulative_adjustment_factor(self, instrument_id: str, trade_date: date,
                                       decision_cutoff: datetime) -> Decimal:
         """Cumulative split/bonus historical-price multiplier.
@@ -346,4 +396,46 @@ class CorporateActionTimeline:
         factor = Decimal("1")
         for ca in cas:
             factor *= ca.price_adjustment_factor()
+        return factor
+
+    def historical_price_factor(
+        self,
+        instrument_id: str,
+        trade_date: date,
+        as_of_date: date,
+        decision_cutoff: datetime,
+        *,
+        previous_close_by_ex_date: Optional[Dict[date, Decimal]] = None,
+        mode=None,
+    ) -> Decimal:
+        """Return the PIT historical price multiplier for one raw price bar.
+
+        HISTORICAL_PUBLIC uses only actions with verified publication times;
+        SYSTEM_REPLAY uses the actual system-ingestion clock. Dividend/rights
+        events require the previous exchange-session close. Merger/demerger
+        continuity is intentionally rejected until successor-series valuation
+        is implemented.
+        """
+        references = previous_close_by_ex_date or {}
+        actions = self.get_historical_adjusting_actions(
+            instrument_id, trade_date, as_of_date, decision_cutoff, mode=mode,
+        )
+        factor = Decimal("1")
+        for action in actions:
+            if action.action_type in (ExtendedCAType.MERGER, ExtendedCAType.DEMERGER):
+                raise ValueError(
+                    f"{action.action_type.value} {action.action_id} requires explicit successor-series handling"
+                )
+            if action.action_type in (ExtendedCAType.DIVIDEND, ExtendedCAType.RIGHTS):
+                previous_close = references.get(action.ex_date)
+                if previous_close is None:
+                    raise ValueError(
+                        f"missing prior-session raw close for {action.action_type.value} "
+                        f"{action.action_id} on ex-date {action.ex_date}"
+                    )
+                factor *= action.price_adjustment_factor_for_reference(previous_close)
+            else:
+                factor *= action.price_adjustment_factor()
+        if not factor.is_finite() or factor <= 0:
+            raise ValueError("historical corporate-action factor must be positive and finite")
         return factor

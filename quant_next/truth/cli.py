@@ -1,8 +1,10 @@
-"""Operator CLI for local NSE/BSE EOD files and PIT-store inspection.
+"""Operator CLI for PIT data ingestion, feature preparation and forecast research.
 
-No network downloader, licence assertion, source-grade promotion, or forecasting
-is performed here. Local files are raw-archived and ingested into the existing
-canonical PIT store; unresolved rows remain unresolved.
+The CLI can download optional public NSE daily reports, archive operator-supplied
+NSE/BSE files, materialize PIT features, fit/evaluate frozen forecasts, and
+build forecast objects from stored feature revisions. It never certifies data
+rights, promotes source grades, manufactures missing market inputs or routes
+live orders; unresolved source and identity records remain fail-closed.
 """
 from __future__ import annotations
 
@@ -10,15 +12,37 @@ import argparse
 import json
 import os
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, time as dt_time
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 import csv
 import re
+import hashlib
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from quant_next.truth.canonical_pipeline import CanonicalHistoricalPipeline
 from quant_next.truth.coverage_report import CoverageGrade, PITCoverageReporter
-from quant_next.truth.exchange_calendar import ExchangeCalendar
+from quant_next.truth.exchange_calendar import CalendarGrade, ExchangeCalendar
+from quant_next.truth.corporate_actions_v2 import ExtendedCAType, ExtendedCorporateAction
+from quant_next.truth.historical_materializer import CanonicalHistoricalFeatureMaterializer
+from quant_next.truth.feature_engineering import PITFeatureEngineeringConfig
+from quant_next.evaluation.pit_dataset import PITTrainingDatasetBuilder
+from quant_next.evaluation.pit_linear_baseline import PITTrainingExample, PITLinearRidgeConfig
+from quant_next.evaluation.pit_distributional_forecaster import (
+    PITCalibrationApproval,
+    PITDistributionalConfig,
+    PITDistributionalForecaster,
+)
+from quant_next.evaluation.pit_feature_forecast_builder import (
+    PITFeatureForecastBuilder,
+    PITFeatureForecastRequest,
+    forecast_to_paper_bundle_dict,
+)
+from quant_next.discovery.forecast import DurationDistribution, ForecastDataGrade
+from quant_next.truth.pit_feature_store import PITFeatureStore
+from quant_next.truth.pit_model import TemporalMode
 from quant_next.truth.historical_coverage import (
     HistoricalCoverageAuditor,
     HistoricalSourceEvidence,
@@ -32,7 +56,9 @@ from quant_next.truth.source_registry import SourcePermissionStatus, SourceRegis
 from quant_next.truth.providers.bse_bhav import BSEBhavcopyProvider
 from quant_next.truth.providers.nse_bhav import NSEBhavcopyProvider
 from quant_next.truth.providers.nse_ingestion import NSEIngestionEngine
+from quant_next.truth.providers.nse_downloader import NSEArchiveDownloader
 from quant_next.truth.universe_instrument import PITInstrumentUniverseBuilder
+from quant_next.discovery.runner import run_pit_discovery
 
 
 def _iso_date(value: str) -> date:
@@ -86,6 +112,35 @@ def _parser() -> argparse.ArgumentParser:
     register.add_argument("--revision-reason", default="source permission registration")
     register.add_argument("--output", type=Path)
 
+
+    download_nse = commands.add_parser(
+        "download-nse-range",
+        help="download official NSE daily bhavcopy archives for explicit exchange sessions",
+    )
+    download_nse.add_argument("--start-date", type=_iso_date, required=True)
+    download_nse.add_argument("--end-date", type=_iso_date, required=True)
+    download_nse.add_argument("--directory", type=Path, required=True)
+    download_nse.add_argument("--store-dir", type=Path, required=True,
+                              help="PIT store containing reviewed data and calendar source permissions")
+    download_nse.add_argument("--source-id", default="nse:cm:public_reports:udiff_bhavcopy",
+                              help="exact registered source ID for this public-report product")
+    download_nse.add_argument("--permission-cutoff", type=_iso_datetime, required=True,
+                              help="timezone-aware cutoff at which reviewed permissions must already be knowable")
+    download_nse.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                              default=SourceUse.BACKTEST.value)
+    download_nse.add_argument("--calendar-sessions-csv", type=Path, required=True,
+                              help="CSV of actual exchange sessions, including special weekend sessions")
+    download_nse.add_argument("--calendar-sessions-date-column", default="session_date")
+    download_nse.add_argument("--calendar-source-id", required=True)
+    download_nse.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                              default=CalendarGrade.VERIFIED_OFFICIAL.value)
+    download_nse.add_argument("--delay-seconds", type=float, default=1.5)
+    download_nse.add_argument("--max-retries", type=int, default=3)
+    download_nse.add_argument("--timeout-seconds", type=int, default=30)
+    download_nse.add_argument("--confirm-public-report-use", action="store_true",
+                              help="attest that this download is within the terms for the selected public reports")
+    download_nse.add_argument("--output", type=Path)
+
     ingest = commands.add_parser(
         "ingest-local",
         help="archive and ingest local NSE/BSE CSV files (no network download)",
@@ -95,6 +150,8 @@ def _parser() -> argparse.ArgumentParser:
     ingest.add_argument("--start-date", type=_iso_date, required=True)
     ingest.add_argument("--end-date", type=_iso_date, required=True)
     ingest.add_argument("--store-dir", type=Path, required=True)
+    ingest.add_argument("--source-id",
+                        help="registered source ID; defaults to nse_bhavcopy or bse_bhavcopy")
     ingest.add_argument(
         "--license-tag",
         default="UNVERIFIED",
@@ -107,7 +164,175 @@ def _parser() -> argparse.ArgumentParser:
     )
     ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
     ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse), required=True)
+    ingest.add_argument("--publication-evidence-csv", type=Path,
+                        help="CSV with trade_date,public_available_at; archived and linked by SHA-256")
     ingest.add_argument("--output", type=Path)
+
+    ca_ingest = commands.add_parser(
+        "ingest-corporate-actions",
+        help="append source-attributed corporate-action revisions from an operator-supplied JSON file",
+    )
+    ca_ingest.add_argument("--store-dir", type=Path, required=True)
+    ca_ingest.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    ca_ingest.add_argument("--source-id", required=True)
+    ca_ingest.add_argument("--actions-json", type=Path, required=True)
+    ca_ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    ca_ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse), required=True)
+    ca_ingest.add_argument("--output", type=Path)
+
+    discovery = commands.add_parser(
+        "run-pit-discovery",
+        help="build a source-authorized PIT universe, run discovery families, and attach routing to a canonical market-input file",
+    )
+    discovery.add_argument("--store-dir", type=Path, required=True)
+    discovery.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    discovery.add_argument("--start-date", type=_iso_date, required=True)
+    discovery.add_argument("--as-of-date", type=_iso_date, required=True)
+    discovery.add_argument("--knowledge-cutoff", type=_iso_datetime, required=True)
+    discovery.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    discovery.add_argument("--series", default="EQ", help="comma-separated PIT listing series, e.g. EQ")
+    discovery.add_argument("--currency", default="INR")
+    discovery.add_argument("--mode", choices=tuple(x.value for x in TemporalMode),
+                           default=TemporalMode.HISTORICAL_PUBLIC.value)
+    discovery.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                           default=SourceUse.BACKTEST.value)
+    discovery.add_argument("--minimum-listing-sessions", type=int, default=1)
+    discovery.add_argument("--families", default="all",
+                           help="comma-separated family names or all: momentum_cross_sectional,reversal_cross_sectional,sector_rotation,volatility_timing")
+    discovery.add_argument("--calendar-sessions-csv", type=Path, required=True,
+                           help="explicit exchange-session CSV; strict VERIFIED_OFFICIAL calendar required")
+    discovery.add_argument("--calendar-sessions-date-column", default="session_date")
+    discovery.add_argument("--calendar-source-id", required=True,
+                           help="source registered for exchange_calendar in SourceRegistry")
+    discovery.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                           default=CalendarGrade.VERIFIED_OFFICIAL.value)
+    discovery.add_argument("--security-master-data-type", default="security_master",
+                           help="SourceRegistry data type for selected security-master revisions")
+    discovery.add_argument("--issuer-master-data-type", default="issuer_master",
+                           help="SourceRegistry data type for issuer/sector revisions when sector_rotation is selected")
+    discovery.add_argument("--market-input", type=Path, required=True,
+                           help="source-backed paper_session_market_inputs JSON for this exact decision session")
+    discovery.add_argument("--output", type=Path, required=True,
+                           help="new routed market-input JSON; the original market input is never overwritten")
+    discovery.add_argument("--report-output", type=Path, required=True,
+                           help="audit report JSON for this PIT discovery run")
+
+
+    materialize = commands.add_parser(
+        "materialize-features",
+        help="build source-authorized PIT adjusted bars and one-session features for one instrument",
+    )
+    materialize.add_argument("--store-dir", type=Path, required=True)
+    materialize.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    materialize.add_argument("--instrument-id", required=True)
+    materialize.add_argument("--series", default="EQ")
+    materialize.add_argument("--currency", default="INR")
+    materialize.add_argument("--start-date", type=_iso_date, required=True)
+    materialize.add_argument("--as-of-date", type=_iso_date, required=True)
+    materialize.add_argument("--decision-cutoff", type=_iso_datetime, required=True)
+    materialize.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    materialize.add_argument("--mode", choices=tuple(x.value for x in TemporalMode),
+                             default=TemporalMode.HISTORICAL_PUBLIC.value)
+    materialize.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                             default=SourceUse.BACKTEST.value)
+    materialize.add_argument("--calendar-sessions-csv", type=Path,
+                              help="CSV of actual exchange sessions; required for strict materialization")
+    materialize.add_argument("--calendar-sessions-date-column", default="session_date")
+    materialize.add_argument("--calendar-holidays-csv", type=Path,
+                              help="weekday holiday list; exploratory only, cannot represent special sessions")
+    materialize.add_argument("--calendar-date-column", default="holiday_date")
+    materialize.add_argument("--calendar-source-id", required=True)
+    materialize.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                             default=CalendarGrade.VERIFIED_OFFICIAL.value)
+    materialize.add_argument("--allow-incomplete-session-calendar", action="store_true",
+                              help="exploratory only; skips verified calendar and consecutive-session checks")
+    materialize.add_argument("--output", type=Path)
+
+
+    dataset = commands.add_parser(
+        "build-pit-training-dataset",
+        help="build source-authorized PIT features and matured forward labels for a supplied instrument universe",
+    )
+    dataset.add_argument("--store-dir", type=Path, required=True)
+    dataset.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    dataset.add_argument("--instrument-ids-file", type=Path, required=True,
+                         help="CSV with one canonical instrument_id column; must include delisted securities")
+    dataset.add_argument("--series", default="EQ")
+    dataset.add_argument("--currency", default="INR")
+    dataset.add_argument("--start-date", type=_iso_date, required=True)
+    dataset.add_argument("--dataset-cutoff", type=_iso_date, required=True,
+                         help="last exchange session whose labels are fully known")
+    dataset.add_argument("--training-knowledge-cutoff", type=_iso_datetime, required=True)
+    dataset.add_argument("--session-cutoff-time", default="23:59:00",
+                         help="Asia/Kolkata time at which daily feature information is deemed available")
+    dataset.add_argument("--horizon-sessions", type=int, choices=(21, 63, 126, 189, 252, 378), required=True)
+    dataset.add_argument("--sample-stride-sessions", type=int)
+    dataset.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    dataset.add_argument("--mode", choices=tuple(x.value for x in TemporalMode),
+                         default=TemporalMode.HISTORICAL_PUBLIC.value)
+    dataset.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                         default=SourceUse.BACKTEST.value)
+    dataset.add_argument("--calendar-sessions-csv", type=Path,
+                         help="CSV of actual exchange sessions; required for strict dataset builds")
+    dataset.add_argument("--calendar-sessions-date-column", default="session_date")
+    dataset.add_argument("--calendar-holidays-csv", type=Path,
+                         help="weekday holiday list; exploratory only, cannot represent special sessions")
+    dataset.add_argument("--calendar-date-column", default="holiday_date")
+    dataset.add_argument("--calendar-source-id", required=True)
+    dataset.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                         default=CalendarGrade.VERIFIED_OFFICIAL.value)
+    dataset.add_argument("--allow-incomplete-session-calendar", action="store_true",
+                         help="exploratory only; skips official-calendar and consecutive-session enforcement")
+    dataset.add_argument("--persist-features", action="store_true",
+                         help="append generated PIT feature revisions to the PIT store")
+    dataset.add_argument("--output", type=Path, required=True)
+
+
+    fit_forecaster = commands.add_parser(
+        "fit-pit-forecaster",
+        help="fit the frozen three-window PIT distributional forecaster from a verified dataset bundle",
+    )
+    fit_forecaster.add_argument("--dataset-json", type=Path, required=True)
+    fit_forecaster.add_argument("--training-cutoff", type=_iso_date, required=True)
+    fit_forecaster.add_argument("--evaluation-start", type=_iso_date, required=True)
+    fit_forecaster.add_argument("--evaluation-cutoff", type=_iso_date, required=True)
+    fit_forecaster.add_argument("--minimum-training-samples", type=int, default=30)
+    fit_forecaster.add_argument("--minimum-residual-samples", type=int, default=100)
+    fit_forecaster.add_argument("--minimum-evaluation-samples", type=int, default=100)
+    fit_forecaster.add_argument("--ridge-alpha", default="1.0")
+    fit_forecaster.add_argument("--nominal-interval-coverage", default="0.90")
+    fit_forecaster.add_argument("--model-output", type=Path, required=True)
+    fit_forecaster.add_argument("--report-output", type=Path, required=True)
+
+
+    forecast_session = commands.add_parser(
+        "forecast-pit-session",
+        help="build deterministic distributional forecasts from stored PIT features for one session",
+    )
+    forecast_session.add_argument("--store-dir", type=Path, required=True)
+    forecast_session.add_argument("--model-json", type=Path, required=True)
+    forecast_session.add_argument("--request-json", type=Path, required=True,
+                                  help="JSON containing one session and per-instrument duration/OOD/cost inputs")
+    forecast_session.add_argument("--mode", choices=tuple(x.value for x in TemporalMode),
+                                  default=TemporalMode.HISTORICAL_PUBLIC.value)
+    forecast_session.add_argument("--approval-json", type=Path,
+                                  help="optional independent reviewer attestation for the exact frozen model report")
+    forecast_session.add_argument("--output", type=Path, required=True)
+
+    walk_forward = commands.add_parser(
+        "walk-forward-pit-forecaster",
+        help="fit sequential expanding-window PIT forecasters from a predeclared split manifest",
+    )
+    walk_forward.add_argument("--dataset-json", type=Path, required=True)
+    walk_forward.add_argument("--split-manifest-json", type=Path, required=True,
+                              help="ordered JSON array of training_cutoff/evaluation_start/evaluation_cutoff windows")
+    walk_forward.add_argument("--model-output-dir", type=Path, required=True)
+    walk_forward.add_argument("--report-output", type=Path, required=True)
+    walk_forward.add_argument("--minimum-training-samples", type=int, default=30)
+    walk_forward.add_argument("--minimum-residual-samples", type=int, default=100)
+    walk_forward.add_argument("--minimum-evaluation-samples", type=int, default=100)
+    walk_forward.add_argument("--ridge-alpha", default="1.0")
+    walk_forward.add_argument("--nominal-interval-coverage", default="0.90")
 
     coverage = commands.add_parser(
         "coverage",
@@ -404,6 +629,999 @@ def _audit_coverage(args: argparse.Namespace) -> int:
         store.close()
 
 
+def _read_publication_evidence_csv(path: Path) -> dict[date, datetime]:
+    """Read one explicitly supplied publisher timestamp for each session date."""
+    if not path.exists() or not path.is_file():
+        raise ValueError(f"publication evidence CSV does not exist: {path}")
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames:
+            raise ValueError("publication evidence CSV must have a header")
+        columns = {name.strip().lower(): name for name in reader.fieldnames}
+        if not {"trade_date", "public_available_at"}.issubset(columns):
+            raise ValueError("publication evidence CSV requires trade_date,public_available_at columns")
+        result = {}
+        for line, row in enumerate(reader, start=2):
+            try:
+                day = date.fromisoformat((row.get(columns["trade_date"]) or "").strip())
+                published = _iso_datetime((row.get(columns["public_available_at"]) or "").strip())
+            except Exception as exc:
+                raise ValueError(f"invalid publication evidence at CSV line {line}: {exc}") from exc
+            if published.date() < day:
+                raise ValueError(f"publication timestamp precedes trade date at CSV line {line}")
+            if day in result:
+                raise ValueError(f"duplicate publication evidence for {day}")
+            result[day] = published
+    if not result:
+        raise ValueError("publication evidence CSV contains no rows")
+    return result
+
+
+def _ingest_corporate_actions(args: argparse.Namespace) -> int:
+    if not args.actions_json.exists() or not args.actions_json.is_file():
+        raise ValueError(f"corporate-action JSON file does not exist: {args.actions_json}")
+    raw = args.actions_json.read_bytes()
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("corporate-action input must be UTF-8 JSON") from exc
+    if not isinstance(payload, list) or not payload:
+        raise ValueError("corporate-action JSON must contain a non-empty array")
+    evidence_hash = hashlib.sha256(raw).hexdigest()
+
+    def parse_day(value, field):
+        if value is None:
+            return None
+        try:
+            return date.fromisoformat(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{field} must use YYYY-MM-DD or be null") from exc
+
+    def parse_time(value, field):
+        if value is None:
+            return None
+        return _iso_datetime(value)
+
+    from decimal import Decimal
+    actions = []
+    for index, row in enumerate(payload):
+        if not isinstance(row, dict):
+            raise ValueError(f"corporate-action array item {index} must be an object")
+        actions.append(ExtendedCorporateAction(
+            action_id=row["action_id"],
+            instrument_id=row["instrument_id"],
+            issuer_id=row.get("issuer_id"),
+            action_type=ExtendedCAType(row["action_type"]),
+            announced_at=parse_time(row.get("announced_at"), "announced_at"),
+            public_available_at=parse_time(row.get("public_available_at"), "public_available_at"),
+            system_ingested_at=parse_time(row.get("system_ingested_at"), "system_ingested_at"),
+            ex_date=parse_day(row.get("ex_date"), "ex_date"),
+            record_date=parse_day(row.get("record_date"), "record_date"),
+            effective_date=parse_day(row.get("effective_date"), "effective_date"),
+            ratio_numerator=int(row.get("ratio_numerator", 1)),
+            ratio_denominator=int(row.get("ratio_denominator", 1)),
+            cash_amount_per_share=Decimal(str(row.get("cash_amount_per_share", "0"))),
+            rights_subscription_price=(
+                Decimal(str(row["rights_subscription_price"]))
+                if row.get("rights_subscription_price") is not None else None
+            ),
+            rights_ratio=row.get("rights_ratio"),
+            demerger_allocation_pct=(
+                Decimal(str(row["demerger_allocation_pct"]))
+                if row.get("demerger_allocation_pct") is not None else None
+            ),
+            successor_isin=row.get("successor_isin"),
+            successor_instrument_id=row.get("successor_instrument_id"),
+            predecessor_instrument_id=row.get("predecessor_instrument_id"),
+            source_url=row.get("source_url"),
+            source_hash=row.get("source_hash") or evidence_hash,
+            revision_id=row.get("revision_id", ""),
+            description=row.get("description", ""),
+            revision_number=int(row.get("revision_number", 1)),
+            source_id=args.source_id,
+            availability_uncertain=bool(row.get("availability_uncertain", True)),
+        ))
+
+    store = PersistentPITStore(args.store_dir)
+    try:
+        store.store_raw_file(
+            raw, args.source_id, args.actions_json.name,
+            license_tag="OPERATOR_SUPPLIED_CA_EVIDENCE",
+            acquired_method="operator_supplied_local",
+        )
+        security_master = PITSecurityMaster(store)
+        calendar = ExchangeCalendar(exchange=args.exchange)
+        universe = PITInstrumentUniverseBuilder(security_master, calendar)
+        nse = NSEIngestionEngine(pit_store=store, provider=NSEBhavcopyProvider(),
+                                 identity_resolver=PITIdentityResolver(store=store))
+        pipeline = CanonicalHistoricalPipeline(
+            store, nse, security_master, universe, SourceRegistry(store),
+            bse_provider=BSEBhavcopyProvider(),
+        )
+        revisions = pipeline.ingest_corporate_actions(
+            actions, args.source_id,
+            permission_cutoff=args.permission_cutoff,
+            use=SourceUse(args.use),
+        )
+        _write_json(args.output, {
+            "operation": "ingest_corporate_actions",
+            "source_id": args.source_id,
+            "input_sha256": evidence_hash,
+            "revisions_persisted": len(revisions),
+            "revision_ids": list(revisions),
+            "permission_use": args.use,
+            "source_registry_check": "PASSED",
+            "legal_or_source_validation": "NOT_INDEPENDENTLY_PERFORMED",
+        })
+        return 0
+    finally:
+        store.close()
+
+
+
+def _load_exchange_calendar(
+    args: argparse.Namespace,
+    exchange: str,
+    *,
+    require_explicit_sessions: bool,
+    require_verified_grade: bool = False,
+) -> tuple[ExchangeCalendar, str, str]:
+    """Load an exact session calendar, or an explicitly exploratory holiday approximation."""
+    calendar = ExchangeCalendar(exchange=exchange)
+    sessions_path = getattr(args, "calendar_sessions_csv", None)
+    holidays_path = getattr(args, "calendar_holidays_csv", None)
+    if sessions_path is not None and holidays_path is not None:
+        raise ValueError("choose either --calendar-sessions-csv or --calendar-holidays-csv, not both")
+    grade = CalendarGrade(args.calendar_grade)
+    if sessions_path is not None:
+        digest = calendar.load_session_csv(
+            sessions_path,
+            date_column=args.calendar_sessions_date_column,
+            source_id=args.calendar_source_id,
+            grade=grade,
+            note=f"Operator-supplied {exchange} explicit session schedule; grade is an attestation.",
+        )
+        mode = "explicit_sessions"
+    elif holidays_path is not None:
+        if require_explicit_sessions:
+            raise ValueError(
+                "strict historical work requires --calendar-sessions-csv with every actual "
+                "exchange session; a weekday/holiday approximation omits special sessions"
+            )
+        if grade is CalendarGrade.VERIFIED_OFFICIAL:
+            raise ValueError(
+                "a holiday-only file cannot be graded VERIFIED_OFFICIAL as a complete session "
+                "schedule; use an explicit session CSV or an exploratory grade"
+            )
+        digest = calendar.load_holiday_csv(
+            holidays_path,
+            date_column=args.calendar_date_column,
+            source_id=args.calendar_source_id,
+            grade=grade,
+            note=f"Operator-supplied {exchange} holiday list; weekdays are otherwise assumed.",
+        )
+        mode = "weekday_plus_holidays_approximation"
+    else:
+        raise ValueError("supply --calendar-sessions-csv (preferred) or --calendar-holidays-csv")
+    if require_verified_grade and calendar.grade is not CalendarGrade.VERIFIED_OFFICIAL:
+        raise ValueError("strict historical work requires a VERIFIED_OFFICIAL explicit session calendar")
+    return calendar, digest, mode
+
+
+def _download_nse_range(args: argparse.Namespace) -> int:
+    if not args.confirm_public_report_use:
+        raise ValueError(
+            "download requires --confirm-public-report-use; the flag records "
+            "your attestation and does not grant rights to chargeable bulk data"
+        )
+    if args.end_date < args.start_date:
+        raise ValueError("--end-date must be on or after --start-date")
+    if args.delay_seconds < 0 or args.max_retries < 1 or args.timeout_seconds < 1:
+        raise ValueError("delay must be non-negative; retries and timeout must be positive")
+    calendar, calendar_sha, calendar_mode = _load_exchange_calendar(
+        args, "NSE", require_explicit_sessions=True,
+    )
+    sessions = tuple(calendar.trading_days(args.start_date, args.end_date))
+    if not sessions:
+        raise ValueError("the requested date range contains no NSE sessions in the supplied calendar")
+
+    permission_use = SourceUse(args.use)
+    store = PersistentPITStore(args.store_dir)
+    try:
+        registry = SourceRegistry(store)
+        eod_authorization = registry.authorize(
+            args.source_id,
+            "eod_ohlcv",
+            permission_use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        calendar_authorization = registry.authorize(
+            args.calendar_source_id,
+            "exchange_calendar",
+            permission_use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        downloader = NSEArchiveDownloader(
+            args.directory,
+            delay_sec=args.delay_seconds,
+            max_retries=args.max_retries,
+            timeout_sec=args.timeout_seconds,
+        )
+        report = downloader.download_sessions(sessions)
+        _write_json(args.output, {
+            "schema_version": 1,
+            "operation": "nse_public_report_download",
+            "exchange": "NSE",
+            "start_date": args.start_date.isoformat(),
+            "end_date": args.end_date.isoformat(),
+            "source_id": args.source_id,
+            "permission_use": permission_use.value,
+            "permission_cutoff": args.permission_cutoff.isoformat(),
+            "source_permission_revision_id": eod_authorization.revision_id,
+            "calendar_source_id": args.calendar_source_id,
+            "calendar_permission_revision_id": calendar_authorization.revision_id,
+            "calendar_grade": calendar.grade.value,
+            "calendar_mode": calendar_mode,
+            "calendar_session_count": len(sessions),
+            "calendar_file_sha256": calendar_sha,
+            "operator_use_attestation": "CONFIRMED_NOT_INDEPENDENTLY_VERIFIED",
+            "requested_sessions": report.requested,
+            "downloaded": report.downloaded,
+            "failed": report.failed,
+            "skipped_existing": report.skipped_existing,
+            "failed_dates": [day.isoformat() for day in report.failed_dates],
+            "files": [
+                {
+                    "trade_date": item.trade_date.isoformat(),
+                    "status": item.status,
+                    "csv_path": item.file_path,
+                    "bytes_downloaded": item.bytes_downloaded,
+                    "error": item.error,
+                    "archive_path": item.archive_path,
+                    "archive_sha256": item.archive_sha256,
+                    "csv_sha256": item.csv_sha256,
+                }
+                for item in report.results
+            ],
+            "next_step": "Import with the same --source-id and a valid permission cutoff; supply actual publication-time evidence before strict historical-public materialization.",
+        })
+        return 0 if report.failed == 0 else 1
+    finally:
+        store.close()
+
+
+def _materialize_features(args: argparse.Namespace) -> int:
+    if not (args.store_dir / "pit.duckdb").exists():
+        raise ValueError(f"PIT store does not exist: {args.store_dir}")
+    if args.as_of_date < args.start_date:
+        raise ValueError("--as-of-date must be on or after --start-date")
+    try:
+        instrument_id = UUID(args.instrument_id)
+    except ValueError as exc:
+        raise ValueError("--instrument-id must be a canonical UUID") from exc
+
+    store = PersistentPITStore(args.store_dir)
+    try:
+        calendar, calendar_sha, calendar_mode = _load_exchange_calendar(
+            args,
+            args.exchange,
+            require_explicit_sessions=not args.allow_incomplete_session_calendar,
+            require_verified_grade=not args.allow_incomplete_session_calendar,
+        )
+        security_master = PITSecurityMaster(store)
+        universe = PITInstrumentUniverseBuilder(security_master, calendar)
+        nse = NSEIngestionEngine(
+            pit_store=store,
+            provider=NSEBhavcopyProvider(),
+            identity_resolver=PITIdentityResolver(store=store),
+        )
+        pipeline = CanonicalHistoricalPipeline(
+            store, nse, security_master, universe, SourceRegistry(store),
+            bse_provider=BSEBhavcopyProvider(),
+        )
+        materializer = CanonicalHistoricalFeatureMaterializer(
+            pipeline,
+            calendar,
+            feature_store=PITFeatureStore(store),
+            currency=args.currency,
+            require_complete_sessions=not args.allow_incomplete_session_calendar,
+        )
+        result = materializer.materialize_session(
+            instrument_id,
+            args.start_date,
+            args.as_of_date,
+            args.decision_cutoff,
+            permission_cutoff=args.permission_cutoff,
+            use=SourceUse(args.use),
+            mode=TemporalMode(args.mode),
+            series=(args.series,),
+            persist=True,
+        )
+        _write_json(args.output, {
+            "schema_version": 1,
+            "operation": "canonical_pit_feature_materialization",
+            "instrument_id": str(result.instrument_id),
+            "as_of_date": result.as_of_date.isoformat(),
+            "decision_cutoff": result.decision_cutoff.isoformat(),
+            "temporal_mode": result.mode.value,
+            "raw_bar_count": result.raw_bar_count,
+            "adjusted_bar_count": len(result.adjusted_bars),
+            "feature_snapshots": [
+                {
+                    "feature_name": item.feature_name,
+                    "value": str(item.value),
+                    "unit": item.unit,
+                    "feature_version": item.feature_version,
+                    "input_snapshot_id": item.input_snapshot_id,
+                    "effective_at": item.effective_at.isoformat(),
+                    "public_available_at": (
+                        item.public_available_at.isoformat() if item.public_available_at else None
+                    ),
+                    "availability_uncertain": item.availability_uncertain,
+                }
+                for item in result.feature_snapshots
+            ],
+            "adjustment_basis_id": result.adjustment_basis_id,
+            "corporate_action_revisions": list(result.corporate_action_revisions),
+            "source_ids": list(result.source_ids),
+            "source_hashes": list(result.source_hashes),
+            "calendar_grade": result.calendar_grade,
+            "calendar_file_sha256": calendar_sha,
+            "calendar_mode": calendar_mode,
+            "feature_store": "APPENDED",
+            "forecast_training": "NOT_PERFORMED",
+            "benchmark_or_tax_materialization": "NOT_PERFORMED",
+        })
+        return 0
+    finally:
+        store.close()
+
+
+
+
+def _fit_pit_forecaster(args: argparse.Namespace) -> int:
+    if not args.dataset_json.exists() or not args.dataset_json.is_file():
+        raise ValueError(f"dataset bundle does not exist: {args.dataset_json}")
+    raw_bytes = args.dataset_json.read_bytes()
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("dataset bundle must be valid UTF-8 JSON") from exc
+    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+        raise ValueError("unsupported PIT dataset bundle schema")
+    supplied_bundle_hash = payload.get("dataset_bundle_sha256")
+    if not isinstance(supplied_bundle_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", supplied_bundle_hash):
+        raise ValueError("dataset bundle is missing a valid dataset_bundle_sha256")
+    unhashed = dict(payload)
+    del unhashed["dataset_bundle_sha256"]
+    canonical = json.dumps(
+        unhashed, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+    computed_bundle_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    if computed_bundle_hash != supplied_bundle_hash:
+        raise ValueError("dataset bundle integrity check failed")
+    if payload.get("operation") != "pit_training_dataset":
+        raise ValueError("input is not a PIT training dataset bundle")
+    dataset_cutoff = _iso_date(payload.get("dataset_cutoff", ""))
+    if args.evaluation_cutoff > dataset_cutoff:
+        raise ValueError("evaluation cutoff cannot exceed the dataset cutoff")
+    if not isinstance(payload.get("examples"), list) or not payload["examples"]:
+        raise ValueError("dataset bundle contains no training examples")
+
+    examples = []
+    for index, item in enumerate(payload["examples"], start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"dataset example {index} must be an object")
+        if not item.get("label_snapshot_id"):
+            raise ValueError(f"dataset example {index} lacks label source provenance")
+        features = item.get("features")
+        if not isinstance(features, dict) or not features:
+            raise ValueError(f"dataset example {index} has no feature vector")
+        try:
+            examples.append(PITTrainingExample(
+                instrument_id=UUID(item["instrument_id"]),
+                feature_as_of=_iso_date(item["feature_as_of"]),
+                target_start=_iso_date(item["target_start"]),
+                target_end=_iso_date(item["target_end"]),
+                target_horizon_sessions=int(item["target_horizon_sessions"]),
+                feature_snapshot_id=item["feature_snapshot_id"],
+                feature_version=item["feature_version"],
+                features={key: Decimal(value) for key, value in features.items()},
+                target_return=Decimal(item["target_return"]),
+                label_snapshot_id=item["label_snapshot_id"],
+            ))
+        except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+            raise ValueError(f"invalid PIT training example {index}: {exc}") from exc
+
+    config = PITDistributionalConfig(
+        ridge=PITLinearRidgeConfig(
+            ridge_alpha=Decimal(args.ridge_alpha),
+            minimum_samples=args.minimum_training_samples,
+        ),
+        minimum_residual_samples=args.minimum_residual_samples,
+        minimum_evaluation_samples=args.minimum_evaluation_samples,
+        nominal_interval_coverage=Decimal(args.nominal_interval_coverage),
+    )
+    model = PITDistributionalForecaster.fit(
+        tuple(examples),
+        training_cutoff=args.training_cutoff,
+        evaluation_start=args.evaluation_start,
+        evaluation_cutoff=args.evaluation_cutoff,
+        config=config,
+    )
+    model_artifact_sha256 = model.save(args.model_output)
+    report = model.training_report
+    metrics = report.calibration.metrics
+    output = {
+        "schema_version": 1,
+        "operation": "pit_distributional_forecaster_fit",
+        "dataset_bundle_sha256": supplied_bundle_hash,
+        "dataset_cutoff": dataset_cutoff.isoformat(),
+        "training_cutoff": report.training_cutoff.isoformat(),
+        "residual_pool_end": report.residual_pool_end.isoformat(),
+        "evaluation_start": metrics.evaluation_start.isoformat(),
+        "evaluation_end": report.evaluation_end.isoformat(),
+        "model_id": model.model_id,
+        "model_version": model.model_version,
+        "model_artifact_sha256": model_artifact_sha256,
+        "model_artifact_path": str(args.model_output),
+        "training_sample_count": report.training_sample_count,
+        "residual_sample_count": report.residual_sample_count,
+        "evaluation_sample_count": report.evaluation_sample_count,
+        "residual_pool_sha256": report.residual_pool_sha256,
+        "evaluation_report_sha256": report.evaluation_report_sha256,
+        "metrics": {
+            "sample_count": metrics.sample_count,
+            "calibrated": metrics.calibrated,
+            "method": metrics.method,
+            "brier_score": str(metrics.brier_score) if metrics.brier_score is not None else None,
+            "conformal_interval_coverage": (
+                str(metrics.conformal_interval_coverage)
+                if metrics.conformal_interval_coverage is not None else None
+            ),
+            "nominal_interval_coverage": (
+                str(metrics.nominal_interval_coverage)
+                if metrics.nominal_interval_coverage is not None else None
+            ),
+            "mean_absolute_calibration_error": (
+                str(metrics.mean_absolute_calibration_error)
+                if metrics.mean_absolute_calibration_error is not None else None
+            ),
+            "mean_pinball_loss": str(report.calibration.mean_pinball_loss),
+            "expected_return_mae": str(report.calibration.expected_return_mae),
+            "observed_positive_rate": str(report.calibration.observed_positive_rate),
+            "quantile_hit_rates": [
+                {"quantile": str(level), "hit_rate": str(rate)}
+                for level, rate in report.calibration.quantile_hit_rates
+            ],
+        },
+        "approval_required": True,
+        "allocation_eligible": model.allocation_eligible,
+        "promotion": "NOT_PERFORMED",
+        "real_money_execution": "NOT_PERFORMED",
+    }
+    _write_json(args.report_output, output)
+    return 0
+
+
+
+def _forecast_pit_session(args: argparse.Namespace) -> int:
+    if not args.store_dir.is_dir() or not (args.store_dir / "pit.duckdb").exists():
+        raise ValueError(f"PIT store does not exist: {args.store_dir}")
+    if not args.model_json.is_file():
+        raise ValueError(f"forecast model artifact does not exist: {args.model_json}")
+    if not args.request_json.is_file():
+        raise ValueError(f"forecast request file does not exist: {args.request_json}")
+
+    model_bytes = args.model_json.read_bytes()
+    model_sha256 = hashlib.sha256(model_bytes).hexdigest()
+    forecaster = PITDistributionalForecaster.load(args.model_json)
+    request_bytes = args.request_json.read_bytes()
+    try:
+        payload = json.loads(request_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("forecast request must be valid UTF-8 JSON") from exc
+    if not isinstance(payload, dict) or type(payload.get("schema_version")) is not int or payload["schema_version"] != 1:
+        raise ValueError("forecast request schema_version must be integer 1")
+    if payload.get("operation") != "pit_forecast_session":
+        raise ValueError("forecast request operation must be pit_forecast_session")
+    raw_requests = payload.get("requests")
+    if not isinstance(raw_requests, list) or not raw_requests:
+        raise ValueError("forecast request must contain a non-empty requests array")
+    mode = TemporalMode(args.mode)
+
+    approval = None
+    if args.approval_json is not None:
+        if not args.approval_json.is_file():
+            raise ValueError(f"approval file does not exist: {args.approval_json}")
+        try:
+            approval_raw = json.loads(args.approval_json.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("approval file must be readable UTF-8 JSON") from exc
+        if not isinstance(approval_raw, dict):
+            raise ValueError("approval file must contain a JSON object")
+        try:
+            approval = PITCalibrationApproval(
+                model_id=approval_raw["model_id"],
+                evaluation_report_sha256=approval_raw["evaluation_report_sha256"],
+                reviewer_ref=approval_raw["reviewer_ref"],
+                approved_at=_iso_datetime(approval_raw["approved_at"]),
+                rationale=approval_raw["rationale"],
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"invalid PIT calibration approval: {exc}") from exc
+
+    parsed_requests = []
+    seen = set()
+    for index, raw in enumerate(raw_requests):
+        label = f"requests[{index}]"
+        if not isinstance(raw, dict):
+            raise ValueError(f"{label} must be an object")
+        try:
+            instrument_id = UUID(raw["instrument_id"])
+            feature_as_of = _iso_date(raw["feature_as_of"])
+            cutoff_at = _iso_datetime(raw["cutoff_at"])
+            data_grade = ForecastDataGrade(raw.get("data_grade", ForecastDataGrade.UNVERIFIED.value))
+            duration_raw = raw["duration"]
+            if not isinstance(duration_raw, dict):
+                raise ValueError("duration must be an object")
+            duration = DurationDistribution(
+                expected_sessions=Decimal(str(duration_raw["expected_sessions"])),
+                q10_sessions=Decimal(str(duration_raw["q10_sessions"])),
+                q50_sessions=Decimal(str(duration_raw["q50_sessions"])),
+                q90_sessions=Decimal(str(duration_raw["q90_sessions"])),
+                probability_thesis_invalidated_before_horizon=(
+                    Decimal(str(duration_raw["probability_thesis_invalidated_before_horizon"]))
+                    if duration_raw.get("probability_thesis_invalidated_before_horizon") is not None
+                    else None
+                ),
+            )
+            request = PITFeatureForecastRequest(
+                instrument_id=instrument_id,
+                feature_as_of=feature_as_of,
+                cutoff_at=cutoff_at,
+                data_grade=data_grade,
+                out_of_distribution_score=Decimal(str(raw["out_of_distribution_score"])),
+                estimated_round_trip_cost=Decimal(str(raw["estimated_round_trip_cost"])),
+                duration=duration,
+            )
+        except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+            raise ValueError(f"invalid {label}: {exc}") from exc
+        key = (request.instrument_id, request.feature_as_of, request.cutoff_at)
+        if key in seen:
+            raise ValueError(f"duplicate forecast request for instrument/session: {label}")
+        seen.add(key)
+        parsed_requests.append(request)
+
+    session_dates = {request.feature_as_of for request in parsed_requests}
+    cutoffs = {request.cutoff_at for request in parsed_requests}
+    if len(session_dates) != 1 or len(cutoffs) != 1:
+        raise ValueError("all forecast requests must share one feature_as_of session and one cutoff_at")
+    feature_as_of = next(iter(session_dates))
+    cutoff_at = next(iter(cutoffs))
+
+    store = PersistentPITStore(args.store_dir)
+    try:
+        builder = PITFeatureForecastBuilder(PITFeatureStore(store), forecaster)
+        results = []
+        for request in sorted(parsed_requests, key=lambda item: item.instrument_id.hex):
+            built = builder.build(request, mode=mode, approval=approval)
+            forecast = built.forecast
+            horizon = forecast.horizons[0].horizon_sessions
+            eligible, eligibility_reason = forecast.allocation_eligibility(horizon)
+            results.append({
+                "forecast": forecast_to_paper_bundle_dict(forecast),
+                "provenance": {
+                    "input_snapshot_id": built.input_snapshot_id,
+                    "feature_revision_ids": list(built.feature_revision_ids),
+                    "source_ids": list(built.source_ids),
+                    "source_hashes": list(built.source_hashes),
+                    "allocation_eligible": eligible,
+                    "allocation_eligibility_reason": eligibility_reason,
+                },
+            })
+        output = {
+            "schema_version": 1,
+            "operation": "pit_forecast_session",
+            "temporal_mode": mode.value,
+            "feature_as_of": feature_as_of.isoformat(),
+            "cutoff_at": cutoff_at.isoformat(),
+            "model_id": forecaster.model_id,
+            "model_version": forecaster.model_version,
+            "model_artifact_sha256": model_sha256,
+            "request_sha256": hashlib.sha256(request_bytes).hexdigest(),
+            "approval_required": True,
+            "approval_supplied": approval is not None,
+            "promotion": "NOT_PERFORMED",
+            "real_money_execution": "NOT_PERFORMED",
+            "forecasts": results,
+            "limitations": [
+                "OOD score, estimated round-trip cost and duration distribution are explicit caller-supplied assumptions.",
+                "This command does not create quotes, ADV, restrictions, sectors, return panels, benchmarks or tax estimates.",
+                "Unapproved or non-VERIFIED_PIT forecasts remain allocation-ineligible.",
+                "A successful forecast build is not a strategy backtest, profitability claim or promotion decision.",
+            ],
+        }
+        _write_json(args.output, output)
+    finally:
+        store.close()
+    print(json.dumps({
+        "status": "completed",
+        "forecast_count": len(parsed_requests),
+        "allocation_eligible_count": sum(
+            bool(item["provenance"]["allocation_eligible"]) for item in results
+        ),
+        "output": str(args.output),
+    }, indent=2))
+    return 0
+
+
+def _walk_forward_pit_forecaster(args: argparse.Namespace) -> int:
+    if not args.split_manifest_json.exists() or not args.split_manifest_json.is_file():
+        raise ValueError(f"split manifest does not exist: {args.split_manifest_json}")
+    raw = args.split_manifest_json.read_bytes()
+    try:
+        manifest = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("split manifest must be valid UTF-8 JSON") from exc
+    if not isinstance(manifest, list) or len(manifest) < 2:
+        raise ValueError("walk-forward manifest must contain at least two chronological folds")
+    folds = []
+    previous = None
+    for index, item in enumerate(manifest, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"fold {index} must be an object")
+        try:
+            training_cutoff = _iso_date(item["training_cutoff"])
+            evaluation_start = _iso_date(item["evaluation_start"])
+            evaluation_cutoff = _iso_date(item["evaluation_cutoff"])
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"fold {index} must define all three split dates") from exc
+        if not training_cutoff < evaluation_start < evaluation_cutoff:
+            raise ValueError(f"fold {index} must satisfy training_cutoff < evaluation_start < evaluation_cutoff")
+        if previous is not None:
+            if training_cutoff <= previous["training_cutoff"]:
+                raise ValueError("walk-forward training cutoffs must strictly increase")
+            if not previous["evaluation_start"] <= training_cutoff <= previous["evaluation_cutoff"]:
+                raise ValueError("each later training cutoff must fall inside the prior fold's OOS window")
+            if evaluation_start < previous["evaluation_cutoff"]:
+                raise ValueError("walk-forward OOS evaluation windows must not overlap")
+        fold = {
+            "fold": index,
+            "training_cutoff": training_cutoff,
+            "evaluation_start": evaluation_start,
+            "evaluation_cutoff": evaluation_cutoff,
+        }
+        folds.append(fold)
+        previous = fold
+
+    args.model_output_dir.mkdir(parents=True, exist_ok=True)
+    fold_reports = []
+    for fold in folds:
+        number = fold["fold"]
+        model_path = args.model_output_dir / f"fold-{number:02d}-model.json"
+        report_path = args.model_output_dir / f"fold-{number:02d}-report.json"
+        fold_args = argparse.Namespace(
+            dataset_json=args.dataset_json,
+            training_cutoff=fold["training_cutoff"],
+            evaluation_start=fold["evaluation_start"],
+            evaluation_cutoff=fold["evaluation_cutoff"],
+            minimum_training_samples=args.minimum_training_samples,
+            minimum_residual_samples=args.minimum_residual_samples,
+            minimum_evaluation_samples=args.minimum_evaluation_samples,
+            ridge_alpha=args.ridge_alpha,
+            nominal_interval_coverage=args.nominal_interval_coverage,
+            model_output=model_path,
+            report_output=report_path,
+        )
+        _fit_pit_forecaster(fold_args)
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        fold_reports.append({
+            "fold": number,
+            "training_cutoff": fold["training_cutoff"].isoformat(),
+            "evaluation_start": fold["evaluation_start"].isoformat(),
+            "evaluation_cutoff": fold["evaluation_cutoff"].isoformat(),
+            "model_id": report["model_id"],
+            "model_version": report["model_version"],
+            "model_artifact_sha256": report["model_artifact_sha256"],
+            "evaluation_report_sha256": report["evaluation_report_sha256"],
+            "training_sample_count": report["training_sample_count"],
+            "residual_sample_count": report["residual_sample_count"],
+            "evaluation_sample_count": report["evaluation_sample_count"],
+            "metrics": report["metrics"],
+            "approval_required": report["approval_required"],
+            "allocation_eligible": report["allocation_eligible"],
+        })
+    dataset_payload = json.loads(args.dataset_json.read_text(encoding="utf-8"))
+    summary = {
+        "schema_version": 1,
+        "operation": "pit_distributional_walk_forward",
+        "dataset_bundle_sha256": dataset_payload.get("dataset_bundle_sha256"),
+        "split_manifest_sha256": hashlib.sha256(raw).hexdigest(),
+        "fold_count": len(fold_reports),
+        "folds": fold_reports,
+        "total_oos_observations": sum(row["evaluation_sample_count"] for row in fold_reports),
+        "allocation_eligible": False,
+        "promotion": "NOT_PERFORMED",
+        "real_money_execution": "NOT_PERFORMED",
+    }
+    _write_json(args.report_output, summary)
+    return 0
+
+
+def _read_instrument_ids(path: Path) -> tuple[tuple[UUID, ...], str]:
+    if not path.exists() or not path.is_file():
+        raise ValueError(f"instrument ID file does not exist: {path}")
+    raw = path.read_bytes()
+    text = raw.decode("utf-8-sig")
+    rows = list(csv.reader(text.splitlines()))
+    if not rows:
+        raise ValueError("instrument ID file is empty")
+    if rows[0] and rows[0][0].strip().lower() == "instrument_id":
+        values = [row[0].strip() for row in rows[1:] if row and row[0].strip()]
+    else:
+        values = [row[0].strip() for row in rows if row and row[0].strip()]
+    if not values:
+        raise ValueError("instrument ID file contains no instrument IDs")
+    instruments = []
+    for index, value in enumerate(values, start=1):
+        try:
+            parsed = UUID(value)
+        except ValueError as exc:
+            raise ValueError(f"invalid canonical UUID at instrument list row {index}: {value!r}") from exc
+        if str(parsed) != value.lower():
+            raise ValueError(f"instrument ID at row {index} must use canonical UUID notation")
+        instruments.append(parsed)
+    if len(instruments) != len(set(instruments)):
+        raise ValueError("instrument ID file contains duplicates")
+    return tuple(instruments), hashlib.sha256(raw).hexdigest()
+
+
+def _build_pit_training_dataset(args: argparse.Namespace) -> int:
+    if not (args.store_dir / "pit.duckdb").exists():
+        raise ValueError(f"PIT store does not exist: {args.store_dir}")
+    if args.dataset_cutoff < args.start_date:
+        raise ValueError("--dataset-cutoff must be on or after --start-date")
+    instrument_ids, instrument_file_sha256 = _read_instrument_ids(args.instrument_ids_file)
+    try:
+        session_time = dt_time.fromisoformat(args.session_cutoff_time)
+    except ValueError as exc:
+        raise ValueError("--session-cutoff-time must be an ISO time such as 23:59:00") from exc
+    if session_time.tzinfo is not None:
+        raise ValueError("--session-cutoff-time must not include a timezone; Asia/Kolkata is used")
+    ist = ZoneInfo("Asia/Kolkata")
+    if (
+        not isinstance(args.training_knowledge_cutoff, datetime)
+        or args.training_knowledge_cutoff.tzinfo is None
+        or args.training_knowledge_cutoff.utcoffset() is None
+    ):
+        raise ValueError("--training-knowledge-cutoff must be timezone-aware")
+    if args.training_knowledge_cutoff.astimezone(ist).date() != args.dataset_cutoff:
+        raise ValueError("--training-knowledge-cutoff must fall on --dataset-cutoff in Asia/Kolkata")
+    if (
+        not isinstance(args.permission_cutoff, datetime)
+        or args.permission_cutoff.tzinfo is None
+        or args.permission_cutoff.utcoffset() is None
+    ):
+        raise ValueError("--permission-cutoff must be timezone-aware")
+    if not isinstance(args.use, str) or args.use not in {item.value for item in SourceUse}:
+        raise ValueError("--use is invalid")
+    mode = TemporalMode(args.mode)
+    use = SourceUse(args.use)
+
+    store = PersistentPITStore(args.store_dir)
+    run_id = uuid4().hex
+    started_at = datetime.now(timezone.utc)
+    store.record_ingestion_run(
+        run_id=run_id,
+        source_id="pit_training_dataset_builder",
+        started_at=started_at,
+        parser_version="pit-dataset-v1",
+        notes="Started operator-driven point-in-time dataset build.",
+    )
+    run_error = None
+    rows_written = 0
+    try:
+        calendar, calendar_sha, calendar_mode = _load_exchange_calendar(
+            args,
+            args.exchange,
+            require_explicit_sessions=not args.allow_incomplete_session_calendar,
+            require_verified_grade=not args.allow_incomplete_session_calendar,
+        )
+        if not args.allow_incomplete_session_calendar and (
+            not calendar.has_explicit_sessions
+            or calendar.grade is not CalendarGrade.VERIFIED_OFFICIAL
+        ):
+            raise ValueError(
+                "strict dataset build requires an explicit VERIFIED_OFFICIAL session_date calendar"
+            )
+        sessions = tuple(calendar.trading_days(args.start_date, args.dataset_cutoff))
+        if not sessions or sessions[-1] != args.dataset_cutoff:
+            raise ValueError("--dataset-cutoff must be a trading session in the supplied calendar")
+        session_cutoffs = {
+            day: datetime.combine(day, session_time, tzinfo=ist)
+            for day in sessions
+        }
+        if args.training_knowledge_cutoff < session_cutoffs[args.dataset_cutoff]:
+            raise ValueError("training knowledge cutoff must be no earlier than the dataset session cutoff")
+
+        security_master = PITSecurityMaster(store)
+        universe = PITInstrumentUniverseBuilder(security_master, calendar)
+        ingestion = NSEIngestionEngine(
+            pit_store=store,
+            provider=NSEBhavcopyProvider(),
+            identity_resolver=PITIdentityResolver(store=store),
+        )
+        pipeline = CanonicalHistoricalPipeline(
+            store, ingestion, security_master, universe, SourceRegistry(store),
+            bse_provider=BSEBhavcopyProvider(),
+        )
+        feature_store = PITFeatureStore(store) if args.persist_features else None
+        feature_config = PITFeatureEngineeringConfig()
+        required_bars = feature_config.required_bars
+        if len(sessions) <= required_bars:
+            raise ValueError(
+                f"need more than {required_bars} exchange sessions for at least one matured feature/label candidate"
+            )
+        materializer = CanonicalHistoricalFeatureMaterializer(
+            pipeline,
+            calendar,
+            feature_config=feature_config,
+            feature_store=feature_store,
+            currency=args.currency,
+            require_complete_sessions=not args.allow_incomplete_session_calendar,
+        )
+        feature_snapshots = []
+        label_bars = []
+        source_ids = set()
+        source_hashes = set()
+        ca_revision_ids = set()
+        features_built = 0
+        # At each session cutoff, compute features only from information
+        # visible by that cutoff. The label-price panel is materialized once
+        # at the final dataset knowledge cutoff, separately from predictors.
+        decision_sessions = sessions[required_bars - 1:-1]
+        for instrument_id in instrument_ids:
+            for decision_day in decision_sessions:
+                result = materializer.materialize_session(
+                    instrument_id,
+                    args.start_date,
+                    decision_day,
+                    session_cutoffs[decision_day],
+                    permission_cutoff=args.permission_cutoff,
+                    use=use,
+                    mode=mode,
+                    series=(args.series,),
+                    persist=args.persist_features,
+                )
+                feature_snapshots.extend(result.feature_snapshots)
+                features_built += len(result.feature_snapshots)
+                source_ids.update(result.source_ids)
+                source_hashes.update(result.source_hashes)
+                ca_revision_ids.update(result.corporate_action_revisions)
+
+            bars, _basis_id, revision_ids = materializer.build_adjusted_bars(
+                instrument_id,
+                args.start_date,
+                args.dataset_cutoff,
+                args.training_knowledge_cutoff,
+                permission_cutoff=args.permission_cutoff,
+                use=use,
+                mode=mode,
+                series=(args.series,),
+            )
+            label_bars.extend(bars)
+            source_ids.update(bar.source_id for bar in bars)
+            source_hashes.update(bar.source_hash for bar in bars)
+            ca_revision_ids.update(revision_ids)
+
+        examples, report = PITTrainingDatasetBuilder().build(
+            feature_snapshots,
+            label_bars,
+            expected_sessions=sessions,
+            session_cutoffs=session_cutoffs,
+            training_cutoff=args.dataset_cutoff,
+            training_knowledge_cutoff=args.training_knowledge_cutoff,
+            horizon_sessions=args.horizon_sessions,
+            required_features=(
+                "momentum_12_1",
+                "short_term_reversal_1m",
+                "realized_volatility_63",
+                "average_daily_turnover_20",
+                "price_vs_sma_50",
+            ),
+            mode=mode,
+            sample_stride_sessions=args.sample_stride_sessions,
+        )
+        if not examples:
+            raise ValueError("no matured, non-overlapping training examples were produced")
+        payload = {
+            "schema_version": 1,
+            "operation": "pit_training_dataset",
+            "dataset_cutoff": args.dataset_cutoff.isoformat(),
+            "training_knowledge_cutoff": args.training_knowledge_cutoff.isoformat(),
+            "temporal_mode": mode.value,
+            "exchange": args.exchange,
+            "series": args.series,
+            "currency": args.currency,
+            "horizon_sessions": args.horizon_sessions,
+            "required_features": [
+                "momentum_12_1",
+                "short_term_reversal_1m",
+                "realized_volatility_63",
+                "average_daily_turnover_20",
+                "price_vs_sma_50",
+            ],
+            "feature_version": feature_config.feature_version,
+            "instrument_ids": [str(item) for item in instrument_ids],
+            "instrument_ids_file_sha256": instrument_file_sha256,
+            "session_count": len(sessions),
+            "session_cutoff_schedule_sha256": report.session_cutoff_schedule_sha256,
+            "calendar_grade": calendar.grade.value,
+            "calendar_file_sha256": calendar_sha,
+            "calendar_mode": calendar_mode,
+            "features_materialized": features_built,
+            "label_bars_materialized": len(label_bars),
+            "persisted_features": bool(args.persist_features),
+            "source_ids": sorted(source_ids),
+            "source_hashes": sorted(source_hashes),
+            "corporate_action_revision_ids": sorted(ca_revision_ids),
+            "dataset_report": {
+                "candidate_feature_snapshots": report.candidate_feature_snapshots,
+                "accepted_examples": report.accepted_examples,
+                "rejected_missing_features": report.rejected_missing_features,
+                "rejected_unavailable_features": report.rejected_unavailable_features,
+                "rejected_unmatured_labels": report.rejected_unmatured_labels,
+                "rejected_missing_label_bars": report.rejected_missing_label_bars,
+                "rejected_adjustment_basis_changes": report.rejected_adjustment_basis_changes,
+                "skipped_overlapping_windows": report.skipped_overlapping_windows,
+                "dataset_sha256": report.dataset_sha256,
+            },
+            "examples": [
+                {
+                    "instrument_id": str(row.instrument_id),
+                    "feature_as_of": row.feature_as_of.isoformat(),
+                    "target_start": row.target_start.isoformat(),
+                    "target_end": row.target_end.isoformat(),
+                    "target_horizon_sessions": row.target_horizon_sessions,
+                    "feature_snapshot_id": row.feature_snapshot_id,
+                    "label_snapshot_id": row.label_snapshot_id,
+                    "feature_version": row.feature_version,
+                    "features": {key: str(value) for key, value in sorted(row.features.items())},
+                    "target_return": str(row.target_return),
+                }
+                for row in examples
+            ],
+        }
+        canonical = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
+        payload["dataset_bundle_sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        _write_json(args.output, payload)
+        rows_written = len(examples)
+        return 0
+    except Exception as exc:
+        run_error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        store.record_ingestion_run(
+            run_id=run_id,
+            source_id="pit_training_dataset_builder",
+            started_at=started_at,
+            finished_at=datetime.now(timezone.utc),
+            parser_version="pit-dataset-v1",
+            files_seen=len(instrument_ids),
+            rows_ok=rows_written,
+            rows_error=1 if run_error else 0,
+            notes=run_error or f"features_built={features_built if 'features_built' in locals() else 0}",
+        )
+        store.close()
+
+
 def _ingest_local(args: argparse.Namespace) -> int:
     if not args.confirm_authorized_use:
         raise ValueError(
@@ -418,9 +1636,38 @@ def _ingest_local(args: argparse.Namespace) -> int:
         raise ValueError("--license-tag cannot be blank")
 
     exchange = args.exchange
-    source_id = f"{exchange.lower()}_bhavcopy"
+    source_id = (args.source_id or f"{exchange.lower()}_bhavcopy").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]+", source_id):
+        raise ValueError("--source-id must contain only letters, digits, dot, underscore, colon or hyphen")
     store = PersistentPITStore(args.store_dir)
     try:
+        availability_evidence_by_date = None
+        availability_evidence_sha256 = None
+        if args.publication_evidence_csv is not None:
+            availability_evidence_by_date_raw = _read_publication_evidence_csv(
+                args.publication_evidence_csv
+            )
+            evidence_bytes = args.publication_evidence_csv.read_bytes()
+            availability_evidence_sha256 = store.store_raw_file(
+                evidence_bytes,
+                f"{source_id}_publication_evidence",
+                args.publication_evidence_csv.name,
+                license_tag="OPERATOR_ATTESTED_PUBLICATION_EVIDENCE",
+                acquired_method="operator_supplied_local_evidence",
+            )
+            availability_evidence_by_date = {
+                day: (published_at, availability_evidence_sha256)
+                for day, published_at in availability_evidence_by_date_raw.items()
+            }
+            outside = [
+                day.isoformat() for day in availability_evidence_by_date
+                if not args.start_date <= day <= args.end_date
+            ]
+            if outside:
+                raise ValueError(
+                    "publication evidence contains dates outside the requested range: "
+                    + ", ".join(outside[:5])
+                )
         security_master = PITSecurityMaster(store)
         calendar = ExchangeCalendar(exchange=exchange)
         universe_builder = PITInstrumentUniverseBuilder(
@@ -455,12 +1702,14 @@ def _ingest_local(args: argparse.Namespace) -> int:
                 args.directory, args.start_date, args.end_date,
                 source_id=source_id, permission_cutoff=args.permission_cutoff,
                 use=permission_use,
+                availability_evidence_by_date=availability_evidence_by_date,
             )
         else:
             results = pipeline.ingest_bse_directory(
                 args.directory, args.start_date, args.end_date,
                 source_id=source_id, permission_cutoff=args.permission_cutoff,
                 use=permission_use,
+                availability_evidence_by_date=availability_evidence_by_date,
             )
 
         rows = []
@@ -485,6 +1734,11 @@ def _ingest_local(args: argparse.Namespace) -> int:
                 "identity_unresolved": unresolved,
                 "skipped_duplicate": result.skipped_duplicate,
                 "quarantined": result.quarantined,
+                "availability_uncertain": result.requested_date not in (availability_evidence_by_date or {}),
+                "availability_evidence_sha256": (
+                    availability_evidence_sha256
+                    if result.requested_date in (availability_evidence_by_date or {}) else None
+                ),
             }
             rows.append(record)
             total_observations += result.observations
@@ -510,6 +1764,8 @@ def _ingest_local(args: argparse.Namespace) -> int:
             "permission_use": permission_use.value,
             "permission_cutoff": args.permission_cutoff.isoformat(),
             "source_grade": "UNVERIFIED_OR_CONSERVATIVE_LAG",
+            "publication_evidence_sha256": availability_evidence_sha256,
+            "publication_evidence_dates": len(availability_evidence_by_date or {}),
             "calendar_validation": "NOT_PERFORMED",
             "network_access": "NOT_USED",
             "requested_range": {
@@ -560,8 +1816,26 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "register-source":
             return _register_source(args)
+        if args.command == "download-nse-range":
+            return _download_nse_range(args)
         if args.command == "ingest-local":
             return _ingest_local(args)
+        if args.command == "ingest-corporate-actions":
+            return _ingest_corporate_actions(args)
+        if args.command == "run-pit-discovery":
+            result = run_pit_discovery(args)
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 0
+        if args.command == "materialize-features":
+            return _materialize_features(args)
+        if args.command == "build-pit-training-dataset":
+            return _build_pit_training_dataset(args)
+        if args.command == "fit-pit-forecaster":
+            return _fit_pit_forecaster(args)
+        if args.command == "forecast-pit-session":
+            return _forecast_pit_session(args)
+        if args.command == "walk-forward-pit-forecaster":
+            return _walk_forward_pit_forecaster(args)
         if args.command == "audit-coverage":
             return _audit_coverage(args)
         return _read_store(args)

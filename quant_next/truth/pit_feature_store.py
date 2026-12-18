@@ -148,7 +148,21 @@ class PITFeatureStore:
         history = self._store.history(entity_key, record_type)
         supersedes = history[-1].revision_id if history else None
         revision_id = make_revision_id(
-            entity_key, record_type, fingerprint, recorded_at,
+            entity_key,
+            record_type,
+            fingerprint,
+            recorded_at,
+            nonce=json.dumps({
+                "effective_at": to_utc(snapshot.effective_at).isoformat(),
+                "public_available_at": (
+                    to_utc(snapshot.public_available_at).isoformat()
+                    if snapshot.public_available_at else None
+                ),
+                "vendor_available_at": (
+                    to_utc(snapshot.vendor_available_at).isoformat()
+                    if snapshot.vendor_available_at else None
+                ),
+            }, sort_keys=True, separators=(",", ":")),
         )
         revision = PITRevision(
             revision_id=revision_id,

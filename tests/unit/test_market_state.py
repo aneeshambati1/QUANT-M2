@@ -74,10 +74,28 @@ class TestAggregateMarketState:
 
 
 
-    def test_volatility_percentile_is_missing_without_trailing_reference_distribution(self):
+    def test_volatility_percentile_uses_prior_cross_sectional_history(self):
         prices = _make_universe(30, 300)
         state = compute_aggregate_state(prices, date(2024, 12, 31))
+        assert state.vol_regime_percentile is not None
+        assert 0 <= state.vol_regime_percentile <= 1
+
+    def test_volatility_percentile_is_missing_without_enough_reference_sessions(self):
+        prices = _make_universe(30, 70)
+        state = compute_aggregate_state(prices, date(2024, 3, 31))
         assert state.vol_regime_percentile is None
+
+    def test_volatility_percentile_is_causal_to_as_of_and_ignores_future_prices(self):
+        prices = _make_universe(30, 300)
+        cutoff = date(2024, 9, 1)
+        truncated = {
+            symbol: [(day, price) for day, price in rows if day <= cutoff]
+            for symbol, rows in prices.items()
+        }
+        full_state = compute_aggregate_state(prices, cutoff)
+        truncated_state = compute_aggregate_state(truncated, cutoff)
+        assert full_state.vol_regime_percentile == truncated_state.vol_regime_percentile
+        assert full_state.median_realized_vol_20d == truncated_state.median_realized_vol_20d
 
     def test_no_lookahead(self):
         prices = _make_universe(25, 300)
@@ -171,6 +189,12 @@ class TestInstrumentState:
             compute_aggregate_state({}, "2024-12-31")
         with pytest.raises(ValueError, match="at least 2"):
             compute_aggregate_state({}, date(2024, 12, 31), min_securities=True)
+        with pytest.raises(ValueError, match="volatility_lookback_sessions"):
+            compute_aggregate_state({}, date(2024, 12, 31), volatility_lookback_sessions=True)
+        with pytest.raises(ValueError, match="minimum_volatility_reference_sessions"):
+            compute_aggregate_state(
+                {}, date(2024, 12, 31), minimum_volatility_reference_sessions=1
+            )
 
     def test_aggregate_state_record_validates_metric_bounds(self):
         valid = compute_aggregate_state(

@@ -16,6 +16,7 @@ import io
 import logging
 
 from quant_next.truth.identity_resolver import normalize_isin
+from quant_next.truth.providers.validation import validate_cash_equity_ohlcv
 from quant_next.truth.providers.base import (
     MarketDataProvider,
     RawObservation,
@@ -223,8 +224,20 @@ class BSEBhavcopyProvider(MarketDataProvider):
                     ("NET_TRDVAL", "NET_TURNOV", "NET_TURNOVER", "TOTTRDVAL", "TOTALTRDVAL", "TURNOVER"),
                     "TURNOVER",
                 )
-                if min(open_price, high_price, low_price, close_price) < 0:
-                    raise ValueError("negative OHLC price")
+                last_price = _optional_decimal(row, "LAST", "LAST_PRICE")
+                previous_close = _optional_decimal(row, "PREVCLOSE", "PREV_CLOSE")
+                trades = _optional_int(row, "NO_TRADES", "TOTAL_TRADES")
+                delivery_qty = _optional_int(row, "DELIV_QTY", "DELIVERY_QTY")
+                delivery_pct = _optional_decimal(
+                    row, "DELIV_PER", "DELIV_PCT", "DELIVERY_PCT"
+                )
+                validate_cash_equity_ohlcv(
+                    open_price=open_price, high_price=high_price,
+                    low_price=low_price, close_price=close_price,
+                    volume=volume, turnover=turnover, last_price=last_price,
+                    previous_close=previous_close, trades=trades,
+                    delivery_qty=delivery_qty, delivery_pct=delivery_pct,
+                )
                 observations.append(RawObservation(
                     exchange=ExchangeCode.BSE,
                     symbol=symbol,
@@ -234,17 +247,15 @@ class BSEBhavcopyProvider(MarketDataProvider):
                     high=high_price,
                     low=low_price,
                     close=close_price,
-                    last=_optional_decimal(row, "LAST", "LAST_PRICE"),
-                    prev_close=_optional_decimal(row, "PREVCLOSE", "PREV_CLOSE"),
+                    last=last_price,
+                    prev_close=previous_close,
                     volume=volume,
                     turnover=turnover,
-                    trades=_optional_int(row, "NO_TRADES", "TOTAL_TRADES"),
+                    trades=trades,
                     series=series.upper(),
                     provenance=provenance,
-                    delivery_qty=_optional_int(row, "DELIV_QTY", "DELIVERY_QTY"),
-                    delivery_pct=_optional_decimal(
-                        row, "DELIV_PER", "DELIV_PCT", "DELIVERY_PCT"
-                    ),
+                    delivery_qty=delivery_qty,
+                    delivery_pct=delivery_pct,
                 ))
             except (ValueError, InvalidOperation) as exc:
                 errors.append(ParseErrorRecord(

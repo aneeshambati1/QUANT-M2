@@ -17,6 +17,7 @@ from typing import List, Dict, Optional, Any, Tuple
 from uuid import UUID, uuid4
 import logging
 
+from quant_next.discovery.price_series import ordered_asof_prices
 from quant_next.discovery.base import (
     DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid,
     deterministic_signal_id,
@@ -33,8 +34,8 @@ logger = logging.getLogger(__name__)
 class ReversalFamily(DiscoveryFamily):
     """T3: Short-term cross-sectional reversal."""
 
-    LOOKBACK_DAYS = 20
-    MIN_VALID_OBS = 15
+    LOOKBACK_SESSIONS = 21
+    MIN_VALID_OBS = LOOKBACK_SESSIONS + 1
     LIQUIDITY_FLOOR = Decimal("5000000")
     IPO_SEASONING_DAYS = 60
     REVERSAL_THRESHOLD_PCTILE = 0.20
@@ -82,26 +83,33 @@ class ReversalFamily(DiscoveryFamily):
              as_of: date) -> List[DiscoverySignal]:
         adj_prices: Dict[str, List[Tuple[date, Decimal]]] = market_data.get("adjusted_prices", {})
         universe: set = market_data.get("universe", set())
+        turnover_by_symbol = market_data.get("average_daily_turnover_20")
+        if turnover_by_symbol is not None and not isinstance(turnover_by_symbol, dict):
+            raise ValueError("average_daily_turnover_20 must be a symbol-to-Decimal mapping")
 
         scores: Dict[str, float] = {}
-        for sym in universe:
+        for sym in sorted(universe):
+            if turnover_by_symbol is not None:
+                average_turnover = turnover_by_symbol.get(sym)
+                if (
+                    not isinstance(average_turnover, Decimal)
+                    or not average_turnover.is_finite()
+                    or average_turnover < self.LIQUIDITY_FLOOR
+                ):
+                    continue
             series = adj_prices.get(sym, [])
-            if len(series) < self.MIN_VALID_OBS:
-                continue
-
-            cutoff_start = as_of - timedelta(days=self.LOOKBACK_DAYS + 5)
-            cutoff_end = as_of
-            window = [(d, p) for d, p in series if cutoff_start <= d <= cutoff_end]
+            window = ordered_asof_prices(series, as_of=as_of)
             if len(window) < self.MIN_VALID_OBS:
                 continue
-
-            ret = float((window[-1][1] - window[0][1]) / window[0][1]) if window[0][1] > 0 else 0.0
-            scores[sym] = ret
+            ret = float((window[-1][1] - window[-self.LOOKBACK_SESSIONS - 1][1]) / window[-self.LOOKBACK_SESSIONS - 1][1])
+            # A loser-only reversal sleeve must not buy positive performers.
+            if ret < 0:
+                scores[sym] = ret
 
         if not scores:
             return []
 
-        ranked = sorted(scores.items(), key=lambda x: x[1])
+        ranked = sorted(scores.items(), key=lambda x: (x[1], x[0]))
         n = len(ranked)
         signals: List[DiscoverySignal] = []
 

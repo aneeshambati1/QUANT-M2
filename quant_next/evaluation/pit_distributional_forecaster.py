@@ -69,6 +69,7 @@ def _example_payload(row: PITTrainingExample) -> dict:
         "feature_version": row.feature_version,
         "features": {key: str(value) for key, value in sorted(row.features.items())},
         "target_return": str(row.target_return),
+        "label_snapshot_id": row.label_snapshot_id,
     }
 
 
@@ -716,6 +717,11 @@ class PITDistributionalForecaster:
             raise ValueError("cutoff_at must be timezone-aware")
         if type(feature_as_of) is not date or feature_as_of > cutoff_at.date():
             raise ValueError("feature_as_of must be a date no later than forecast cutoff")
+        if feature_as_of <= self.evaluation_end:
+            raise ValueError(
+                "feature_as_of must follow the frozen evaluation window; "
+                "otherwise the forecast would be a retrospective prediction"
+            )
         if cutoff_at.date() <= self.evaluation_end:
             raise ValueError("forecast cutoff must follow the frozen evaluation window")
         if not isinstance(snapshot_id, UUID):

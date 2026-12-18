@@ -119,10 +119,15 @@ def _forecast(security_id, cutoff, *, calibrated=True, positive=True):
     )
 
 
-def _setup(*, positive=True, calibrated=True):
-    security_id = uuid4()
-    trade_date = date(2025, 1, 3)
-    as_of = datetime(2025, 1, 3, 15, 30, tzinfo=IST)
+def _setup(
+    *,
+    positive=True,
+    calibrated=True,
+    trade_date=date(2025, 1, 3),
+    security_id=None,
+):
+    security_id = security_id or uuid4()
+    as_of = datetime.combine(trade_date, datetime.min.time(), tzinfo=IST) + timedelta(hours=15, minutes=30)
     panel = _panel(security_id, positive=positive, cutoff_date=trade_date)
     quote = PaperMarketQuote(
         security_id=security_id,
@@ -184,6 +189,96 @@ def test_paper_bot_optimizes_and_submits_risk_authorized_target_order():
     assert engine.portfolio._authorized_order_quantities[decision.order_id] == decision.quantity
     # Orders are submitted after today's settlement and cannot fill on the signal close.
     assert result.settlement.orders_filled == 0
+
+
+def test_selected_strategy_instrument_remains_eligible_for_new_entry():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+
+    result = bot.run_cycle(
+        as_of=as_of,
+        quotes=(quote,),
+        forecasts=(forecast,),
+        return_panel=panel,
+        sector_by_security={security_id: "TECH"},
+        entry_eligible_security_ids=(security_id,),
+    )
+
+    assert result.submitted_order_count == 1
+    assert result.orders[0].action == "BUY"
+
+
+def test_explicit_empty_strategy_entry_universe_keeps_bot_in_cash():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+
+    result = bot.run_cycle(
+        as_of=as_of,
+        quotes=(quote,),
+        forecasts=(forecast,),
+        return_panel=panel,
+        sector_by_security={security_id: "TECH"},
+        entry_eligible_security_ids=(),
+    )
+
+    assert result.optimization.allocations == ()
+    assert result.cash_weight == Decimal("1")
+    assert result.submitted_order_count == 0
+    assert engine.portfolio.order_manager.get_active_orders() == []
+
+
+def test_strategy_entry_universe_rejects_unknown_instruments_before_engine_mutation():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+
+    with pytest.raises(PaperBotCycleRejected, match="within the complete PIT quote/forecast universe"):
+        bot.run_cycle(
+            as_of=as_of,
+            quotes=(quote,),
+            forecasts=(forecast,),
+            return_panel=panel,
+            sector_by_security={security_id: "TECH"},
+            entry_eligible_security_ids=(uuid4(),),
+        )
+    assert engine._current_date is None
+    assert engine.portfolio.order_manager.get_active_orders() == []
+
+
+def test_strategy_route_cancels_pending_buy_before_next_session_settlement():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+
+    first = bot.run_cycle(
+        as_of=as_of,
+        quotes=(quote,),
+        forecasts=(forecast,),
+        return_panel=panel,
+        sector_by_security={security_id: "TECH"},
+    )
+    assert first.submitted_order_count == 1
+    pending_order_id = first.orders[0].order_id
+    assert pending_order_id is not None
+    assert len(engine.portfolio.order_manager.get_active_orders()) == 1
+
+    _, next_as_of, next_panel, next_quote, next_forecast, _, _ = _setup(
+        trade_date=date(2025, 1, 6),
+        security_id=security_id,
+    )
+    second = bot.run_cycle(
+        as_of=next_as_of,
+        quotes=(next_quote,),
+        forecasts=(next_forecast,),
+        return_panel=next_panel,
+        sector_by_security={security_id: "TECH"},
+        entry_eligible_security_ids=(),
+    )
+
+    assert second.cancelled_pending_buy_order_ids == (pending_order_id,)
+    assert second.strategy_entry_filter_applied is True
+    assert second.strategy_entry_eligible_count == 0
+    assert second.submitted_order_count == 0
+    assert second.settlement.orders_filled == 0
+    assert engine.portfolio.order_manager.get_active_orders() == []
 
 
 def test_paper_bot_stays_in_cash_when_joint_scenarios_underperform_cash():

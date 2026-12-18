@@ -1,7 +1,7 @@
 """Unit tests for paper portfolio."""
 
 import pytest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -362,6 +362,25 @@ def test_invalid_fill_facts_are_rejected_before_event_creation(
 
     assert len(portfolio.event_store.get_all_events()) == event_count
     assert portfolio.order_manager.get_order(order_id).filled_quantity == Decimal("0")
+
+def test_live_paper_order_uses_current_timestamp_and_accepts_current_fill():
+    from zoneinfo import ZoneInfo
+
+    portfolio = PaperPortfolio()
+    before = datetime.now(ZoneInfo("Asia/Kolkata"))
+    order_id = portfolio.submit_order(
+        security_id=uuid4(),
+        side="buy",
+        quantity=Decimal("1"),
+        price=Decimal("10"),
+    )
+    after = datetime.now(ZoneInfo("Asia/Kolkata"))
+
+    assert order_id is not None
+    state = portfolio.order_manager.get_order(order_id)
+    assert before - timedelta(seconds=1) <= state.updated_at <= after + timedelta(seconds=1)
+    assert portfolio.record_fill(order_id, Decimal("1"), Decimal("10")) is True
+
 
 def test_paper_order_event_timestamps_follow_session_lifecycle_order():
     from datetime import date, timedelta

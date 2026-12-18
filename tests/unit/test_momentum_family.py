@@ -25,12 +25,10 @@ def _with_test_instrument_ids(market_data):
 AS_OF_DATE = date(2024, 12, 31)
 
 def _synth_prices_dense(end_date: date, trend_up=True, seed_offset=0):
-    """Generate price series using CONSECUTIVE CALENDAR DAYS.
-    
-    MomentumFamily.scan() filters by calendar-day window [as_of-273, as_of-21].
-    A 252-calendar-day window contains ~180 weekdays, which is < MIN_VALID_OBS=200.
-    For unit testing the ALGORITHM LOGIC (not market-calendar realism), we use
-    consecutive calendar days to ensure sufficient density in the lookback window.
+    """Generate dense synthetic observations for session-window algorithm tests.
+
+    Each row stands for one eligible exchange session; the strategy derives its
+    horizon from observation count, not from these synthetic calendar dates.
     """
     total_days_needed = 300
     approx_start = end_date - timedelta(days=int(total_days_needed * 1.2))
@@ -97,6 +95,19 @@ class TestMomentumSignalGeneration:
         for sig in signals:
             assert abs(sig.raw_features["momentum_score"]) < 0.01
 
+    def test_requires_full_12_1_session_history_and_skip_window(self):
+        full = _synth_prices_dense(self.as_of, trend_up=True)[-253:]
+        exactly_short = full[1:]  # 252 observations cannot establish t-252.
+        md_short = _with_test_instrument_ids({
+            "adjusted_prices": {"X": exactly_short}, "universe": {"X"},
+        })
+        assert self.family.scan(md_short, {}, self.as_of) == []
+
+        md_full = _with_test_instrument_ids({
+            "adjusted_prices": {"X": full}, "universe": {"X"},
+        })
+        assert self.family.scan(md_full, {}, self.as_of)
+
     def test_insufficient_history_filtered(self):
         short = _synth_prices_dense(self.as_of, trend_up=True)[:50]
         market_data = {"adjusted_prices": {"SHORT": short}, "universe": {"SHORT"}}
@@ -118,6 +129,25 @@ class TestMomentumSignalGeneration:
         
         if signals:
             assert signals[0].raw_features["momentum_score"] > 0
+
+
+    def test_unsorted_series_and_future_prices_do_not_change_asof_signal(self):
+        prices = _synth_prices_dense(self.as_of, trend_up=True)
+        base = _with_test_instrument_ids({"adjusted_prices": {"X": prices}, "universe": {"X"}})
+        unsorted_future = list(reversed(prices)) + [(self.as_of + timedelta(days=1), Decimal("999999"))]
+        changed = _with_test_instrument_ids({"adjusted_prices": {"X": unsorted_future}, "universe": {"X"}})
+        first = self.family.scan(base, {}, self.as_of)
+        second = self.family.scan(changed, {}, self.as_of)
+        assert [item.signal_id for item in first] == [item.signal_id for item in second]
+        assert first[0].raw_features == second[0].raw_features
+
+    def test_all_negative_cross_section_emits_no_long_momentum_buys(self):
+        prices = {
+            "A": _synth_prices_dense(self.as_of, trend_up=False, seed_offset=5),
+            "B": _synth_prices_dense(self.as_of, trend_up=False, seed_offset=55),
+        }
+        md = _with_test_instrument_ids({"adjusted_prices": prices, "universe": set(prices)})
+        assert self.family.scan(md, {}, self.as_of) == []
 
 
 class TestMechanismSpecIntegration:
@@ -198,3 +228,29 @@ class TestSignalStructure:
         ]
         assert all(signal.estimated_edge is None for signal in first)
         assert all(signal.confidence_score is None for signal in first)
+
+
+
+def test_pit_liquidity_gate_rejects_missing_or_sub_floor_turnover():
+    family = MomentumFamily()
+    prices = _synth_prices_dense(AS_OF_DATE, trend_up=True)
+    instrument_data = _with_test_instrument_ids({
+        "adjusted_prices": {"WINNER": prices},
+        "universe": {"WINNER"},
+        "average_daily_turnover_20": {"WINNER": Decimal("4999999")},
+    })
+    assert family.scan(instrument_data, {}, AS_OF_DATE) == []
+
+    instrument_data["average_daily_turnover_20"] = {}
+    assert family.scan(instrument_data, {}, AS_OF_DATE) == []
+
+
+def test_pit_liquidity_gate_accepts_turnover_at_the_declared_floor():
+    family = MomentumFamily()
+    prices = _synth_prices_dense(AS_OF_DATE, trend_up=True)
+    instrument_data = _with_test_instrument_ids({
+        "adjusted_prices": {"WINNER": prices},
+        "universe": {"WINNER"},
+        "average_daily_turnover_20": {"WINNER": Decimal("5000000")},
+    })
+    assert family.scan(instrument_data, {}, AS_OF_DATE)

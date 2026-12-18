@@ -93,7 +93,7 @@ Each `return_panel.observations` row requires `session_date`, `cash_return`, and
 
 Each quote entry must include `security_id`, `symbol`, `exchange`,
 timezone-aware `timestamp`, `last_price`, `bid`, `ask`, integer
-`volume`, decimal `volatility`, and the instrument-specific `tick_size` from the PIT security master or trusted quote source. The tick size is mandatory; the runtime does not guess a universal tick value.
+`volume`, decimal `volatility`, and the instrument-specific `tick_size` from the PIT security master or trusted quote source. The tick size is mandatory; the runtime does not guess a universal tick value. The optional `average_daily_volume` field carries positive source-backed ADV for capacity-aware optimisation; the canonical historical runner requires it for every instrument.
 
 The operational sample profile also sets `require_market_restrictions: true`.
 Every quote must therefore include a `market_restrictions` object containing
@@ -335,3 +335,8 @@ python -m quant_next.bot resolve-session-attempt \
 ~~~
 
 The command refuses to acknowledge unresolved accounting or event-delivery failures. If active orders remain, it also refuses unless `--cancel-active-orders` is explicitly supplied; that option records cancellations for the remaining paper orders before acknowledgement. The command advances the last-completed session marker to prevent duplicate replay. It does **not** clear a persisted risk halt. Risk-halt resolution is a separate governed action and must not be inferred from session recovery.
+
+
+## Canonical historical simulations
+
+For multi-session historical tests, use the canonical AUM/cost-grid runner in [the historical simulation runbook](historical-simulation.md), not repeated one-session paper runs or the legacy diagnostic runner. It requires ADV and a complete supplied exchange-session calendar.

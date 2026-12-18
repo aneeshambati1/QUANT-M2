@@ -43,6 +43,8 @@ not yet invoked by the paper CLI.
 python -m pip install -e ".[dev]"
 python -m quant_next.bot --help
 quant-m2-data --help
+quant-m2-backtest --help
+quant-m2-factor-diagnostics --help
 ~~~
 
 ## Run it as an operator
@@ -97,6 +99,22 @@ see [the local EOD ingestion runbook](docs/operations/eod-data-ingestion.md).
 This import tool does not download data or promote source grades. Sample
 risk/operating parameters are in `configs/paper_bot.yaml`.
 
+
+## Canonical historical simulations
+
+Historical evaluation uses the quant-m2-backtest command, which reuses the paper bot's scenario, optimizer, independent risk, paper broker and accounting stack across prepared point-in-time sessions. Each AUM/cost trial is stored in an append-only SQLite ledger and a JSON result report is generated. Prepared sessions may also supply a source-attributed categorical market state and same-session discovery signals: the routed family gates new entries while the complete PIT forecast/scenario universe and incumbent positions remain available to risk optimization. See [the route input contract](docs/operations/historical-simulation.md#optional-regime-to-strategy-entry-routing).
+
+~~~bash
+quant-m2-backtest \
+  --bundle data/historical-sessions.json \
+  --bot-config configs/paper_bot.yaml \
+  --trial-ledger artifacts/historical/trials.sqlite \
+  --journal-dir artifacts/historical/execution_journals \
+  --output reports/historical-backtest.json
+~~~
+
+This is a prepared-session runner, not a raw bhavcopy-to-backtest pipeline. The local EOD importer does not yet create adjusted PIT bars, historical forecasts, return panels, benchmarks, tax estimates or complete simulation sessions. Those upstream data-preparation stages still need to be completed and source-reviewed. See docs/operations/historical-simulation.md for the precise contract and limitations. Historical runs are manual by design; no cron selects datasets or launches unreviewed trials.
+
 ## What remains external
 
 The runner does not fabricate data or forecasts. The operator must provide
@@ -119,6 +137,16 @@ are execution proxies, not exchange fills or evidence of real-world slippage.
   actions, session calendars and historical data contracts.
 - `quant_next/discovery` and `quant_next/portfolio`: forecasts, scenarios,
   target portfolio optimization and shared-capital competition.
+- `quant_next/research`: PIT-aware factor construction, sector-neutral
+  diagnostics and source-revision provenance.
+  Regime-to-strategy routing policy is documented in
+  [REGIME_STRATEGY_ROUTING.md](docs/research/REGIME_STRATEGY_ROUTING.md).
+  PIT price-based discovery is wired through
+  [PIT_DISCOVERY_PIPELINE.md](docs/research/PIT_DISCOVERY_PIPELINE.md).
+
+  Independent family/router validation gates are set out in [INDEPENDENT_STRATEGY_VALIDATION_PROTOCOL.md](docs/research/INDEPENDENT_STRATEGY_VALIDATION_PROTOCOL.md).
+- `quant_next/evaluation`: chronological validation, factor diagnostics,
+  trial accounting, backtesting and promotion evidence.
 - `quant_next/risk`: independent order authorization and halt controls.
 - `quant_next/execution` and `quant_next/paper`: order lifecycle, paper
   fills, event journal and accounting delivery.
@@ -139,3 +167,17 @@ professionally verified statutory charges and tax policies, corporate-action
 reconciliation, production monitoring and a prospective paper/shadow record.
 Live routing must be a separately reviewed component, never a mode switch in
 the paper bot.
+
+
+## Real-data intake audit
+
+Before a real-data experiment, copy `configs/historical_experiment_intake.template.json` to a private intake file, populate the evidence paths and reviewer attestations, then run:
+
+~~~bash
+quant-m2-audit-intake \
+  --manifest configs/historical_experiment_intake.json \
+  --repo-root . \
+  --output reports/real-data-intake-audit.json
+~~~
+
+The auditor verifies required fields, source-permission metadata, file presence, path containment, evidence hashes, dataset status, and fail-closed readiness gates. Exit code 2 means blockers remain. Exit code 0 means only that the structural audit passed: the report status is still `REVIEW_REQUIRED`, `backtest_authorized` remains false, and a human must independently verify licence scope, authenticity, coverage and holdout controls. The auditor never changes the intake manifest or marks a dataset licensed.

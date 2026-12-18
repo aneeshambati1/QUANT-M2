@@ -1,0 +1,182 @@
+"""Tests for the fail-closed real-data experiment intake auditor."""
+import json
+import hashlib
+from pathlib import Path
+
+from quant_next.evaluation.intake_audit import audit_experiment_intake
+
+
+def _valid_manifest(root: Path) -> Path:
+    (root / "evidence").mkdir()
+    (root / "data").mkdir()
+    artifacts = {
+        "calendar.csv": "session_date\n2025-01-01\n",
+        "universe.csv": "instrument_id,symbol,listed_from,delisted_at\n1,AAA,2020-01-01,\n",
+        "eod.csv": "trade_date,symbol,close\n2025-01-01,AAA,100\n",
+        "eod.jsonl": '{"file":"data/eod.csv"}\n',
+    }
+    for name, value in artifacts.items():
+        (root / ("evidence" if name in {"calendar.csv", "universe.csv"} else "data") / name).write_text(value)
+    licence_bytes = b"approved academic research terms fixture"
+    (root / "evidence" / "licence.pdf").write_bytes(licence_bytes)
+    licence_sha = hashlib.sha256(licence_bytes).hexdigest()
+    dataset_names = (
+        "raw_eod_ohlcv", "corporate_actions", "historical_quotes", "volume_adv",
+        "market_restrictions", "sectors", "nifty_500_tri",
+        "investable_universe_benchmark", "broker_fee_schedule", "tax_policy_schedule",
+    )
+    datasets = {}
+    for name in dataset_names:
+        path = "data/eod.csv" if name == "raw_eod_ohlcv" else "data/eod.jsonl" if name == "raw_eod_ohlcv_manifest" else "data"
+        datasets[name] = {"status": "PRESENT_REVIEWED", "source_id": "fixture:approved", "path": path}
+    datasets["raw_eod_ohlcv"]["manifest"] = "data/eod.jsonl"
+    datasets["historical_quotes"]["best_bid_offer_and_size_verified"] = True
+    payload = {
+        "schema_version": 1,
+        "experiment": {
+            "experiment_name": "fixture-study", "code_version": "a" * 40,
+            "start_date": "2020-01-01", "end_date": "2025-12-31",
+            "sealed_holdout_start": "2025-01-01", "purpose": "internal_research_backtest",
+            "exchange": "NSE", "timezone": "Asia/Kolkata",
+        },
+        "calendar": {
+            "source_id": "fixture:approved", "sha256": hashlib.sha256((root / "evidence" / "calendar.csv").read_bytes()).hexdigest(), "path": "evidence/calendar.csv",
+            "grade": "verified_official", "sessions_complete_and_special_sessions_checked": True,
+        },
+        "historical_universe": {
+            "source_id": "fixture:approved", "sha256": hashlib.sha256((root / "evidence" / "universe.csv").read_bytes()).hexdigest(), "path": "evidence/universe.csv",
+            "delisted_included": True, "listing_delisting_effective_dates_verified": True,
+        },
+        "source_permissions": [{
+            "source_id": "fixture:approved", "provider": "Fixture",
+            "data_types": ["eod_ohlcv"], "permitted_uses": ["research", "backtest"],
+            "permission_status": "research_only", "terms_reference": "reviewed terms",
+            "licence_document_sha256": licence_sha, "licence_document_path": "evidence/licence.pdf", "review_reference": "review-1",
+            "reviewed_by": "reviewer", "reviewed_at": "2024-01-01T00:00:00Z",
+            "valid_from": "2024-01-01T00:00:00Z", "valid_to": None,
+        }],
+        "datasets": datasets,
+        "execution_assumptions": {
+            "round_trip_cost_source_id": "fee-source", "cost_model_review_reference": "cost-review",
+            "duration_distribution_source_id": "duration-source", "ood_calibration_source_id": "ood-source",
+        },
+        "pre_registration": {
+            "benchmark": "NIFTY_500_TRI", "minimum_net_excess_return": "0",
+            "maximum_drawdown": "0.2", "turnover_limit": "5", "capacity_limit": "1000000",
+            "trial_budget": 10, "kill_rule": "Stop on material data or risk breach.",
+        },
+        "readiness_gates": {
+            "licensed_data": True, "point_in_time_universe_verified": True,
+            "corporate_actions_verified": True, "quotes_and_size_verified": True,
+            "restrictions_verified": True, "benchmark_history_verified": True,
+            "tax_and_fee_schedules_verified": True, "source_coverage_audit_passed": True,
+            "sealed_holdout_reserved": True,
+        },
+    }
+    path = root / "configs" / "intake.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def test_complete_structural_intake_still_requires_human_review(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "REVIEW_REQUIRED"
+    assert report["blockers"] == []
+    assert report["automatic_approval"] is False
+    assert report["backtest_authorized"] is False
+    assert report["manifest_sha256"]
+    assert len(report["artifacts"]) >= 5
+
+
+def test_default_template_style_missing_inputs_is_blocked(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["readiness_gates"]["licensed_data"] = False
+    payload["datasets"]["historical_quotes"]["status"] = "NOT_PROVIDED"
+    payload["historical_universe"]["delisted_included"] = False
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("licensed_data" in item for item in report["blockers"])
+    assert any("historical_quotes.status" in item for item in report["blockers"])
+    assert any("delisted_included" in item for item in report["blockers"])
+
+
+def test_dataset_hash_mismatch_is_a_blocker(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["calendar"]["sha256"] = "0" * 64
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("SHA-256 does not match" in item for item in report["blockers"])
+
+
+def test_path_traversal_is_rejected(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["calendar"]["path"] = "../outside.csv"
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("escapes --repo-root" in item for item in report["blockers"])
+
+
+def test_unreviewed_or_non_backtest_permission_is_rejected(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["source_permissions"][0]["permission_status"] = "unverified"
+    payload["source_permissions"][0]["permitted_uses"] = ["research"]
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("does not grant reviewed" in item for item in report["blockers"])
+    assert any("include backtest" in item for item in report["blockers"])
+
+
+def test_manifest_must_live_inside_repo_root(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    outside = tmp_path.parent / "outside-intake.json"
+    outside.write_text(manifest.read_text())
+    try:
+        audit_experiment_intake(outside, tmp_path)
+    except ValueError as exc:
+        assert "inside --repo-root" in str(exc)
+    else:
+        raise AssertionError("expected manifest path traversal rejection")
+
+
+
+def test_dataset_source_must_match_a_reviewed_permission_record(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["datasets"]["raw_eod_ohlcv"]["source_id"] = "unreviewed:source"
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("no reviewed backtest permission" in item for item in report["blockers"])
+
+
+def test_boolean_schema_version_is_rejected(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["schema_version"] = True
+    manifest.write_text(json.dumps(payload))
+    try:
+        audit_experiment_intake(manifest, tmp_path)
+    except ValueError as exc:
+        assert "schema_version" in str(exc)
+    else:
+        raise AssertionError("boolean schema_version must not be accepted as integer 1")
+
+
+def test_licence_document_hash_must_match_evidence_file(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["source_permissions"][0]["licence_document_sha256"] = "0" * 64
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("licence_document SHA-256 does not match" in item for item in report["blockers"])
