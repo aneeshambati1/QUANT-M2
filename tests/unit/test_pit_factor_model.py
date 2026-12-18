@@ -219,6 +219,8 @@ def test_factor_scores_persist_as_source_clocked_pit_features(tmp_path):
             "momentum_12_1", "short_term_reversal_1m", "realized_volatility_63",
         }
         assert len(score.source_revision_ids) == 4  # Three features plus PIT sector evidence.
+        assert all(len(revision_id) == 32 for revision_id in score.source_revision_ids)
+        assert all(len(revision_id) == 32 for revision_id in revision_ids)
     finally:
         persistent.close()
 
