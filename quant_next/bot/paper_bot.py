@@ -41,6 +41,7 @@ from quant_next.portfolio.scenario_optimizer import (
     ScenarioPortfolioOptimizer,
 )
 from quant_next.risk.limits import LimitSeverity, LimitType
+from quant_next.core.exceptions import OrderError
 
 _ZERO = Decimal("0")
 _ONE = Decimal("1")
@@ -218,6 +219,9 @@ class PaperBotCycleResult:
     market_state_version: Optional[str] = None
     market_state_snapshot_id: Optional[str] = None
     market_state_knowledge_cutoff: Optional[datetime] = None
+    strategy_entry_filter_applied: bool = False
+    strategy_entry_eligible_count: Optional[int] = None
+    cancelled_pending_buy_order_ids: Tuple[UUID, ...] = ()
 
     @property
     def submitted_order_count(self) -> int:
@@ -482,8 +486,16 @@ class PaperTradingBot:
 
         current_positions = self.engine.portfolio.get_positions()
         active_orders = self.engine.portfolio.order_manager.get_active_orders()
+        cancelled_buy_orders = tuple(
+            order for order in active_orders
+            if entry_filter_enabled
+            and order.side.value == "buy"
+            and order.security_id not in eligible_entry_ids
+        )
         pending_buy_ids = {
-            order.security_id for order in active_orders if order.side.value == "buy"
+            order.security_id for order in active_orders
+            if order.side.value == "buy"
+            and order.security_id not in {item.security_id for item in cancelled_buy_orders}
         }
         expected_incumbent_ids = set(current_positions) | pending_buy_ids
         missing_holding_quotes = expected_incumbent_ids - set(quote_by_id)
@@ -523,6 +535,22 @@ class PaperTradingBot:
         # A missing or infeasible policy must not consume the one permitted
         # processing pass for this exchange date.
         optimizer = self._build_optimizer_from_risk_limits(market_state_axes)
+
+        cancelled_order_ids = []
+        for order in cancelled_buy_orders:
+            try:
+                self.engine.portfolio.order_manager.cancel_order(
+                    order.order_id,
+                    reason=(
+                        "Cancelled before settlement: today's PIT regime route "
+                        "does not select this instrument for new entries."
+                    ),
+                )
+            except OrderError as exc:
+                raise PaperBotCycleRejected(
+                    f"unable to cancel a pending buy outside today's strategy route: {order.order_id}"
+                ) from exc
+            cancelled_order_ids.append(order.order_id)
 
         tick_sizes = {sid: quote.tick_size for sid, quote in quote_by_id.items()}
         bids = {sid: quote.bid for sid, quote in quote_by_id.items()}
@@ -689,6 +717,11 @@ class PaperTradingBot:
                 market_state_axes.knowledge_cutoff
                 if market_state_axes is not None else None
             ),
+            strategy_entry_filter_applied=entry_filter_enabled,
+            strategy_entry_eligible_count=(
+                len(eligible_entry_ids) if entry_filter_enabled else None
+            ),
+            cancelled_pending_buy_order_ids=tuple(cancelled_order_ids),
         )
 
     def _validate_quotes(
