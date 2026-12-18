@@ -1588,6 +1588,17 @@ def _ingest_pit_return_panel(args: argparse.Namespace) -> int:
     if args.cutoff_at.astimezone(ZoneInfo("Asia/Kolkata")).date() > args.end_date:
         raise ValueError("--cutoff-at cannot follow --end-date")
 
+    calendar, calendar_sha, calendar_mode = _load_exchange_calendar(
+        args,
+        args.exchange,
+        require_explicit_sessions=True,
+        require_verified_grade=True,
+    )
+    expected_sessions = tuple(calendar.trading_days(args.start_date, args.end_date))
+    if not expected_sessions:
+        raise ValueError("the supplied verified session calendar contains no sessions in the requested return-panel period")
+    calendar_raw = args.calendar_sessions_csv.read_bytes()
+
     instrument_ids, instrument_file_sha = _read_instrument_ids(args.instrument_ids_file)
     if len(instrument_ids) != len(set(instrument_ids)) or not instrument_ids:
         raise ValueError("instrument ID file must contain a non-empty unique universe")
@@ -1720,6 +1731,13 @@ def _ingest_pit_return_panel(args: argparse.Namespace) -> int:
     ordered_dates = tuple(sorted(return_dates))
     if ordered_dates[0] < args.start_date or ordered_dates[-1] > args.end_date:
         raise ValueError("return panel session dates are outside the requested period")
+    if set(ordered_dates) != set(expected_sessions):
+        missing = sorted(set(expected_sessions) - set(ordered_dates))
+        unexpected = sorted(set(ordered_dates) - set(expected_sessions))
+        raise ValueError(
+            "return panel must cover every verified exchange session in the requested range; "
+            f"missing={missing[:5]}, unexpected={unexpected[:5]}"
+        )
 
     use = SourceUse(args.use)
     store = PersistentPITStore(args.store_dir)
@@ -1737,6 +1755,14 @@ def _ingest_pit_return_panel(args: argparse.Namespace) -> int:
         cash_authorization = registry.authorize(
             args.cash_source_id,
             "cash_rate",
+            use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        calendar_authorization = registry.authorize(
+            args.calendar_source_id,
+            "exchange_calendar",
             use,
             knowledge_cutoff=args.permission_cutoff,
             effective_at=args.permission_cutoff,
@@ -1760,6 +1786,13 @@ def _ingest_pit_return_panel(args: argparse.Namespace) -> int:
                 )
         store.con.execute("BEGIN TRANSACTION")
         try:
+            calendar_archive_hash = store.store_raw_file(
+                calendar_raw,
+                args.calendar_source_id,
+                args.calendar_sessions_csv.name,
+                license_tag="OPERATOR_SUPPLIED_VERIFIED_EXCHANGE_CALENDAR",
+                acquired_method="operator_supplied_local",
+            )
             return_archive_hash = store.store_raw_file(
                 returns_raw,
                 args.return_source_id,
@@ -1978,8 +2011,15 @@ def _ingest_pit_return_panel(args: argparse.Namespace) -> int:
         "instrument_ids_file_sha256": _read_instrument_ids(args.instrument_ids_file)[1],
         "return_source_id": args.return_source_id,
         "cash_source_id": args.cash_source_id,
+        "calendar_source_id": args.calendar_source_id,
         "return_source_permission_revision_id": return_authorization.revision_id,
         "cash_source_permission_revision_id": cash_authorization.revision_id,
+        "calendar_permission_revision_id": calendar_authorization.revision_id,
+        "calendar_grade": calendar.grade.value,
+        "calendar_mode": calendar_mode,
+        "calendar_session_count": len(expected_sessions),
+        "calendar_file_sha256": calendar_sha,
+        "calendar_archive_sha256": calendar_archive_hash,
         "return_file_sha256": return_hash,
         "cash_file_sha256": cash_hash,
         "return_archive_sha256": return_archive_hash,
