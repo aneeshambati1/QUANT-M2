@@ -659,3 +659,41 @@ def test_evaluation_metadata_hash_includes_coverage_and_tax_evidence():
     )
     assert original.decision_input_hash() == changed_evidence.decision_input_hash()
     assert original.evaluation_metadata_hash() != changed_evidence.evaluation_metadata_hash()
+
+
+def test_canonical_backtest_binds_pit_discovery_snapshot_to_decision_hash():
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1401)
+    session = _routed_session(
+        security_id,
+        day,
+        MarketRegime.TRENDING_UP,
+        (_strategy_signal(security_id, "momentum_cross_sectional", day),),
+    )
+    source_ref = "pit-discovery-scan://sha256/" + "b" * 64
+    routed = replace(
+        session,
+        discovery_source_ref=source_ref,
+        discovery_source_sha256="b" * 64,
+    )
+    changed_source = replace(routed, discovery_source_sha256="c" * 64)
+
+    assert routed.strategy_route_manifest["discovery_source_ref"] == source_ref
+    assert routed.strategy_route_manifest["discovery_source_sha256"] == "b" * 64
+    assert routed.decision_input_hash() != changed_source.decision_input_hash()
+
+
+def test_canonical_session_rejects_partial_discovery_source_provenance():
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1402)
+    session = _routed_session(
+        security_id,
+        day,
+        MarketRegime.TRENDING_UP,
+        (_strategy_signal(security_id, "momentum_cross_sectional", day),),
+    )
+    with pytest.raises(CanonicalBacktestRejected, match="discovery source SHA-256"):
+        replace(
+            session,
+            discovery_source_ref="pit-discovery-scan://incomplete",
+        )
