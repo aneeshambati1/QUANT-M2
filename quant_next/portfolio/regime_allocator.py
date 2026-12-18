@@ -1,17 +1,11 @@
-"""Regime-aware portfolio allocator.
+"""Regime-aware, long-only research allocator.
 
-Extends JointPortfolioOptimizer with market-state-driven allocation rules:
-
-- TRENDING_UP → favor momentum/rotation families; increase deployment
-- TRENDING_DOWN → favor reversal/vol-timing; raise cash reserve
-- HIGH_VOLATILITY → reduce position sizes; widen stop-losses
-- MEAN_REVERTING → favor reversal; reduce momentum weight
-- LOW_VOLATILITY → favor vol-timing compression signals
-- TRANSITIONAL → balanced allocation; higher cash buffer
-
-Family weights are MULTIPLIERS on marginal scores, not hard overrides.
-The Risk Kernel retains absolute veto authority over every order.
-All regime transitions are transparent and pre-registered.
+A point-in-time categorical market state first selects one discovery family
+through strategy_regime_router. Only that family's signals are scored. The
+allocator then applies regime-specific scale/cash/position-count settings,
+the inherited per-name and sector caps, marked incumbent exposure, and the
+actual settled-cash budget. The independent RiskAuthority remains the final
+order veto in the operational paper stack.
 """
 
 from datetime import date
