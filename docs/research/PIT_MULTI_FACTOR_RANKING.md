@@ -137,6 +137,15 @@ return and positive excess return versus the equal-stock cross-sectional
 median, with a minimum sector constituent count. These rules constrain
 candidate generation; they do not prove an edge.
 
+The legacy lightweight signal allocator was also brought into line with
+the default hard risk envelope: strong signals no longer double a 5% name
+limit into a 10% proposal, new sector allocations are capped at 25%, and
+deployable new capital is bounded by actual available cash as well as the
+regime cash reserve. This allocator remains a research benchmark: its sector
+cap applies to allocations made in the current call, not a fully marked
+existing portfolio. The independent RiskAuthority must still check aggregate
+holdings, correlations, liquidity, and every order.
+
 The current PR still does not contain a reviewed delisted-inclusive universe,
 complete corporate actions, historical bid/ask depth, benchmark TRI, or
 reconciled broker/tax schedules. Quality/value inputs are not yet populated
