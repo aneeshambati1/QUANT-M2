@@ -387,7 +387,11 @@ def _audit_artifact(
     if not files:
         blockers.append(f"{label} artifact is empty: {raw_path}")
         return
-    digest = _sha256_path(candidate, root)
+    try:
+        digest = _sha256_path(candidate, root)
+    except (OSError, ValueError) as exc:
+        blockers.append(f"{label} artifact failed integrity/path audit: {exc}")
+        return
     if declared_sha is not None:
         if not isinstance(declared_sha, str) or not _SHA256.fullmatch(declared_sha):
             blockers.append(f"{label} declared SHA-256 is malformed")
