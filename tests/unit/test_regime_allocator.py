@@ -67,6 +67,8 @@ class TestRegimeWeighting:
         result = alloc.optimize([mom, rev], [], _ms(MarketRegime.TRENDING_DOWN),
                                 prices={"M": Decimal("100"), "R": Decimal("100")})
         assert result.optimization_diagnostics["strategy_route_action"] == "hold_only"
+        assert result.optimization_diagnostics["n_selected_family_signals"] == 1
+        assert result.optimization_diagnostics["n_signals_observed_only"] == 1
         assert result.optimization_diagnostics["n_signals_after_route"] == 0
         assert not any(a.action == "BUY" for a in result.allocations)
 
@@ -97,6 +99,8 @@ class TestCashReserveOverride:
                                 prices={f"S{i}": Decimal("100") for i in range(20)})
         assert result.optimization_diagnostics["selected_strategy_family"] == "volatility_timing"
         assert result.optimization_diagnostics["strategy_route_action"] == "hold_only"
+        assert result.optimization_diagnostics["n_selected_family_signals"] == 20
+        assert result.optimization_diagnostics["n_signals_observed_only"] == 20
         assert result.total_deployed_weight == Decimal("0")
         assert result.cash_weight == Decimal("1")
 
