@@ -136,7 +136,15 @@ class BSEUDiffArchiveDownloader:
             for row_number, row in enumerate(reader, start=2):
                 if not row or not any((value or "").strip() for value in row.values()):
                     continue
-                raw_date = (row.get("TradDt") or "").strip()
+                # Header validation is case-insensitive; date extraction
+                # must use the same normalization or an otherwise valid
+                # uppercase/lowercase UDiFF header is rejected inconsistently.
+                normalized_row = {
+                    str(key).strip().upper(): (value or "").strip()
+                    for key, value in row.items()
+                    if key is not None
+                }
+                raw_date = normalized_row.get("TRADDT", "")
                 try:
                     observed_dates.add(date.fromisoformat(raw_date))
                 except ValueError as exc:
