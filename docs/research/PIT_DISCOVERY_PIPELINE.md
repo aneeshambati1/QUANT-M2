@@ -70,15 +70,11 @@ scan = pipeline.scan(
 
 session = CanonicalBacktestSession(
     # The rest of the normal canonical session inputs...
-    aggregate_market_state=market_state,
-    aggregate_market_state_knowledge_cutoff=market_state_cutoff,
-    aggregate_market_state_source_ref=market_state_source_ref,
-    aggregate_market_state_source_sha256=market_state_source_sha256,
     **scan.canonical_session_inputs(),
 )
 ~~~
 
-The canonical session binds the discovery source reference and SHA-256 into its strategy-route manifest and decision-input hash. Prepared JSON bundles may carry the optional `discovery_source_ref` and `discovery_source_sha256` properties under `backtest_metadata.strategy_routing`. The existing `source_ref` / `source_sha256` pair in that object continues to identify the aggregate market-state source.
+The scan computes the aggregate market regime from the exact same eligible adjusted-price snapshot used by the discovery families. Its canonical handoff supplies both the market-state snapshot/provenance and the discovery signals/provenance, preventing a manual mismatch between two source snapshots. The cutoff passed to the pipeline must be no later than the matching canonical return-panel cutoff. The canonical session binds the shared source reference and SHA-256 into its strategy-route manifest and decision-input hash. Prepared JSON bundles may carry the optional `discovery_source_ref` and `discovery_source_sha256` properties under `backtest_metadata.strategy_routing`. The existing `source_ref` / `source_sha256` pair in that object continues to identify the aggregate market-state source.
 
 ## Research boundaries
 
