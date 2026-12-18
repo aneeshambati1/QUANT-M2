@@ -335,6 +335,10 @@ def _parser() -> argparse.ArgumentParser:
                                      default=SourceUse.BACKTEST.value)
     enrich_market_input.add_argument("--return-panel-json", type=Path,
                                      help="optional output of ingest-pit-return-panel; must be aligned to the exact decision cutoff and quote universe")
+    enrich_market_input.add_argument("--nifty-500-tri-source-id",
+                                     help="registered benchmark_tri source ID for NIFTY 500 TRI")
+    enrich_market_input.add_argument("--investable-universe-source-id",
+                                     help="registered universe_benchmark source ID for the predeclared investable-universe benchmark")
     enrich_market_input.add_argument("--output", type=Path, required=True,
                                      help="new file; existing output is never overwritten")
 
