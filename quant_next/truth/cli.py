@@ -255,6 +255,18 @@ def _parser() -> argparse.ArgumentParser:
     sector_ingest.add_argument("--confirm-authorized-use", action="store_true")
     sector_ingest.add_argument("--output", type=Path)
 
+    enrich_market_input = commands.add_parser(
+        "enrich-pit-market-input",
+        help="attach source-authorized PIT market restrictions and issuer sectors to a new session market-input JSON",
+    )
+    enrich_market_input.add_argument("--store-dir", type=Path, required=True)
+    enrich_market_input.add_argument("--market-input", type=Path, required=True)
+    enrich_market_input.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    enrich_market_input.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                                     default=SourceUse.BACKTEST.value)
+    enrich_market_input.add_argument("--output", type=Path, required=True,
+                                     help="new file; existing output is never overwritten")
+
     discovery = commands.add_parser(
         "run-pit-discovery",
         help="build a source-authorized PIT universe, run discovery families, and attach routing to a canonical market-input file",
