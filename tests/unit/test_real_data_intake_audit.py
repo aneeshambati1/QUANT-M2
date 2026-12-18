@@ -56,6 +56,7 @@ def _valid_manifest(root: Path) -> Path:
             "start_date": "2020-01-01", "end_date": "2025-12-31",
             "sealed_holdout_start": "2025-01-01", "purpose": "internal_research_backtest",
             "exchange": "NSE", "timezone": "Asia/Kolkata",
+            "permission_evaluation_at": "2025-01-10T15:30:00+05:30",
         },
         "calendar": {
             "source_id": "fixture:approved", "sha256": hashlib.sha256((root / "evidence" / "calendar.csv").read_bytes()).hexdigest(), "path": "evidence/calendar.csv",
@@ -274,3 +275,43 @@ def test_execution_assumption_source_must_be_reviewed_for_its_data_type(tmp_path
         "execution_assumptions.ood_calibration_source_id has no reviewed backtest permission" in item
         for item in report["blockers"]
     )
+
+
+def test_permission_expired_before_planned_data_use_is_rejected(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["source_permissions"][0]["valid_to"] = "2025-01-09T23:59:59Z"
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("valid_to precedes experiment.permission_evaluation_at" in item for item in report["blockers"])
+
+
+def test_permission_not_yet_effective_on_planned_data_use_is_rejected(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["source_permissions"][0]["valid_from"] = "2025-02-01T00:00:00Z"
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("valid_from is after experiment.permission_evaluation_at" in item for item in report["blockers"])
+
+
+def test_permission_review_cannot_postdate_planned_data_use(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["source_permissions"][0]["reviewed_at"] = "2025-02-01T00:00:00Z"
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("reviewed_at is after experiment.permission_evaluation_at" in item for item in report["blockers"])
+
+
+def test_permission_evaluation_timestamp_is_required(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["experiment"].pop("permission_evaluation_at")
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("permission_evaluation_at" in item for item in report["blockers"])
