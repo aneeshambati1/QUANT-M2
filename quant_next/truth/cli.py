@@ -301,6 +301,29 @@ def _parser() -> argparse.ArgumentParser:
     return_panel_ingest.add_argument("--confirm-authorized-use", action="store_true")
     return_panel_ingest.add_argument("--output", type=Path, required=True)
 
+    benchmark_ingest = commands.add_parser(
+        "ingest-benchmark-returns",
+        help="import source-authorized daily Nifty 500 TRI or investable-universe benchmark returns",
+    )
+    benchmark_ingest.add_argument("--store-dir", type=Path, required=True)
+    benchmark_ingest.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    benchmark_ingest.add_argument("--benchmark-kind", choices=("nifty_500_tri", "investable_universe"), required=True)
+    benchmark_ingest.add_argument("--benchmark-csv", type=Path, required=True)
+    benchmark_ingest.add_argument("--source-id", required=True)
+    benchmark_ingest.add_argument("--start-date", type=_iso_date, required=True)
+    benchmark_ingest.add_argument("--end-date", type=_iso_date, required=True)
+    benchmark_ingest.add_argument("--calendar-sessions-csv", type=Path, required=True)
+    benchmark_ingest.add_argument("--calendar-sessions-date-column", default="session_date")
+    benchmark_ingest.add_argument("--calendar-source-id", required=True)
+    benchmark_ingest.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                                   default=CalendarGrade.VERIFIED_OFFICIAL.value)
+    benchmark_ingest.add_argument("--cutoff-at", type=_iso_datetime, required=True)
+    benchmark_ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    benchmark_ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                                  default=SourceUse.BACKTEST.value)
+    benchmark_ingest.add_argument("--confirm-authorized-use", action="store_true")
+    benchmark_ingest.add_argument("--output", type=Path, required=True)
+
     enrich_market_input = commands.add_parser(
         "enrich-pit-market-input",
         help="attach source-authorized PIT market restrictions and issuer sectors to a new session market-input JSON",
