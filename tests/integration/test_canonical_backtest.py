@@ -697,3 +697,72 @@ def test_canonical_session_rejects_partial_discovery_source_provenance():
             session,
             discovery_source_ref="pit-discovery-scan://incomplete",
         )
+
+
+
+def test_canonical_backtest_active_uptrend_route_opens_momentum_candidate(tmp_path):
+    from pathlib import Path
+
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1501)
+    session = _routed_session(
+        security_id,
+        day,
+        MarketRegime.TRENDING_UP,
+        (_strategy_signal(security_id, "momentum_cross_sectional", day),),
+    )
+    ledger = SQLiteTrialLedger(":memory:")
+    manifest = ExperimentManifest(
+        experiment_name="canonical-active-momentum-route",
+        code_version="test-commit-123",
+        data_snapshot_id="synthetic-fixture-v1",
+        hypothesis="The active uptrend route admits its selected momentum candidate to the paper decision stack.",
+    )
+    manifest.config_hash = manifest.compute_hash()
+    broker_config = PaperBrokerConfig(
+        market_fill_probability=Decimal("1"),
+        limit_fill_probability=Decimal("1"),
+        partial_fill_probability=Decimal("0"),
+        circuit_lock_probability=Decimal("0"),
+        random_seed=23,
+    )
+    bot_config = PaperBotConfig(
+        scenario_count=4,
+        block_length=2,
+        minimum_history_sessions=8,
+        max_quote_age=timedelta(minutes=2),
+        max_forecast_age=timedelta(days=1),
+        max_panel_age=timedelta(days=1),
+        minimum_order_value=Decimal("0"),
+        max_participation_rate=Decimal("0.01"),
+        scenario_seed=29,
+    )
+    pre_registration = BacktestPreRegistration(
+        minimum_net_excess_return=Decimal("-0.99"),
+        maximum_drawdown=Decimal("1"),
+        trial_budget=1,
+        kill_rule="Stop if the single preregistered paper trial violates the excess-return floor or drawdown maximum.",
+    )
+    try:
+        report = CanonicalEngineBacktester(
+            trial_ledger=ledger,
+            broker_config=broker_config,
+            bot_config=bot_config,
+            execution_journal_dir=tmp_path / "journals",
+        ).run_grid(
+            (session,),
+            aum_levels=(Decimal("1000000"),),
+            cost_multipliers=(Decimal("1"),),
+            manifest=manifest,
+            pre_registration=pre_registration,
+        )
+        assert report.failures == ()
+        assert report.trial_count == 1
+        result = report.results[0]
+        assert result.orders_submitted >= 1
+        assert result.fills >= 1
+        assert Path(result.execution_journal_ref).exists()
+        assert session.strategy_entry_eligible_security_ids == (security_id,)
+        assert ledger.total_trials() == 1
+    finally:
+        ledger.close()
