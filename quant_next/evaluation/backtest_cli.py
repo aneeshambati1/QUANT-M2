@@ -126,9 +126,14 @@ def _parse_strategy_routing(raw: Any, label: str) -> dict:
             "discovery_source_sha256": None,
         }
     obj = _obj(raw, f"{label}.strategy_routing")
-    if obj.get("schema_version") != 1:
+    schema_version = obj.get("schema_version")
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != 1
+    ):
         raise HistoricalBacktestBundleError(
-            f"{label}.strategy_routing.schema_version must equal 1"
+            f"{label}.strategy_routing.schema_version must be integer 1"
         )
     state_raw = _obj(
         _req(obj, "aggregate_market_state", f"{label}.strategy_routing"),
@@ -240,9 +245,14 @@ def _parse_strategy_routing(raw: Any, label: str) -> dict:
             edge_raw = item.get("estimated_edge")
             edge = _dec(edge_raw, f"{signal_label}.estimated_edge") if edge_raw is not None else None
             confidence_raw = item.get("confidence_score")
+            if confidence_raw is not None and (
+                isinstance(confidence_raw, bool)
+                or not isinstance(confidence_raw, (int, float))
+            ):
+                raise ValueError("confidence_score must be a JSON number or null")
             confidence = None if confidence_raw is None else float(confidence_raw)
             if confidence is not None and (not 0.0 <= confidence <= 1.0):
-                raise ValueError("confidence_score must be in [0, 1]")
+                raise ValueError("confidence_score must be finite and in [0, 1]")
             event_raw = item.get("causal_event_date")
             event_date = _aware_datetime(event_raw, f"{signal_label}.causal_event_date") if event_raw is not None else None
             raw_features = item.get("raw_features", {})
