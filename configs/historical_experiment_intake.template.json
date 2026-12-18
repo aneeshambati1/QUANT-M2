@@ -122,6 +122,23 @@
       "path": "evidence/tax_policy.json",
       "data_type": "tax_policy_schedule",
       "sha256": "REQUIRED_64_HEX"
+    },
+    "return_panel": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "data_type": "historical_return_panel",
+      "path": "REQUIRED",
+      "sha256": "REQUIRED_64_HEX",
+      "coverage": "complete per-instrument/session simple-return grid; delisted history included",
+      "availability_clock": "public/vendor availability timestamps per return observation"
+    },
+    "cash_returns": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "data_type": "cash_rate",
+      "path": "REQUIRED",
+      "sha256": "REQUIRED_64_HEX",
+      "coverage": "explicit session-level cash return series aligned to return_panel"
     }
   },
   "execution_assumptions": {
