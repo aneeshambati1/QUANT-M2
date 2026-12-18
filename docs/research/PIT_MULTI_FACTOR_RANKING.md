@@ -57,8 +57,12 @@ explicit comparator, not an automatic fallback.
 Group scores are weighted averages of available standardized features. The
 composite is a weighted average of available active groups. Weights are
 transparent configuration inputs, not optimized on the same evaluation
-sample. Every result reports active groups, excluded feature reasons, source
-revision IDs, and an input-snapshot digest.
+sample. Every result reports active groups, excluded feature reasons, exact
+contributing source revision IDs, and an input-snapshot digest. The ranker can
+persist composite and per-group scores back into the canonical PIT feature
+store. Persisted snapshots carry the full cross-sectional digest, exact
+contributing input revisions, and conservative effective/public/system
+timestamps. They remain research features, not approved trading forecasts.
 
 ## Strategy-development experiments to run
 
@@ -117,12 +121,25 @@ universe:
 
 ## Current limitations
 
-The price-feature materializer currently supplies momentum 12-1, short-term
-reversal, realized volatility, average turnover, and price-versus-SMA features.
-The quality and value names above are optional contracts only; they become
-usable only when independently sourced, effective-dated and availability-
-verified PIT fundamental snapshots are loaded. The current PR still does not
-contain a reviewed delisted-inclusive universe, complete corporate actions,
-historical bid/ask depth, benchmark TRI, or reconciled broker/tax schedules.
-Therefore no real-data multi-factor result can yet be produced or claimed.
-Keep PR #5 draft, paper-only, and unmerged.
+The price-feature materializer now supplies eight price-derived PIT
+features: momentum 12-1, 6-2, and 12-7; short-term reversal; 63-session and
+252-session realized volatility; average daily turnover; and price versus the
+50-session average. The quality and value names above are optional contracts
+only; they become usable only when independently sourced, effective-dated,
+revisioned, and availability-verified PIT fundamental snapshots are loaded.
+
+The legacy discovery families also use ordered, as-of price observations and
+exchange-session lookbacks. The long-only momentum sleeve requires positive
+12-1 absolute return and reports raw return separately from its
+consistency-adjusted ranking score. Reversal only considers negative
+one-month returns. Sector rotation requires both positive 60-session sector
+return and positive excess return versus the equal-stock cross-sectional
+median, with a minimum sector constituent count. These rules constrain
+candidate generation; they do not prove an edge.
+
+The current PR still does not contain a reviewed delisted-inclusive universe,
+complete corporate actions, historical bid/ask depth, benchmark TRI, or
+reconciled broker/tax schedules. Quality/value inputs are not yet populated
+from licensed, reviewed PIT financial statements. Therefore no real-data
+multi-factor result can yet be produced or claimed. Keep PR #5 draft,
+paper-only, and unmerged.
