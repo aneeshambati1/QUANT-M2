@@ -1,7 +1,7 @@
 """Independent risk authority with non-overridable veto."""
 
 from datetime import datetime, date
-from decimal import Decimal
+from decimal import Decimal, ROUND_FLOOR
 from typing import Optional, List, Dict, Tuple
 from dataclasses import dataclass, field
 from uuid import UUID, uuid4
@@ -193,7 +193,7 @@ class RiskAuthority:
                 remaining_capacity = limit.threshold * nav - held_gross - pending_gross
                 max_quantity = max(
                     Decimal("0"),
-                    (remaining_capacity / current_price).to_integral_value(rounding="ROUND_FLOOR"),
+                    (remaining_capacity / current_price).to_integral_value(rounding=ROUND_FLOOR),
                 )
                 results.append(CheckResult(
                     passed=gross_ratio <= limit.threshold,
