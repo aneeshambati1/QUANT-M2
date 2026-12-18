@@ -326,6 +326,20 @@ def run_pit_discovery(args) -> dict[str, Any]:
                     )
                     authorized_security_sources.add(source_id)
 
+        universe_evidence = {
+            member.instrument_id: {
+                "security_revision_id": member.security_revision_id,
+                "security_source_id": member.source_id,
+                "issuer_id": member.issuer_id or "",
+                "exchange": member.exchange,
+                "symbol": member.symbol,
+                "series": member.series or "",
+                "listing_date": member.listing_date.isoformat(),
+                "sessions_since_listing": member.sessions_since_listing,
+            }
+            for member in universe.members
+        }
+
         ingestion = NSEIngestionEngine(
             pit_store=store,
             provider=NSEBhavcopyProvider(),
@@ -404,6 +418,13 @@ def run_pit_discovery(args) -> dict[str, Any]:
             knowledge_cutoff=args.knowledge_cutoff,
             mode=mode,
             sector_classifications=sector_classifications if rotation_requested else None,
+            universe_evidence=universe_evidence,
+            calendar_provenance={
+                "source_id": args.calendar_source_id,
+                "source_sha256": calendar_sha256,
+                "grade": calendar.grade.value,
+                "exchange": args.exchange,
+            },
         )
         routing_payload = discovery.strategy_routing_payload()
         routing_bytes = _json_bytes(routing_payload)
@@ -492,6 +513,12 @@ def run_pit_discovery(args) -> dict[str, Any]:
                 "excluded_unknown_listing_date": universe.excluded_unknown_listing_date,
                 "excluded_below_minimum_seasoning": universe.excluded_below_minimum_seasoning,
                 "data_grade": universe.data_grade.value,
+                "security_master_revision_ids": sorted(
+                    member.security_revision_id for member in universe.members
+                ),
+                "security_master_source_ids": sorted(
+                    {member.source_id for member in universe.members}
+                ),
             },
             "sector_evidence": {
                 "required": rotation_requested,

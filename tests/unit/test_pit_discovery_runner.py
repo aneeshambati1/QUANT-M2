@@ -196,6 +196,9 @@ def test_run_pit_discovery_attaches_routing_to_canonical_market_input(tmp_path, 
     assert report["operation"] == "pit_discovery_run"
     assert report["universe"]["security_master_members"] == 1
     assert report["universe"]["eligible_instrument_count"] == 1
+    assert len(report["universe"]["security_master_revision_ids"]) == 1
+    assert report["universe"]["security_master_source_ids"] == ["fixture:security"]
+    assert report["calendar"]["source_sha256"] == hashlib.sha256(calendar_csv.read_bytes()).hexdigest()
     assert report["market_data"]["adjusted_bar_count"] == len(sessions)
     assert report["market_data"]["eod_source_ids"] == ["fixture:eod"]
     assert report["backtest_handoff"]["assembler_field"] == "backtest_metadata.strategy_routing"

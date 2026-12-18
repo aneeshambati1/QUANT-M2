@@ -180,6 +180,8 @@ class PITDiscoveryPipeline:
         knowledge_cutoff: datetime,
         mode: TemporalMode,
         sector_classifications: Mapping[UUID, PITSectorClassification] | None = None,
+        universe_evidence: Mapping[UUID, Mapping[str, object]] | None = None,
+        calendar_provenance: Mapping[str, str] | None = None,
     ) -> PITDiscoveryScanResult:
         if type(as_of) is not date:
             raise TypeError("as_of must be datetime.date")
@@ -195,6 +197,34 @@ class PITDiscoveryPipeline:
             )
         if not isinstance(mode, TemporalMode):
             raise TypeError("mode must be an explicit TemporalMode")
+        if universe_evidence is not None:
+            if not isinstance(universe_evidence, Mapping):
+                raise TypeError("universe_evidence must map PIT security UUIDs to revision evidence")
+            if any(not isinstance(key, UUID) for key in universe_evidence):
+                raise TypeError("universe_evidence keys must be canonical security UUIDs")
+            if set(universe_evidence) - set(universe_ids):
+                raise PITDiscoveryScanRejected(
+                    "universe_evidence contains security IDs outside the supplied PIT universe"
+                )
+            for security_id, evidence in universe_evidence.items():
+                if not isinstance(evidence, Mapping) or any(
+                    not isinstance(key, str) or not key.strip() for key in evidence
+                ):
+                    raise TypeError(
+                        f"universe_evidence for {security_id} must be a mapping with non-empty string keys"
+                    )
+                if "instrument_id" in evidence:
+                    raise ValueError("universe_evidence must not override instrument_id")
+        if calendar_provenance is not None:
+            if not isinstance(calendar_provenance, Mapping):
+                raise TypeError("calendar_provenance must be a source metadata mapping")
+            for key in ("source_id", "source_sha256", "grade", "exchange"):
+                value = calendar_provenance.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"calendar_provenance.{key} must be non-empty")
+            digest = calendar_provenance["source_sha256"]
+            if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+                raise ValueError("calendar_provenance.source_sha256 must be lowercase SHA-256")
         if sector_classifications is not None:
             if not isinstance(sector_classifications, Mapping):
                 raise TypeError("sector_classifications must map PIT security UUIDs to PITSectorClassification values")
@@ -474,16 +504,34 @@ class PITDiscoveryPipeline:
         eligible_rows.sort(
             key=lambda item: (item.instrument_id.hex, item.session_date.isoformat())
         )
+        universe_evidence_payload = []
+        if universe_evidence is not None:
+            missing_evidence = eligible_security_ids - set(universe_evidence)
+            if missing_evidence:
+                raise PITDiscoveryScanRejected(
+                    "universe_evidence is missing eligible security-master revisions for "
+                    + ", ".join(str(item) for item in sorted(missing_evidence, key=lambda value: value.hex)[:5])
+                )
+            universe_evidence_payload = [
+                {
+                    "instrument_id": str(item),
+                    **dict(universe_evidence[item]),
+                }
+                for item in sorted(eligible_security_ids, key=lambda value: value.hex)
+            ]
+
         input_payload = {
             "as_of": as_of.isoformat(),
             "knowledge_cutoff": knowledge_cutoff.isoformat(),
             "temporal_mode": mode.value,
             "expected_sessions": [day.isoformat() for day in sessions],
+            "calendar_provenance": dict(calendar_provenance or {}),
             "universe": [
                 [str(item), symbol_by_security[item]]
                 for item in sorted(universe, key=lambda value: value.hex)
                 if item in eligible_security_ids
             ],
+            "universe_evidence": universe_evidence_payload,
             "families": [
                 f"{type(item).__module__}.{type(item).__qualname__}:{item.family_name}"
                 for item in self._families

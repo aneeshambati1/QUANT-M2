@@ -59,7 +59,15 @@ def _price_history(*, missing_index=None, uncertain_index=None):
     return start, rows
 
 
-def _scan(rows, *, mode=TemporalMode.HISTORICAL_PUBLIC, family=None, sector_classifications=None):
+def _scan(
+    rows,
+    *,
+    mode=TemporalMode.HISTORICAL_PUBLIC,
+    family=None,
+    sector_classifications=None,
+    universe_evidence=None,
+    calendar_provenance=None,
+):
     start = rows[0].session_date.astimezone(IST).date()
     end = date(2025, 1, 1) + timedelta(days=129)
     sessions = tuple(start + timedelta(days=index) for index in range((end - start).days + 1))
@@ -72,6 +80,8 @@ def _scan(rows, *, mode=TemporalMode.HISTORICAL_PUBLIC, family=None, sector_clas
         knowledge_cutoff=datetime.combine(end, CUTOFF_TIME, tzinfo=IST),
         mode=mode,
         sector_classifications=sector_classifications,
+        universe_evidence=universe_evidence,
+        calendar_provenance=calendar_provenance,
     )
 
 
@@ -310,3 +320,75 @@ def test_strategy_routing_payload_round_trips_through_backtest_parser():
     assert parsed["aggregate_market_state_source_ref"] == result.source_ref
     assert parsed["discovery_source_ref"] == result.source_ref
     assert parsed["aggregate_market_state_source_sha256"] == result.report.input_sha256
+
+
+
+def test_discovery_hash_binds_calendar_provenance():
+    _, rows = _price_history()
+    family = VolatilityTimingFamily()
+    calendar_a = {
+        "source_id": "fixture:calendar",
+        "source_sha256": "a" * 64,
+        "grade": "verified_official",
+        "exchange": "NSE",
+    }
+    calendar_b = {**calendar_a, "source_sha256": "b" * 64}
+
+    first = _scan(rows, family=family, calendar_provenance=calendar_a)
+    second = _scan(rows, family=family, calendar_provenance=calendar_b)
+
+    assert first.report.input_sha256 != second.report.input_sha256
+
+
+def test_discovery_hash_binds_exact_pit_security_master_revision():
+    _, rows = _price_history()
+    family_a = VolatilityTimingFamily()
+    family_a.scan = lambda _market_data, _fundamentals, _as_of: []
+    family_b = VolatilityTimingFamily()
+    family_b.scan = lambda _market_data, _fundamentals, _as_of: []
+    evidence_a = {
+        SECURITY: {
+            "security_revision_id": "revision-a",
+            "security_source_id": "fixture:security",
+            "exchange": "NSE",
+            "symbol": "TEST",
+            "series": "EQ",
+        }
+    }
+    evidence_b = {
+        SECURITY: {
+            "security_revision_id": "revision-b",
+            "security_source_id": "fixture:security",
+            "exchange": "NSE",
+            "symbol": "TEST",
+            "series": "EQ",
+        }
+    }
+    first = _scan(rows, family=family_a, universe_evidence=evidence_a)
+    second = _scan(rows, family=family_b, universe_evidence=evidence_b)
+
+    assert first.report.input_sha256 != second.report.input_sha256
+
+
+def test_discovery_rejects_missing_eligible_security_master_revision_evidence():
+    _, rows = _price_history()
+    with pytest.raises(PITDiscoveryScanRejected, match="missing eligible security-master revisions"):
+        _scan(
+            rows,
+            family=VolatilityTimingFamily(),
+            universe_evidence={},
+        )
+
+
+def test_calendar_provenance_requires_source_sha256():
+    _, rows = _price_history()
+    with pytest.raises(ValueError, match="calendar_provenance.source_sha256"):
+        _scan(
+            rows,
+            calendar_provenance={
+                "source_id": "fixture:calendar",
+                "source_sha256": "not-a-digest",
+                "grade": "verified_official",
+                "exchange": "NSE",
+            },
+        )

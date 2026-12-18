@@ -40,7 +40,7 @@ The session-calendar check matters because the discovery families use observatio
 
 The result provides:
 - `signals`: deterministically ordered family signals.
-- `report.input_sha256`: digest of the decision-eligible input snapshot, session calendar, PIT universe mapping, source-reported turnover and family identities. When supplied, selected PIT sector revisions and their availability clocks are included.
+- `report.input_sha256`: digest of the decision-eligible input snapshot, session calendar, PIT universe mapping, source-reported turnover and family identities. The orchestrator also binds the calendar source ID, file SHA-256, grade and exchange, plus every eligible security's exact security-master revision ID, source ID, listing date, symbol, series and listing seasoning. When supplied, selected PIT sector revisions and their availability clocks are included.
 - `report.signals_sha256`: digest of the generated signal payloads.
 - `source_ref`: stable `pit-discovery-scan://sha256/...` identifier.
 - `canonical_session_inputs()`: the typed provenance fields to pass into `CanonicalBacktestSession`.
