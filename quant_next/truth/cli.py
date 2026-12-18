@@ -2408,64 +2408,70 @@ def _ingest_security_master(args: argparse.Namespace) -> int:
             effective_at=args.permission_cutoff,
             mode=TemporalMode.SYSTEM_REPLAY,
         )
-        archive_hash = store.store_raw_file(
-            raw,
-            args.source_id,
-            args.security_master_csv.name,
-            license_tag=args.license_tag,
-            acquired_method="operator_supplied_local",
-        )
-        master = PITSecurityMaster(store)
-        ingested_at = datetime.now(timezone.utc)
-        revision_ids = []
-        instrument_ids = []
-        for record in records:
-            instrument_id = master.register_security(
-                exchange=record["exchange"],
-                symbol=record["symbol"],
-                effective_from=record["effective_from"],
-                public_available_at=record["public_available_at"],
-                source_id=args.source_id,
-                isin=record["isin"],
-                instrument_id=record["instrument_id"],
-                issuer_id=record["issuer_id"],
-                series=record["series"],
-                listing_date=record["listing_date"],
-                delisting_date=record["delisting_date"],
-                delisting_reason=record["delisting_reason"],
-                system_ingested_at=ingested_at,
-                source_hash=record["source_hash"],
-                revision_reason=record["revision_reason"],
-                availability_uncertain=record["availability_uncertain"],
+        store.con.execute("BEGIN TRANSACTION")
+        try:
+            archive_hash = store.store_raw_file(
+                raw,
+                args.source_id,
+                args.security_master_csv.name,
+                license_tag=args.license_tag,
+                acquired_method="operator_supplied_local",
             )
-            revision = store.con.execute(
-                "SELECT revision_id FROM pit_revisions WHERE entity_key=? "
-                "AND record_type='security_master' AND source_id=? "
-                "AND source_hash=? ORDER BY system_ingested_at DESC LIMIT 1",
-                [instrument_id, args.source_id, record["source_hash"]],
-            ).fetchone()
-            revision_ids.append(revision[0] if revision else None)
-            instrument_ids.append(instrument_id)
-        payload = {
-            "schema_version": 1,
-            "operation": "pit_security_master_import",
-            "source_id": args.source_id,
-            "permission_use": use.value,
-            "permission_cutoff": args.permission_cutoff.isoformat(),
-            "source_permission_revision_id": authorization.revision_id,
-            "operator_authorized_use_attested": True,
-            "licence_validation": "NOT_INDEPENDENTLY_PERFORMED",
-            "archive_file_sha256": archive_hash,
-            "input_file_sha256": digest,
-            "rows_imported": len(records),
-            "nse_rows": sum(1 for row in records if row["exchange"] == "NSE"),
-            "bse_rows": sum(1 for row in records if row["exchange"] == "BSE"),
-            "unresolved_issuer_rows": sum(1 for row in records if row["issuer_id"] is None),
-            "availability_uncertain_rows": sum(1 for row in records if row["availability_uncertain"]),
-            "instrument_ids": instrument_ids,
-            "security_revision_ids": revision_ids,
-            "status": "IMPORTED_REQUIRES_COVERAGE_AND_IDENTITY_REVIEW",
-        }
+            master = PITSecurityMaster(store)
+            ingested_at = datetime.now(timezone.utc)
+            revision_ids = []
+            instrument_ids = []
+            for record in records:
+                instrument_id = master.register_security(
+                    exchange=record["exchange"],
+                    symbol=record["symbol"],
+                    effective_from=record["effective_from"],
+                    public_available_at=record["public_available_at"],
+                    source_id=args.source_id,
+                    isin=record["isin"],
+                    instrument_id=record["instrument_id"],
+                    issuer_id=record["issuer_id"],
+                    series=record["series"],
+                    listing_date=record["listing_date"],
+                    delisting_date=record["delisting_date"],
+                    delisting_reason=record["delisting_reason"],
+                    system_ingested_at=ingested_at,
+                    source_hash=record["source_hash"],
+                    revision_reason=record["revision_reason"],
+                    availability_uncertain=record["availability_uncertain"],
+                )
+                revision = store.con.execute(
+                    "SELECT revision_id FROM pit_revisions WHERE entity_key=? "
+                    "AND record_type='security_master' AND source_id=? "
+                    "AND source_hash=? ORDER BY system_ingested_at DESC LIMIT 1",
+                    [instrument_id, args.source_id, record["source_hash"]],
+                ).fetchone()
+                revision_ids.append(revision[0] if revision else None)
+                instrument_ids.append(instrument_id)
+            payload = {
+                "schema_version": 1,
+                "operation": "pit_security_master_import",
+                "source_id": args.source_id,
+                "permission_use": use.value,
+                "permission_cutoff": args.permission_cutoff.isoformat(),
+                "source_permission_revision_id": authorization.revision_id,
+                "operator_authorized_use_attested": True,
+                "licence_validation": "NOT_INDEPENDENTLY_PERFORMED",
+                "archive_file_sha256": archive_hash,
+                "input_file_sha256": digest,
+                "rows_imported": len(records),
+                "nse_rows": sum(1 for row in records if row["exchange"] == "NSE"),
+                "bse_rows": sum(1 for row in records if row["exchange"] == "BSE"),
+                "unresolved_issuer_rows": sum(1 for row in records if row["issuer_id"] is None),
+                "availability_uncertain_rows": sum(1 for row in records if row["availability_uncertain"]),
+                "instrument_ids": instrument_ids,
+                "security_revision_ids": revision_ids,
+                "status": "IMPORTED_REQUIRES_COVERAGE_AND_IDENTITY_REVIEW",
+            }
+            store.con.execute("COMMIT")
+        except Exception:
+            store.con.execute("ROLLBACK")
+            raise
         _write_json(args.output, payload)
         return 0
     finally:
