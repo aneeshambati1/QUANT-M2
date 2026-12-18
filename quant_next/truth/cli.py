@@ -43,7 +43,8 @@ from quant_next.evaluation.pit_feature_forecast_builder import (
 )
 from quant_next.discovery.forecast import DurationDistribution, ForecastDataGrade
 from quant_next.truth.pit_feature_store import PITFeatureStore
-from quant_next.truth.pit_model import TemporalMode
+from quant_next.truth.pit_model import PITRevision, TemporalMode, make_revision_id
+from quant_next.paper.market_restrictions import parse_normalized_market_restrictions_csv_by_session
 from quant_next.truth.historical_coverage import (
     HistoricalCoverageAuditor,
     HistoricalSourceEvidence,
