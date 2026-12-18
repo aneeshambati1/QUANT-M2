@@ -204,3 +204,73 @@ def test_licence_document_hash_must_match_evidence_file(tmp_path):
     report = audit_experiment_intake(manifest, tmp_path)
     assert report["status"] == "BLOCKED"
     assert any("licence_document SHA-256 does not match" in item for item in report["blockers"])
+
+
+def test_symlinked_artifact_path_is_rejected_even_when_target_is_inside_repo(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    link = tmp_path / "evidence" / "calendar-link.csv"
+    link.symlink_to(tmp_path / "evidence" / "calendar.csv")
+    payload = json.loads(manifest.read_text())
+    payload["calendar"]["path"] = "evidence/calendar-link.csv"
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("calendar path contains a symlink" in item for item in report["blockers"])
+
+
+def test_nested_symlink_inside_dataset_directory_is_rejected(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    (tmp_path / "data" / "linked-eod.csv").symlink_to(tmp_path / "data" / "eod.csv")
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("contains a symlink" in item for item in report["blockers"])
+
+
+def test_symlinked_manifest_is_rejected_before_path_resolution(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    link = tmp_path / "configs" / "intake-link.json"
+    link.symlink_to(manifest)
+    try:
+        audit_experiment_intake(link, tmp_path)
+    except ValueError as exc:
+        assert "manifest path contains a symlink" in str(exc)
+    else:
+        raise AssertionError("symlinked intake manifest must be rejected")
+
+
+def test_permission_for_eod_does_not_implicitly_authorize_quotes(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["source_permissions"][0]["data_types"].remove("historical_quotes")
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(
+        "datasets.historical_quotes.source_id permission does not cover data type" in item
+        for item in report["blockers"]
+    )
+
+
+def test_required_dataset_hash_and_type_are_mandatory(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["datasets"]["corporate_actions"].pop("sha256")
+    payload["datasets"]["corporate_actions"]["data_type"] = "eod_ohlcv"
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("datasets.corporate_actions.sha256" in item for item in report["blockers"])
+    assert any("datasets.corporate_actions.data_type" in item for item in report["blockers"])
+
+
+def test_execution_assumption_source_must_be_reviewed_for_its_data_type(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["execution_assumptions"]["ood_calibration_source_id"] = "unreviewed:ood"
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any(
+        "execution_assumptions.ood_calibration_source_id has no reviewed backtest permission" in item
+        for item in report["blockers"]
+    )
