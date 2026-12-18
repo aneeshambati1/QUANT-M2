@@ -15,6 +15,7 @@ from typing import Mapping
 from quant_next.market_state.aggregate import AggregateMarketState, MarketRegime
 
 STRATEGY_ROUTE_VERSION = "regime-strategy-router-v1"
+MIN_ROUTE_CROSS_SECTION = 20
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,7 @@ def route_for_market_state(
     if (
         market_state.regime is MarketRegime.INSUFFICIENT_DATA
         or market_state.data_quality_flag != "ok"
+        or market_state.n_securities < MIN_ROUTE_CROSS_SECTION
     ):
         return HOLD_ONLY_ROUTE
     return routes.get(market_state.regime, HOLD_ONLY_ROUTE)
@@ -125,6 +127,7 @@ def route_for_market_state(
 __all__ = [
     "DEFAULT_REGIME_STRATEGY_ROUTES",
     "HOLD_ONLY_ROUTE",
+    "MIN_ROUTE_CROSS_SECTION",
     "RegimeStrategyRoute",
     "STRATEGY_ROUTE_VERSION",
     "route_for_market_state",
