@@ -17,6 +17,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal
+from quant_next.market_state.aggregate import AggregateMarketState, compute_aggregate_state
 from quant_next.truth.feature_engineering import PITAdjustedBar
 from quant_next.truth.pit_model import TemporalMode
 
@@ -52,6 +53,7 @@ class PITDiscoveryScanReport:
 class PITDiscoveryScanResult:
     signals: tuple[DiscoverySignal, ...]
     report: PITDiscoveryScanReport
+    aggregate_market_state: AggregateMarketState
 
     @property
     def source_ref(self) -> str:
@@ -61,6 +63,12 @@ class PITDiscoveryScanResult:
     def canonical_session_inputs(self) -> dict[str, object]:
         """Return keyword inputs for CanonicalBacktestSession provenance fields."""
         return {
+            "aggregate_market_state": self.aggregate_market_state,
+            "aggregate_market_state_knowledge_cutoff": (
+                self.report.knowledge_cutoff.astimezone(IST)
+            ),
+            "aggregate_market_state_source_ref": self.source_ref,
+            "aggregate_market_state_source_sha256": self.report.input_sha256,
             "discovery_signals": self.signals,
             "discovery_source_ref": self.source_ref,
             "discovery_source_sha256": self.report.input_sha256,
@@ -277,6 +285,16 @@ class PITDiscoveryPipeline:
                 "no universe instruments have a complete PIT bar sequence through as_of"
             )
 
+        try:
+            aggregate_market_state = compute_aggregate_state(
+                complete_prices,
+                as_of,
+            )
+        except (TypeError, ValueError, ArithmeticError) as exc:
+            raise PITDiscoveryScanRejected(
+                f"aggregate market-state computation failed: {type(exc).__name__}: {exc}"
+            ) from exc
+
         market_data = {
             "adjusted_prices": complete_prices,
             "universe": set(complete_prices),
@@ -392,4 +410,8 @@ class PITDiscoveryPipeline:
             input_sha256=input_sha256,
             signals_sha256=signals_sha256,
         )
-        return PITDiscoveryScanResult(signals=tuple(all_signals), report=report)
+        return PITDiscoveryScanResult(
+            signals=tuple(all_signals),
+            report=report,
+            aggregate_market_state=aggregate_market_state,
+        )
