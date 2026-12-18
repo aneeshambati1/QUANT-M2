@@ -198,6 +198,29 @@ def run_pit_discovery(args) -> dict[str, Any]:
     rotation_requested = "sector_rotation" in family_names
 
     input_document, input_bytes = _read_market_input(args.market_input, args.as_of_date)
+    raw_quotes = input_document["paper_cycle"].get("quotes")
+    if not isinstance(raw_quotes, list) or not raw_quotes:
+        raise PITDiscoveryRunError(
+            "paper_session_market_inputs.paper_cycle.quotes must contain the exact canonical backtest universe"
+        )
+    backtest_quote_ids = []
+    for index, raw_quote in enumerate(raw_quotes):
+        if not isinstance(raw_quote, dict):
+            raise PITDiscoveryRunError(
+                f"paper_cycle.quotes[{index}] must be a JSON object"
+            )
+        try:
+            security_id = UUID(str(raw_quote.get("security_id")))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise PITDiscoveryRunError(
+                f"paper_cycle.quotes[{index}].security_id must be a canonical UUID"
+            ) from exc
+        if security_id in backtest_quote_ids:
+            raise PITDiscoveryRunError(
+                f"paper_cycle.quotes contains duplicate security ID {security_id}"
+            )
+        backtest_quote_ids.append(security_id)
+    backtest_quote_ids = tuple(sorted(backtest_quote_ids, key=lambda value: value.hex))
     input_path = args.market_input.expanduser().resolve()
     output_path = args.output.expanduser().resolve()
     report_path = args.report_output.expanduser().resolve()
@@ -256,13 +279,23 @@ def run_pit_discovery(args) -> dict[str, Any]:
             raise PITDiscoveryRunError(
                 "PIT security master produced no eligible listed securities for the requested session"
             )
+        members_by_id = {member.instrument_id: member for member in universe.members}
+        missing_quote_members = set(backtest_quote_ids) - set(members_by_id)
+        if missing_quote_members:
+            raise PITDiscoveryRunError(
+                "backtest quote universe contains instruments not active in the PIT security master: "
+                + ", ".join(str(item) for item in sorted(missing_quote_members, key=lambda value: value.hex)[:10])
+            )
+        # Discovery must scan exactly the same instrument IDs as quotes,
+        # forecasts and the return panel in CanonicalBacktestSession.
+        selected_members = tuple(members_by_id[item] for item in backtest_quote_ids)
 
         authorized_security_sources: set[str] = set()
         authorized_issuer_sources: set[str] = set()
         sector_classifications: dict[Any, PITSectorClassification] = {}
         sector_missing = 0
         if rotation_requested:
-            for member in universe.members:
+            for member in selected_members:
                 security = security_master.get_security(
                     str(member.instrument_id),
                     knowledge_cutoff=args.knowledge_cutoff,
@@ -315,7 +348,7 @@ def run_pit_discovery(args) -> dict[str, Any]:
                 sector_classifications[member.instrument_id] = classification
 
         if not rotation_requested:
-            for source_id in sorted({member.source_id for member in universe.members}):
+            for source_id in sorted({member.source_id for member in selected_members}):
                 if source_id not in authorized_security_sources:
                     _authorize(
                         registry,
@@ -337,7 +370,7 @@ def run_pit_discovery(args) -> dict[str, Any]:
                 "listing_date": member.listing_date.isoformat(),
                 "sessions_since_listing": member.sessions_since_listing,
             }
-            for member in universe.members
+            for member in selected_members
         }
 
         ingestion = NSEIngestionEngine(
@@ -365,7 +398,7 @@ def run_pit_discovery(args) -> dict[str, Any]:
         corporate_action_revision_ids: set[str] = set()
         eod_source_ids: set[str] = set()
         eod_source_hashes: set[str] = set()
-        for member in universe.members:
+        for member in selected_members:
             eligible_start = max(args.start_date, member.listing_date)
             member_sessions = tuple(calendar.trading_days(eligible_start, args.as_of_date))
             if not member_sessions:
@@ -407,11 +440,12 @@ def run_pit_discovery(args) -> dict[str, Any]:
 
         symbol_by_security = {
             member.instrument_id: member.symbol
-            for member in universe.members
+            for member in selected_members
         }
+        discovery_universe_ids = tuple(member.instrument_id for member in selected_members)
         discovery = PITDiscoveryPipeline(selected_families).scan(
             adjusted_bars,
-            universe_ids=universe.instrument_ids,
+            universe_ids=discovery_universe_ids,
             symbol_by_security=symbol_by_security,
             expected_sessions=expected_sessions,
             as_of=args.as_of_date,
@@ -443,7 +477,7 @@ def run_pit_discovery(args) -> dict[str, Any]:
                 )
             pit_sector_map = {}
             seen_quote_ids = set()
-            universe_ids = set(universe.instrument_ids)
+            universe_ids = set(discovery_universe_ids)
             for index, raw_quote in enumerate(raw_quotes):
                 if not isinstance(raw_quote, dict):
                     raise PITDiscoveryRunError(
@@ -509,15 +543,16 @@ def run_pit_discovery(args) -> dict[str, Any]:
             },
             "universe": {
                 "security_master_members": len(universe.members),
+                "backtest_quote_universe_members": len(selected_members),
                 "eligible_instrument_count": discovery.report.eligible_instrument_count,
                 "excluded_unknown_listing_date": universe.excluded_unknown_listing_date,
                 "excluded_below_minimum_seasoning": universe.excluded_below_minimum_seasoning,
                 "data_grade": universe.data_grade.value,
                 "security_master_revision_ids": sorted(
-                    member.security_revision_id for member in universe.members
+                    member.security_revision_id for member in selected_members
                 ),
                 "security_master_source_ids": sorted(
-                    {member.source_id for member in universe.members}
+                    {member.source_id for member in selected_members}
                 ),
             },
             "sector_evidence": {

@@ -82,7 +82,12 @@ The scan computes the aggregate market regime from the exact same eligible adjus
 ## One-command PIT discovery and canonical backtest handoff
 
 The operator command `quant-m2-data run-pit-discovery` connects the canonical
-store to the discovery adapter for one decision session. It:
+store to the discovery adapter for one decision session. The prepared
+`paper_cycle.quotes` array is required and defines the exact discovery universe:
+each quote UUID must be active in the PIT security master at the requested
+cutoff, and only those quote instruments are materialized and scanned. This
+keeps every generated signal inside the same quote/forecast/return-panel
+universe that `CanonicalBacktestSession` validates. It:
 
 1. Loads an explicit `VERIFIED_OFFICIAL` session-date calendar and checks its
    SourceRegistry permission for `exchange_calendar`.

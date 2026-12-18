@@ -195,6 +195,7 @@ def test_run_pit_discovery_attaches_routing_to_canonical_market_input(tmp_path, 
     assert routing["source_sha256"] == report["scan"]["input_sha256"]
     assert report["operation"] == "pit_discovery_run"
     assert report["universe"]["security_master_members"] == 1
+    assert report["universe"]["backtest_quote_universe_members"] == 1
     assert report["universe"]["eligible_instrument_count"] == 1
     assert len(report["universe"]["security_master_revision_ids"]) == 1
     assert report["universe"]["security_master_source_ids"] == ["fixture:security"]
