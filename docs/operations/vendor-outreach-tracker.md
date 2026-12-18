@@ -1,6 +1,7 @@
 # QUANT-M2 Vendor Outreach Tracker
 
-**Reviewed:** 18 December 2026  
+**Tracker updated:** 19 December 2026  
+**Contact routes last verified:** 18 December 2026  
 **Purpose:** Track official contact verification and staged enquiries for licensed Indian-equity historical data.  
 **State:** Drafts prepared only. No message has been sent. No vendor account, trial, KYC, contract or subscription has been initiated.
 
