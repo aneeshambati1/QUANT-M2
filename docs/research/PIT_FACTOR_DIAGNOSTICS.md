@@ -45,7 +45,7 @@ the set-overlap ratio; this is a composition-change diagnostic, not a weighted
 portfolio turnover or transaction-cost estimate).
 
 The report aggregates these per-session metrics and retains a digest of all
-sample fields plus the union of PIT source revision IDs. It explicitly sets
+evaluation sample fields plus the union of PIT source revision IDs. It explicitly sets
 allocation_eligible=false and profitability_validated=false.
 
 ## Interpretation and next stage
