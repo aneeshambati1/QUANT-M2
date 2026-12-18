@@ -139,6 +139,8 @@ are execution proxies, not exchange fills or evidence of real-world slippage.
   target portfolio optimization and shared-capital competition.
 - `quant_next/research`: PIT-aware factor construction, sector-neutral
   diagnostics and source-revision provenance.
+  Regime-to-strategy routing policy is documented in
+  [REGIME_STRATEGY_ROUTING.md](docs/research/REGIME_STRATEGY_ROUTING.md).
 - `quant_next/evaluation`: chronological validation, factor diagnostics,
   trial accounting, backtesting and promotion evidence.
 - `quant_next/risk`: independent order authorization and halt controls.
