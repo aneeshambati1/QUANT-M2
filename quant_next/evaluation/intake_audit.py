@@ -189,6 +189,9 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
             blockers.append("experiment.end_date must be later than start_date")
     except (KeyError, TypeError, ValueError):
         blockers.append("experiment dates must be valid YYYY-MM-DD values")
+    permission_evaluation_at = _parse_aware_datetime(experiment.get("permission_evaluation_at"))
+    if permission_evaluation_at is None:
+        blockers.append("experiment.permission_evaluation_at must be timezone-aware ISO-8601")
 
     calendar = payload.get("calendar")
     if not isinstance(calendar, dict):
