@@ -85,14 +85,20 @@ def _date(value: Any, label: str) -> date:
     if not isinstance(value, str):
         raise MultiHorizonValidationError(f"{label} must be an ISO YYYY-MM-DD date")
     try:
-        return date.fromisoformat(value)
+        parsed = date.fromisoformat(value)
     except ValueError as exc:
         raise MultiHorizonValidationError(f"{label} must be an ISO YYYY-MM-DD date") from exc
+    # date.fromisoformat() accepts basic and week-date forms too. Persisted
+    # manifests use one canonical representation so hashes and audit records
+    # cannot vary by equivalent date spelling.
+    if parsed.isoformat() != value:
+        raise MultiHorizonValidationError(f"{label} must use canonical YYYY-MM-DD format")
+    return parsed
 
 
 def _validate_dataset(path: Path, horizon: int) -> tuple[dict[str, Any], str]:
     payload, raw = _read_json(path, f"{horizon}-session training dataset")
-    if payload.get("schema_version") != 1 or payload.get("operation") != "pit_training_dataset":
+    if type(payload.get("schema_version")) is not int or payload.get("schema_version") != 1 or payload.get("operation") != "pit_training_dataset":
         raise MultiHorizonValidationError(
             f"{horizon}-session dataset must be schema_version 1 pit_training_dataset"
         )
@@ -162,7 +168,7 @@ def _validate_splits(path: Path, horizon: int) -> tuple[list[dict[str, date]], s
 
 def _validate_manifest(path: Path) -> tuple[list[dict[str, Any]], str]:
     manifest, raw = _read_json(path, "multi-horizon validation manifest")
-    if manifest.get("schema_version") != 1 or manifest.get("operation") != "pit_multi_horizon_validation":
+    if type(manifest.get("schema_version")) is not int or manifest.get("schema_version") != 1 or manifest.get("operation") != "pit_multi_horizon_validation":
         raise MultiHorizonValidationError(
             "manifest must use schema_version 1 and operation pit_multi_horizon_validation"
         )
@@ -300,8 +306,18 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 model_id = fold_report.get("model_id")
                 sample_count = fold_report.get("evaluation_sample_count")
+                expected_fold = row["folds"][fold_index - 1]
+                observed_fold_number = fold_report.get("fold")
+                fold_dates_match = all(
+                    fold_report.get(field) == expected_fold[field].isoformat()
+                    for field in ("training_cutoff", "evaluation_start", "evaluation_cutoff")
+                )
                 if (
-                    not isinstance(model_id, str)
+                    isinstance(observed_fold_number, bool)
+                    or not isinstance(observed_fold_number, int)
+                    or observed_fold_number != fold_index
+                    or not fold_dates_match
+                    or not isinstance(model_id, str)
                     or not model_id.strip()
                     or model_id in model_ids
                     or fold_report.get("approval_required") is not True
