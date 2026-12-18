@@ -131,16 +131,28 @@ def _sha256_path(path: Path, root: Path) -> str:
 
 def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, Any]:
     """Return a deterministic structural audit; never grant data permission."""
-    manifest_path = manifest_path.resolve()
     root = repo_root.resolve()
-    blockers: list[str] = []
-    warnings: list[str] = []
-    artifacts: list[dict[str, Any]] = []
-
+    raw_manifest_path = Path(manifest_path).expanduser()
+    if not raw_manifest_path.is_absolute():
+        raw_manifest_path = root / raw_manifest_path
+    lexical_manifest_path = raw_manifest_path.absolute()
+    try:
+        lexical_manifest_path.relative_to(root)
+    except ValueError:
+        raise ValueError("manifest must be located inside --repo-root")
+    cursor = root
+    for part in lexical_manifest_path.relative_to(root).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError(f"manifest path contains a symlink: {cursor}")
+    manifest_path = lexical_manifest_path.resolve()
     try:
         manifest_path.relative_to(root)
     except ValueError:
         raise ValueError("manifest must be located inside --repo-root")
+    blockers: list[str] = []
+    warnings: list[str] = []
+    artifacts: list[dict[str, Any]] = []
     if not manifest_path.is_file():
         raise ValueError(f"intake manifest does not exist: {manifest_path}")
     try:
