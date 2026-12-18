@@ -20,7 +20,7 @@ The latest development branch at `d06738f` had a green exact-head GitHub Actions
 
 The development work is a stack of draft PRs #1–#5 and is not merged into `main`. The default branch remains at `fc4cb1f`. Do not treat the latest development branch as already integrated into the default branch.
 
-A newer engineering branch is adding independent exposure controls. Its changes still require a fresh CI run and review before acceptance; the baseline CI figures above do not validate those new changes.
+The follow-on branch `build/quant-m2-completion-engineering-2026-12-18` contains an additional risk-boundary hardening change, based on the finding that gross and sector limits were not independently re-computed in the final order authorization path. It adds portfolio-level gross/sector checks, post-commitment cash-reserve checks, pending-buy notional handling, PIT sector propagation into pre-fill revalidation and regression tests for these cases. These follow-on changes are **not yet CI-verified**; the baseline CI figures above do not validate them.
 
 ## Workstream register
 
