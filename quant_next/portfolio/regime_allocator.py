@@ -435,6 +435,7 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
             "strategy_route_action": "allocate" if route.allow_new_entries else "hold_only",
             "strategy_route_version": STRATEGY_ROUTE_VERSION,
             "strategy_route_reason": route.reason,
+            "regime": market_state.regime.value if market_state is not None else "none",
             "market_state_quality": (
                 market_state.data_quality_flag if market_state is not None else "missing"
             ),
