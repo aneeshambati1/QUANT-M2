@@ -22,6 +22,7 @@ quant-m2-assemble-backtest = "quant_next.evaluation.backtest_bundle_assembler:ma
 quant-m2-evaluate = "quant_next.evaluation.cli:main"
 quant-m2-audit-intake = "quant_next.evaluation.intake_audit:main"
 quant-m2-factor-diagnostics = "quant_next.evaluation.factor_diagnostics:main"
+quant-m2-state-backup = "quant_next.persistence.state_archive_backup:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=7.4,<9", "python-dotenv>=1.0,<2"]
