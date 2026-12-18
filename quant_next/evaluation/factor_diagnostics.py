@@ -18,6 +18,8 @@ from decimal import Decimal
 from typing import Sequence
 from uuid import UUID
 
+from quant_next.discovery.forecast import SUPPORTED_HORIZONS
+
 
 _ZERO = Decimal("0")
 _ONE = Decimal("1")
@@ -92,6 +94,7 @@ class PITFactorEvaluationSample:
     decision_session: date
     label_start_session: date
     label_end_session: date
+    horizon_sessions: int
     factor_score: Decimal
     realized_return: Decimal
     benchmark_return: Decimal
@@ -111,6 +114,8 @@ class PITFactorEvaluationSample:
                 raise TypeError(f"{name} must be datetime.date")
         if not self.decision_session < self.label_start_session <= self.label_end_session:
             raise ValueError("realized label window must begin after the decision session")
+        if isinstance(self.horizon_sessions, bool) or not isinstance(self.horizon_sessions, int) or self.horizon_sessions not in SUPPORTED_HORIZONS:
+            raise ValueError(f"horizon_sessions must be one of {SUPPORTED_HORIZONS}")
         for name, value in (
             ("factor_score", self.factor_score),
             ("realized_return", self.realized_return),
@@ -161,13 +166,14 @@ class PITFactorSessionDiagnostic:
     top_bucket_active_return: Decimal
     bottom_bucket_active_return: Decimal
     long_short_spread: Decimal
-    top_bucket_turnover: Decimal | None
+    top_bucket_jaccard_churn: Decimal | None
 
 
 @dataclass(frozen=True)
 class PITFactorDiagnosticsReport:
     evaluation_start: date
     evaluation_end: date
+    horizon_sessions: int
     sample_count: int
     sessions_seen: int
     sessions_used: int
@@ -181,7 +187,7 @@ class PITFactorDiagnosticsReport:
     mean_top_bucket_active_return: Decimal
     mean_bottom_bucket_active_return: Decimal
     mean_long_short_spread: Decimal
-    mean_top_bucket_turnover: Decimal | None
+    mean_top_bucket_jaccard_churn: Decimal | None
     input_snapshot_sha256: str
     source_revision_ids: tuple[str, ...]
     allocation_eligible: bool = field(default=False, init=False)
@@ -216,6 +222,9 @@ class PITFactorDiagnosticsEvaluator:
         keys = [(row.decision_session, row.instrument_id) for row in rows]
         if len(keys) != len(set(keys)):
             raise PITFactorDiagnosticsRejected("duplicate instrument/decision-session samples are not allowed")
+        horizons = {row.horizon_sessions for row in rows}
+        if len(horizons) != 1:
+            raise PITFactorDiagnosticsRejected("one factor diagnostics run must contain a single forward-return horizon")
         self._validate_non_overlapping_labels(rows)
 
         by_session: dict[date, list[PITFactorEvaluationSample]] = {}
@@ -230,13 +239,16 @@ class PITFactorDiagnosticsEvaluator:
                 by_session[decision_session],
                 key=lambda row: row.instrument_id.hex,
             )
+            if len({row.input_snapshot_sha256 for row in cross_section}) != 1:
+                raise PITFactorDiagnosticsRejected(
+                    f"decision session {decision_session} mixes PIT cross-sectional input snapshots"
+                )
             if len(cross_section) < self.config.minimum_cross_section:
                 excluded += 1
                 continue
 
             scores = [row.factor_score for row in cross_section]
             returns = [row.realized_return for row in cross_section]
-            benchmark = [row.benchmark_return for row in cross_section]
             rank_ic = _spearman(scores, returns)
 
             weighted_sector_ics: list[tuple[Decimal, int]] = []
@@ -293,7 +305,7 @@ class PITFactorDiagnosticsEvaluator:
                 top_bucket_active_return=top_active,
                 bottom_bucket_active_return=bottom_active,
                 long_short_spread=top_return - bottom_return,
-                top_bucket_turnover=turnover,
+                top_bucket_jaccard_churn=turnover,
             ))
 
         if len(diagnostics) < self.config.minimum_sessions:
@@ -330,6 +342,7 @@ class PITFactorDiagnosticsEvaluator:
                 "decision_session": row.decision_session.isoformat(),
                 "label_start_session": row.label_start_session.isoformat(),
                 "label_end_session": row.label_end_session.isoformat(),
+                "horizon_sessions": row.horizon_sessions,
                 "factor_score": str(row.factor_score),
                 "realized_return": str(row.realized_return),
                 "benchmark_return": str(row.benchmark_return),
@@ -344,6 +357,7 @@ class PITFactorDiagnosticsEvaluator:
         report = PITFactorDiagnosticsReport(
             evaluation_start=min(row.decision_session for row in rows),
             evaluation_end=max(row.decision_session for row in rows),
+            horizon_sessions=next(iter(horizons)),
             sample_count=len(rows),
             sessions_seen=len(by_session),
             sessions_used=len(diagnostics),
@@ -360,7 +374,7 @@ class PITFactorDiagnosticsEvaluator:
             mean_top_bucket_active_return=mean_metric("top_bucket_active_return") or _ZERO,
             mean_bottom_bucket_active_return=mean_metric("bottom_bucket_active_return") or _ZERO,
             mean_long_short_spread=mean_metric("long_short_spread") or _ZERO,
-            mean_top_bucket_turnover=mean_metric("top_bucket_turnover"),
+            mean_top_bucket_jaccard_churn=mean_metric("top_bucket_jaccard_churn"),
             input_snapshot_sha256=_sha256(input_payload),
             source_revision_ids=tuple(sorted({
                 revision for row in rows for revision in row.source_revision_ids
