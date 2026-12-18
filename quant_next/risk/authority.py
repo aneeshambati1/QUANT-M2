@@ -74,11 +74,202 @@ class RiskAuthority:
         
         logger.info(f"RiskAuthority initialized with {len(self._limits)} limits")
     
+    def _marked_pending_buys(
+        self,
+        security_prices: Optional[Dict[UUID, Decimal]],
+        exclude_order_id: Optional[UUID] = None,
+    ) -> Tuple[List[Tuple[UUID, Decimal, Decimal]], List[UUID]]:
+        """Return active buy commitments marked at the current decision prices.
+
+        The order state intentionally does not own a market price. Use the
+        current supplied mark for each pending instrument; missing marks are
+        reported to the caller and cause portfolio-limit checks to fail closed.
+        """
+        manager = getattr(self, "order_manager", None)
+        if manager is None:
+            return [], []
+        prices = dict(security_prices or {})
+        marked: List[Tuple[UUID, Decimal, Decimal]] = []
+        missing: List[UUID] = []
+        for order in manager.get_active_orders():
+            if (
+                order.order_id == exclude_order_id
+                or not order.is_active
+                or order.side != OrderSide.BUY
+                or order.remaining_quantity <= 0
+            ):
+                continue
+            mark = prices.get(order.security_id)
+            if mark is None:
+                missing.append(order.security_id)
+                continue
+            marked.append((order.security_id, order.remaining_quantity, mark))
+        return marked, missing
+
+    def _portfolio_limit_checks(
+        self,
+        *,
+        limits: List[RiskLimit],
+        nav: Decimal,
+        order_state: OrderState,
+        current_price: Decimal,
+        security_prices: Optional[Dict[UUID, Decimal]],
+        pending_buys: List[Tuple[UUID, Decimal, Decimal]],
+        missing_pending_marks: List[UUID],
+        sector_by_security: Optional[Dict[UUID, str]],
+    ) -> List[CheckResult]:
+        """Independently recheck portfolio gross and sector exposure.
+
+        These checks deliberately recompute exposure from accounting lots and
+        live pending orders. Optimizer constraints are not treated as risk
+        authorization. Unknown sector labels share one UNCLASSIFIED bucket,
+        so missing metadata cannot create a fresh unbounded sector bucket.
+        """
+        results: List[CheckResult] = []
+        if order_state.side != OrderSide.BUY:
+            return results
+
+        quantities: Dict[UUID, Decimal] = {}
+        for lot in self.tax_lots._lots.values():
+            if lot.remaining_quantity > 0:
+                quantities[lot.security_id] = (
+                    quantities.get(lot.security_id, Decimal("0"))
+                    + lot.remaining_quantity
+                )
+
+        prices = dict(security_prices or {})
+        held_values: Dict[UUID, Decimal] = {}
+        missing_held_marks: List[UUID] = []
+        for security_id, quantity in quantities.items():
+            mark = prices.get(security_id)
+            if mark is None:
+                missing_held_marks.append(security_id)
+            else:
+                held_values[security_id] = quantity * mark
+
+        missing_marks = sorted(set(missing_held_marks + missing_pending_marks), key=str)
+        held_gross = sum(held_values.values(), Decimal("0"))
+        pending_gross = sum(
+            (quantity * mark for _, quantity, mark in pending_buys),
+            Decimal("0"),
+        )
+        proposed_value = order_state.remaining_quantity * current_price
+
+        def rejected_check(limit: RiskLimit, reason: str) -> CheckResult:
+            sentinel = limit.threshold + Decimal("1")
+            return CheckResult(
+                passed=False,
+                limit=limit,
+                current_value=sentinel,
+                threshold=limit.threshold,
+                breach_amount=Decimal("1"),
+                message=reason,
+                max_approved_quantity=Decimal("0"),
+            )
+
+        def sector_key(security_id: UUID) -> str:
+            value = (sector_by_security or {}).get(security_id)
+            if not isinstance(value, str) or not value.strip():
+                return "UNCLASSIFIED"
+            return value.strip().upper()
+
+        candidate_sector = sector_key(order_state.security_id)
+        for limit in limits:
+            if not limit.is_active_at(datetime.utcnow()):
+                continue
+
+            if limit.limit_type == LimitType.GROSS_EXPOSURE:
+                if nav <= 0:
+                    results.append(rejected_check(limit, "Gross exposure cannot be checked: NAV is unavailable"))
+                    continue
+                if missing_marks:
+                    results.append(rejected_check(
+                        limit,
+                        "Gross exposure cannot be checked because current marks are missing for: "
+                        + ", ".join(str(item) for item in missing_marks[:10]),
+                    ))
+                    continue
+                gross_ratio = (held_gross + pending_gross + proposed_value) / nav
+                remaining_capacity = limit.threshold * nav - held_gross - pending_gross
+                max_quantity = max(
+                    Decimal("0"),
+                    (remaining_capacity / current_price).to_integral_value(rounding="ROUND_FLOOR"),
+                )
+                results.append(CheckResult(
+                    passed=gross_ratio <= limit.threshold,
+                    limit=limit,
+                    current_value=gross_ratio,
+                    threshold=limit.threshold,
+                    breach_amount=max(Decimal("0"), gross_ratio - limit.threshold),
+                    message=(
+                        f"Gross exposure including holdings, pending buys and proposed order "
+                        f"is {gross_ratio:.2%} vs limit {limit.threshold:.2%}"
+                    ),
+                    max_approved_quantity=max_quantity,
+                ))
+
+            elif limit.limit_type == LimitType.SECTOR_CONCENTRATION:
+                if limit.scope_identifier:
+                    target_sector = limit.scope_identifier.strip().upper()
+                    if candidate_sector != target_sector:
+                        continue
+                else:
+                    target_sector = candidate_sector
+
+                if nav <= 0:
+                    results.append(rejected_check(limit, "Sector exposure cannot be checked: NAV is unavailable"))
+                    continue
+                if missing_marks:
+                    results.append(rejected_check(
+                        limit,
+                        "Sector exposure cannot be checked because current marks are missing for: "
+                        + ", ".join(str(item) for item in missing_marks[:10]),
+                    ))
+                    continue
+
+                held_sector = sum(
+                    (value for security_id, value in held_values.items()
+                     if sector_key(security_id) == target_sector),
+                    Decimal("0"),
+                )
+                pending_sector = sum(
+                    (quantity * mark for security_id, quantity, mark in pending_buys
+                     if sector_key(security_id) == target_sector),
+                    Decimal("0"),
+                )
+                proposed_sector_value = (
+                    proposed_value if candidate_sector == target_sector else Decimal("0")
+                )
+                sector_ratio = (
+                    held_sector + pending_sector + proposed_sector_value
+                ) / nav
+                remaining_capacity = (
+                    limit.threshold * nav - held_sector - pending_sector
+                )
+                max_quantity = max(
+                    Decimal("0"),
+                    (remaining_capacity / current_price).to_integral_value(rounding="ROUND_FLOOR"),
+                ) if candidate_sector == target_sector else order_state.remaining_quantity
+                results.append(CheckResult(
+                    passed=sector_ratio <= limit.threshold,
+                    limit=limit,
+                    current_value=sector_ratio,
+                    threshold=limit.threshold,
+                    breach_amount=max(Decimal("0"), sector_ratio - limit.threshold),
+                    message=(
+                        f"Sector {target_sector} exposure including holdings, pending buys "
+                        f"and proposed order is {sector_ratio:.2%} vs limit {limit.threshold:.2%}"
+                    ),
+                    max_approved_quantity=max_quantity,
+                ))
+        return results
+
     def authorize_order(self, order_state: OrderState,
                        current_price: Decimal,
                        stressed_adv: Optional[Decimal] = None,
                        security_prices: Optional[Dict[UUID, Decimal]] = None,
-                       as_of: Optional[date] = None
+                       as_of: Optional[date] = None,
+                       sector_by_security: Optional[Dict[UUID, str]] = None,
                        ) -> RiskAuthorization:
         """Authorize an order for execution."""
         # The authority is also a public boundary: reject malformed values
@@ -111,6 +302,14 @@ class RiskAuthority:
             raise ValueError("stressed_adv must be a positive finite Decimal or None")
         if as_of is not None and type(as_of) is not date:
             raise TypeError("as_of must be a datetime.date or None")
+        if sector_by_security is not None:
+            if not isinstance(sector_by_security, dict):
+                raise TypeError("sector_by_security must be a mapping keyed by instrument UUID")
+            for sector_id, sector_name in sector_by_security.items():
+                if not isinstance(sector_id, UUID):
+                    raise TypeError("sector_by_security keys must be instrument UUIDs")
+                if not isinstance(sector_name, str) or not sector_name.strip():
+                    raise ValueError("sector classifications must be non-empty strings")
         if security_prices is not None:
             if not isinstance(security_prices, dict):
                 raise TypeError("security_prices must be a mapping")
@@ -148,6 +347,14 @@ class RiskAuthority:
             order_state.security_id, exclude_order_id=order_state.order_id
         )
         
+        pending_buys, missing_pending_marks = self._marked_pending_buys(
+            security_prices,
+            exclude_order_id=order_state.order_id,
+        )
+        pending_buy_value = sum(
+            (quantity * mark for _, quantity, mark in pending_buys),
+            Decimal("0"),
+        )
         check_results = self.checker.run_all_pre_trade_checks(
             security_id=order_state.security_id,
             side='buy',
@@ -156,9 +363,39 @@ class RiskAuthority:
             limits=active_limits,
             nav=nav,
             pending_buy_qty=pending_qty,
-            stressed_adv=stressed_adv
+            stressed_adv=stressed_adv,
+            pending_buy_value=pending_buy_value,
         )
-        
+        if missing_pending_marks:
+            for limit in active_limits:
+                if limit.limit_type in {
+                    LimitType.CASH_RESERVE,
+                    LimitType.GROSS_EXPOSURE,
+                    LimitType.SECTOR_CONCENTRATION,
+                }:
+                    check_results.append(CheckResult(
+                        passed=False,
+                        limit=limit,
+                        current_value=limit.threshold + Decimal("1"),
+                        threshold=limit.threshold,
+                        breach_amount=Decimal("1"),
+                        message=(
+                            "Pending buy commitment has no current mark: "
+                            + ", ".join(str(item) for item in missing_pending_marks[:10])
+                        ),
+                        max_approved_quantity=Decimal("0"),
+                    ))
+        check_results.extend(self._portfolio_limit_checks(
+            limits=active_limits,
+            nav=nav,
+            order_state=order_state,
+            current_price=current_price,
+            security_prices=security_prices,
+            pending_buys=pending_buys,
+            missing_pending_marks=missing_pending_marks,
+            sector_by_security=sector_by_security,
+        ))
+
         hard_failures = [r for r in check_results
                         if not r.passed and r.limit.severity == LimitSeverity.HARD]
         critical_failures = [r for r in check_results
