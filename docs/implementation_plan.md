@@ -4,9 +4,8 @@
 **Repository review:** 18 December 2026.  
 **Latest code-tested development-base head observed:** d06738f36ad1f713a08b5269bca6d15a7d917242 (2,019 full-suite / 88 critical tests, [run 50292527795](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50292527795)).  
 **Follow-on engineering PR:** [#6](https://github.com/aneeshambati1/QUANT-M2/pull/6), code-tested head `554c2fe9c1bc87a5b5d973cedd0b81a2eacf14db`, based on `build/historical-simulation-readiness`.  
-**PR #6 exact-head CI:** [50310895641](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50310895641) — 2,066 full-suite tests and 95 critical risk/execution tests passed. The PR remains an unmerged draft child branch.  
-**Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
-**Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
+**PR #6 latest inspected exact-head CI:** [50325737844](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50325737844), commit `239a73ff43e6d404e932424b041f71d3bc186374` — **2,095 full-suite tests and 95 critical risk/execution tests passed**. PR #6 remains an unmerged draft child branch.  
+**Main observed:** `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`.
 
 This plan turns the target architecture into an ordered programme. It separates
 data, execution/accounting, forecasting, optimisation, research, AI, and
@@ -39,6 +38,16 @@ market data has been acquired. The source coverage, quote/restriction archives,
 benchmark TRI, reviewed tax/fee inputs, forecast calibration and strategy
 profitability gates remain open. State archives are not encrypted by this tool
 and are not broker-reconciled; restored paper state requires manual review.
+
+## 0.3 CI compatibility and dependency-maintenance follow-up — 18 December 2026
+
+A child engineering branch, `build/quant-m2-ci-compat-dependabot-2026-12-18`, is based on PR #6's inspected head. It adds:
+- Full-suite CI coverage across Python 3.10, 3.11, 3.12 and 3.13, matching the package's declared `requires-python = ">=3.10"` range.
+- A repository-wide `compileall` check before pytest on each compatibility-matrix leg, so syntax errors in modules not imported by tests are also caught.
+- Pull-request CI triggers for development branches (`build/**`) as well as `main`, so stacked child PRs receive a PR-event check in addition to push-triggered CI.
+- Weekly Dependabot updates for Python dependencies and GitHub Actions, with minor/patch Python updates grouped.
+
+This follow-up is not considered verified until GitHub Actions finishes on its exact head. A Python-version failure must be fixed or the declared support range narrowed based on an explicit compatibility decision; it must not be hidden by silently excluding a failing version.
 
 ## 0.1 Current implementation snapshot — 18 December 2026
 
