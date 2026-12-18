@@ -60,72 +60,81 @@ class EventStore:
         if self._journal is not None:
             try:
                 journal_rows = self._journal.load()
+                for expected_sequence, row in enumerate(journal_rows, 1):
+                    sequence_number, event_id, content_hash, payload_json, hash_version = row
+                    if sequence_number != expected_sequence:
+                        raise ExecutionError(
+                            f"Execution journal sequence {sequence_number} is not {expected_sequence}"
+                        )
+                    try:
+                        event = deserialize_execution_event(payload_json)
+                    except Exception as exc:
+                        raise ExecutionError(
+                            f"Execution journal event {sequence_number} cannot be decoded: {exc}"
+                        ) from exc
+                    if event.event_id != UUID(event_id) or event.sequence_number != sequence_number:
+                        raise ExecutionError("Execution journal row does not match its event payload")
+                    if event.event_id in self._event_ids:
+                        raise ExecutionError("Execution journal contains duplicate event IDs")
+                    if content_hash in self._content_hashes:
+                        raise ExecutionError("Execution journal contains duplicate content hashes")
+    
+                    if hash_version == 2:
+                        expected_hash = event.compute_hash()
+                    elif hash_version == 1:
+                        # Legacy digest covered only base event fields. Keep this
+                        # compatibility path strictly limited to rows explicitly
+                        # marked with the old hash version.
+                        legacy_payloads = []
+                        for legacy_sequence in {0, event.sequence_number}:
+                            legacy_payloads.append({
+                                "event_id": str(event.event_id),
+                                "event_type": event.event_type.value,
+                                "timestamp": event.timestamp.isoformat(),
+                                "order_id": str(event.order_id),
+                                "security_id": str(event.security_id),
+                                "sequence_number": legacy_sequence,
+                                "metadata": event.metadata,
+                            })
+                        legacy_hashes = {
+                            hashlib.sha256(
+                                json.dumps(item, sort_keys=True).encode()
+                            ).hexdigest()
+                            for item in legacy_payloads
+                        }
+                        if content_hash not in legacy_hashes:
+                            raise ExecutionError(
+                                f"Legacy execution journal content hash mismatch at sequence {sequence_number}"
+                            )
+                        expected_hash = content_hash
+                    else:
+                        raise ExecutionError(f"Unsupported execution hash version {hash_version}")
+    
+                    if expected_hash != content_hash:
+                        raise ExecutionError(
+                            f"Execution journal content hash mismatch at sequence {sequence_number}"
+                        )
+    
+                    self._validate_event(event)
+                    self._events.append(event)
+                    self._event_ids.add(event.event_id)
+                    self._content_hashes.add(content_hash)
+                    self._sequence_counter = sequence_number
+                    self._update_order_state(event)
+        
             except Exception as exc:
+                # Failed recovery must release the SQLite connection opened by
+                # the journal constructor, including validation failures below load().
+                try:
+                    self._journal.close()
+                except Exception:
+                    logger.exception("Failed to close execution journal after recovery error")
+                self._closed = True
+                if isinstance(exc, ExecutionError):
+                    raise
                 raise ExecutionError(
                     f"Execution journal integrity/recovery validation failed: {exc}"
                 ) from exc
-            for expected_sequence, row in enumerate(journal_rows, 1):
-                sequence_number, event_id, content_hash, payload_json, hash_version = row
-                if sequence_number != expected_sequence:
-                    raise ExecutionError(
-                        f"Execution journal sequence {sequence_number} is not {expected_sequence}"
-                    )
-                try:
-                    event = deserialize_execution_event(payload_json)
-                except Exception as exc:
-                    raise ExecutionError(
-                        f"Execution journal event {sequence_number} cannot be decoded: {exc}"
-                    ) from exc
-                if event.event_id != UUID(event_id) or event.sequence_number != sequence_number:
-                    raise ExecutionError("Execution journal row does not match its event payload")
-                if event.event_id in self._event_ids:
-                    raise ExecutionError("Execution journal contains duplicate event IDs")
-                if content_hash in self._content_hashes:
-                    raise ExecutionError("Execution journal contains duplicate content hashes")
-
-                if hash_version == 2:
-                    expected_hash = event.compute_hash()
-                elif hash_version == 1:
-                    # Legacy digest covered only base event fields. Keep this
-                    # compatibility path strictly limited to rows explicitly
-                    # marked with the old hash version.
-                    legacy_payloads = []
-                    for legacy_sequence in {0, event.sequence_number}:
-                        legacy_payloads.append({
-                            "event_id": str(event.event_id),
-                            "event_type": event.event_type.value,
-                            "timestamp": event.timestamp.isoformat(),
-                            "order_id": str(event.order_id),
-                            "security_id": str(event.security_id),
-                            "sequence_number": legacy_sequence,
-                            "metadata": event.metadata,
-                        })
-                    legacy_hashes = {
-                        hashlib.sha256(
-                            json.dumps(item, sort_keys=True).encode()
-                        ).hexdigest()
-                        for item in legacy_payloads
-                    }
-                    if content_hash not in legacy_hashes:
-                        raise ExecutionError(
-                            f"Legacy execution journal content hash mismatch at sequence {sequence_number}"
-                        )
-                    expected_hash = content_hash
-                else:
-                    raise ExecutionError(f"Unsupported execution hash version {hash_version}")
-
-                if expected_hash != content_hash:
-                    raise ExecutionError(
-                        f"Execution journal content hash mismatch at sequence {sequence_number}"
-                    )
-
-                self._validate_event(event)
-                self._events.append(event)
-                self._event_ids.add(event.event_id)
-                self._content_hashes.add(content_hash)
-                self._sequence_counter = sequence_number
-                self._update_order_state(event)
-    
     def register_handler(self, event_type: EventType, 
                         handler: Callable[[ExecutionEvent], None],
                         critical: bool = False) -> None:
