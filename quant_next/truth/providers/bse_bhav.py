@@ -186,11 +186,26 @@ class BSEBhavcopyProvider(MarketDataProvider):
                 format_used="bse_bhavcopy_csv",
             )
 
+        header_names = {str(name).strip().upper() for name in reader.fieldnames}
+        # BSE transitioned its current cash-market bhavcopy to UDiFF in July
+        # 2024. Keep the legacy parser path, but recognize the current header
+        # explicitly rather than treating UDiFF field names as missing data.
+        is_udiff = {
+            "TRADDT", "TCKRSYMB", "SCTYSRS", "ISIN",
+            "OPNPRIC", "HGHPRIC", "LWPRIC", "CLSPRIC",
+            "TTLTRADGVOL", "TTLTRFVAL",
+        }.issubset(header_names)
+        format_used = "bse_udiff" if is_udiff else "bse_bhavcopy_csv"
+
         for row_number, raw_row in enumerate(reader, start=2):
             row = _normalise_row(raw_row)
             raw_repr = repr(raw_row)
-            symbol = _first(row, "SC_NAME", "SYMBOL", "SCRIP_NAME", "SECURITY_NAME")
-            series = _first(row, "SC_GROUP", "SERIES", "GROUP")
+            if is_udiff:
+                symbol = _first(row, "TCKRSYMB")
+                series = _first(row, "SCTYSRS")
+            else:
+                symbol = _first(row, "SC_NAME", "SYMBOL", "SCRIP_NAME", "SECURITY_NAME")
+                series = _first(row, "SC_GROUP", "SERIES", "GROUP")
             if symbol is None or series is None:
                 errors.append(ParseErrorRecord(
                     row_number=row_number,
@@ -200,33 +215,49 @@ class BSEBhavcopyProvider(MarketDataProvider):
                 ))
                 continue
 
-            raw_isin = _first(row, "ISIN_CODE", "ISIN", "ISIN_NO")
+            # FinInstrmId is an exchange instrument identifier, not an
+            # ISIN. Only the explicit ISIN field may establish economic identity.
+            raw_isin = _first(row, "ISIN", "ISIN_CODE", "ISIN_NO")
             isin = normalize_isin(raw_isin) if raw_isin else None
-            internal_value = _first(
-                row, "TIMESTAMP", "TRADE_DATE", "TRADEDATE", "DATE", "DATE1"
+            internal_value = (
+                _first(row, "TRADDT")
+                if is_udiff
+                else _first(
+                    row, "TIMESTAMP", "TRADE_DATE", "TRADEDATE", "DATE", "DATE1"
+                )
             )
             parsed_internal_date = _parse_date(internal_value)
             if parsed_internal_date is not None:
                 internal_dates.append(parsed_internal_date)
 
             try:
-                open_price = _required_decimal(row, ("OPEN", "OPEN_PRICE"), "OPEN")
-                high_price = _required_decimal(row, ("HIGH", "HIGH_PRICE"), "HIGH")
-                low_price = _required_decimal(row, ("LOW", "LOW_PRICE"), "LOW")
-                close_price = _required_decimal(row, ("CLOSE", "CLOSE_PRICE"), "CLOSE")
-                volume = _required_int(
-                    row,
-                    ("TRD_QTY", "NO_OF_SHRS", "NO_SH_SHD", "NO_OF_SHARES", "TOTTRDQTY", "TOTALTRDQTY"),
-                    "VOLUME",
+                open_names = ("OPNPRIC",) if is_udiff else ("OPEN", "OPEN_PRICE")
+                high_names = ("HGHPRIC",) if is_udiff else ("HIGH", "HIGH_PRICE")
+                low_names = ("LWPRIC",) if is_udiff else ("LOW", "LOW_PRICE")
+                close_names = ("CLSPRIC",) if is_udiff else ("CLOSE", "CLOSE_PRICE")
+                volume_names = (
+                    ("TTLTRADGVOL",)
+                    if is_udiff else
+                    ("TRD_QTY", "NO_OF_SHRS", "NO_SH_SHD", "NO_OF_SHARES", "TOTTRDQTY", "TOTALTRDQTY")
                 )
-                turnover = _required_decimal(
-                    row,
-                    ("NET_TRDVAL", "NET_TURNOV", "NET_TURNOVER", "TOTTRDVAL", "TOTALTRDVAL", "TURNOVER"),
-                    "TURNOVER",
+                turnover_names = (
+                    ("TTLTRFVAL",)
+                    if is_udiff else
+                    ("NET_TRDVAL", "NET_TURNOV", "NET_TURNOVER", "TOTTRDVAL", "TOTALTRDVAL", "TURNOVER")
                 )
-                last_price = _optional_decimal(row, "LAST", "LAST_PRICE")
-                previous_close = _optional_decimal(row, "PREVCLOSE", "PREV_CLOSE")
-                trades = _optional_int(row, "NO_TRADES", "TOTAL_TRADES")
+                open_price = _required_decimal(row, open_names, "OPEN")
+                high_price = _required_decimal(row, high_names, "HIGH")
+                low_price = _required_decimal(row, low_names, "LOW")
+                close_price = _required_decimal(row, close_names, "CLOSE")
+                volume = _required_int(row, volume_names, "VOLUME")
+                turnover = _required_decimal(row, turnover_names, "TURNOVER")
+                last_price = _optional_decimal(row, "LASTPRIC", "LAST", "LAST_PRICE")
+                previous_close = _optional_decimal(
+                    row, "PRVSCLSGPRIC", "PREVCLOSE", "PREV_CLOSE"
+                )
+                trades = _optional_int(
+                    row, "TTLNBOFTXSEXCTD", "NO_TRADES", "TOTAL_TRADES"
+                )
                 delivery_qty = _optional_int(row, "DELIV_QTY", "DELIVERY_QTY")
                 delivery_pct = _optional_decimal(
                     row, "DELIV_PER", "DELIV_PCT", "DELIVERY_PCT"
@@ -278,5 +309,5 @@ class BSEBhavcopyProvider(MarketDataProvider):
             observations=observations,
             parse_errors=errors,
             internal_date=internal_date,
-            format_used="bse_bhavcopy_csv",
+            format_used=format_used,
         )
