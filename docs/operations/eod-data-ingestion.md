@@ -394,3 +394,44 @@ quant-m2-data ingest-pit-return-panel \
 The output includes a `PITHistoricalReturnPanel` JSON bundle with a content fingerprint, asset/cash file hashes, source permission revision IDs and per-session availability clocks. It is still a source-backed input requiring independent total-return methodology and universe/calendar reconciliation; successful ingestion is not a profitability or completeness finding.
 
 Attach this aligned panel while enriching a session market-input file by adding `--return-panel-json reports/nse-pit-return-panel.json` to `enrich-pit-market-input`. The panel cutoff and complete instrument universe must match the session decision cutoff and quote universe exactly.
+### NIFTY 500 TRI and investable-universe benchmark returns
+
+Benchmark returns are separate from security returns and cash returns. The NIFTY 500 reference must use the Total Return Index, not the price-return index. The investable-universe benchmark must have its own pre-registered definition of eligible constituents, weights, rebalance timing, cash treatment and corporate-action methodology. It must not be reverse-engineered from the strategy's hindsight-selected holdings.
+
+The normalized benchmark CSV requires `session_date`, `benchmark_level`, `previous_session_date`, `previous_benchmark_level`, `public_available_at`, `vendor_available_at` and `source_ref`. The importer computes `simple_return = benchmark_level / previous_benchmark_level - 1`; it checks the previous-session date against a complete official calendar and checks that each prior level equals the preceding session's level. The supplied calendar must include one exchange session before `--start-date` for the first daily return.
+
+Register the benchmark source with type `benchmark_tri` for NIFTY 500 TRI or `universe_benchmark` for the separately defined investable-universe comparator. Also register the explicit `exchange_calendar` source:
+
+~~~bash
+quant-m2-data ingest-benchmark-returns \
+  --store-dir state/pit \
+  --exchange NSE \
+  --benchmark-kind nifty_500_tri \
+  --benchmark-csv evidence/nifty-500-tri-levels.csv \
+  --source-id ACTUAL_REGISTERED_NIFTY_500_TRI_SOURCE_ID \
+  --start-date 2021-12-01 \
+  --end-date 2026-11-30 \
+  --calendar-sessions-csv evidence/nse-sessions-with-prior-session.csv \
+  --calendar-source-id ACTUAL_REGISTERED_CALENDAR_SOURCE_ID \
+  --calendar-grade verified_official \
+  --cutoff-at 2026-11-30T23:59:00+05:30 \
+  --permission-cutoff ACTUAL_REVIEWED_PERMISSION_CUTOFF_ISO8601 \
+  --use backtest \
+  --confirm-authorized-use \
+  --output reports/nifty-500-tri-import.json
+~~~
+
+Repeat with `--benchmark-kind investable_universe`, its separately registered source ID and the same pre-registered session methodology to import the investable-universe series. Both returns are attached during session enrichment by passing both source IDs:
+
+~~~bash
+quant-m2-data enrich-pit-market-input \
+  --store-dir state/pit \
+  --market-input prepared/market-input-2025-01-10.json \
+  --permission-cutoff ACTUAL_REVIEWED_PERMISSION_CUTOFF_ISO8601 \
+  --use backtest \
+  --nifty-500-tri-source-id ACTUAL_REGISTERED_NIFTY_500_TRI_SOURCE_ID \
+  --investable-universe-source-id ACTUAL_REGISTERED_INVESTABLE_BENCHMARK_SOURCE_ID \
+  --output prepared/market-input-2025-01-10-enriched.json
+~~~
+
+The enrichment step requires both benchmark revisions to exist and to have been public and vendor-available by the decision cutoff. It writes `nifty_500_tri_return`, `nifty_500_tri_source_ref`, `investable_universe_return` and `investable_universe_source_ref` into `backtest_metadata`, exactly as required by the canonical backtest input contract. It also records the benchmark and calendar revision IDs/hashes. Missing benchmark sessions remain blockers; they are never carried forward or assigned zero.
