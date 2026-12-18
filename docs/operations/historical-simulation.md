@@ -446,6 +446,36 @@ session_date
 
 Do not generate this file by subtracting a holiday list from weekdays and then label it official. The file source and completeness need independent review.
 
+For a reviewed, explicit instrument-ID universe, use the batch command
+below. It executes the same per-instrument PIT materializer, appends successful
+feature revisions, and emits one result per requested instrument. A partial
+return code is expected when an instrument lacks the required history; missing
+rows are not fabricated and the output identifies each failure.
+
+~~~bash
+quant-m2-data materialize-features-batch \
+  --store-dir data/pit \
+  --exchange NSE \
+  --instrument-ids-file data/pit-universe.csv \
+  --series EQ \
+  --currency INR \
+  --start-date 2023-01-02 \
+  --as-of-date 2024-01-02 \
+  --decision-cutoff 2024-01-02T20:00:00+05:30 \
+  --permission-cutoff 2026-12-18T01:00:00+00:00 \
+  --mode historical_public \
+  --use backtest \
+  --calendar-sessions-csv data/nse-sessions-2023-2024.csv \
+  --calendar-source-id nse_calendar_2024 \
+  --calendar-grade verified_official \
+  --output reports/pit-feature-batch.json
+~~~
+
+The instrument list must come from a reviewed PIT universe snapshot rather
+than today's index constituents when materializing a historical date. Batch
+materialization does not train forecasts or create quote/restriction,
+benchmark, tax or prepared-backtest inputs.
+
 The following command builds adjusted bars and the five current feature
 families for one instrument at the requested decision cutoff:
 

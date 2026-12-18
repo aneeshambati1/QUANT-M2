@@ -278,6 +278,40 @@ def _parser() -> argparse.ArgumentParser:
     materialize.add_argument("--output", type=Path)
 
 
+    materialize_batch = commands.add_parser(
+        "materialize-features-batch",
+        help="materialize canonical PIT features for an explicit instrument-ID universe in one session",
+    )
+    materialize_batch.add_argument("--store-dir", type=Path, required=True)
+    materialize_batch.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    materialize_batch.add_argument("--instrument-ids-file", type=Path, required=True,
+                                   help="CSV containing a canonical instrument_id column")
+    materialize_batch.add_argument("--series", default="EQ",
+                                   help="comma-separated exchange series, e.g. EQ or EQ,BE")
+    materialize_batch.add_argument("--currency", default="INR")
+    materialize_batch.add_argument("--start-date", type=_iso_date, required=True)
+    materialize_batch.add_argument("--as-of-date", type=_iso_date, required=True)
+    materialize_batch.add_argument("--decision-cutoff", type=_iso_datetime, required=True)
+    materialize_batch.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    materialize_batch.add_argument("--mode", choices=tuple(x.value for x in TemporalMode),
+                                   default=TemporalMode.HISTORICAL_PUBLIC.value)
+    materialize_batch.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                                   default=SourceUse.BACKTEST.value)
+    materialize_batch.add_argument("--calendar-sessions-csv", type=Path,
+                                   help="CSV of actual exchange sessions; required for strict materialization")
+    materialize_batch.add_argument("--calendar-sessions-date-column", default="session_date")
+    materialize_batch.add_argument("--calendar-holidays-csv", type=Path,
+                                   help="weekday holiday list; exploratory only")
+    materialize_batch.add_argument("--calendar-date-column", default="holiday_date")
+    materialize_batch.add_argument("--calendar-source-id", required=True)
+    materialize_batch.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                                   default=CalendarGrade.VERIFIED_OFFICIAL.value)
+    materialize_batch.add_argument("--allow-incomplete-session-calendar", action="store_true",
+                                   help="exploratory only; skips verified calendar and consecutive-session checks")
+    materialize_batch.add_argument("--fail-fast", action="store_true",
+                                   help="stop after the first instrument-level materialization failure")
+    materialize_batch.add_argument("--output", type=Path)
+
     dataset = commands.add_parser(
         "build-pit-training-dataset",
         help="build source-authorized PIT features and matured forward labels for a supplied instrument universe",
@@ -1113,6 +1147,127 @@ def _materialize_features(args: argparse.Namespace) -> int:
     finally:
         store.close()
 
+
+
+def _materialize_features_batch(args: argparse.Namespace) -> int:
+    """Materialize one decision session for an explicit, reviewed instrument universe."""
+    if not (args.store_dir / "pit.duckdb").exists():
+        raise ValueError(f"PIT store does not exist: {args.store_dir}")
+    if args.as_of_date < args.start_date:
+        raise ValueError("--as-of-date must be on or after --start-date")
+    instrument_ids, instrument_file_sha256 = _read_instrument_ids(args.instrument_ids_file)
+    raw_series = [item.strip().upper() for item in args.series.split(",") if item.strip()]
+    if not raw_series:
+        raise ValueError("--series must contain at least one comma-separated series")
+    if len(raw_series) != len(set(raw_series)):
+        raise ValueError("--series contains duplicate values")
+    if not re.fullmatch(r"[A-Z]{3}", args.currency):
+        raise ValueError("--currency must be a three-letter uppercase ISO code")
+    series = tuple(raw_series)
+
+    store = PersistentPITStore(args.store_dir)
+    try:
+        calendar, calendar_sha, calendar_mode = _load_exchange_calendar(
+            args,
+            args.exchange,
+            require_explicit_sessions=not args.allow_incomplete_session_calendar,
+            require_verified_grade=not args.allow_incomplete_session_calendar,
+        )
+        security_master = PITSecurityMaster(store)
+        universe = PITInstrumentUniverseBuilder(security_master, calendar)
+        ingestion = NSEIngestionEngine(
+            pit_store=store,
+            provider=NSEBhavcopyProvider(),
+            identity_resolver=PITIdentityResolver(store=store),
+        )
+        pipeline = CanonicalHistoricalPipeline(
+            store,
+            ingestion,
+            security_master,
+            universe,
+            SourceRegistry(store),
+            bse_provider=BSEBhavcopyProvider(),
+        )
+        materializer = CanonicalHistoricalFeatureMaterializer(
+            pipeline,
+            calendar,
+            feature_store=PITFeatureStore(store),
+            currency=args.currency,
+            require_complete_sessions=not args.allow_incomplete_session_calendar,
+        )
+        results = []
+        failures = 0
+        for instrument_id in instrument_ids:
+            try:
+                result = materializer.materialize_session(
+                    instrument_id,
+                    args.start_date,
+                    args.as_of_date,
+                    args.decision_cutoff,
+                    permission_cutoff=args.permission_cutoff,
+                    use=SourceUse(args.use),
+                    mode=TemporalMode(args.mode),
+                    series=series,
+                    persist=True,
+                )
+                results.append({
+                    "instrument_id": str(result.instrument_id),
+                    "status": "materialized",
+                    "raw_bar_count": result.raw_bar_count,
+                    "adjusted_bar_count": len(result.adjusted_bars),
+                    "feature_snapshot_count": len(result.feature_snapshots),
+                    "adjustment_basis_id": result.adjustment_basis_id,
+                    "corporate_action_revisions": list(result.corporate_action_revisions),
+                    "source_ids": list(result.source_ids),
+                    "source_hashes": list(result.source_hashes),
+                    "calendar_grade": result.calendar_grade,
+                })
+            except Exception as exc:
+                failures += 1
+                results.append({
+                    "instrument_id": str(instrument_id),
+                    "status": "failed",
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                })
+                if args.fail_fast:
+                    break
+
+        attempted = len(results)
+        skipped_ids = [str(value) for value in instrument_ids[attempted:]]
+        successes = sum(1 for row in results if row["status"] == "materialized")
+        payload = {
+            "schema_version": 1,
+            "operation": "canonical_pit_feature_batch_materialization",
+            "exchange": args.exchange,
+            "start_date": args.start_date.isoformat(),
+            "as_of_date": args.as_of_date.isoformat(),
+            "decision_cutoff": args.decision_cutoff.isoformat(),
+            "permission_cutoff": args.permission_cutoff.isoformat(),
+            "permission_use": args.use,
+            "temporal_mode": args.mode,
+            "series": list(series),
+            "currency": args.currency,
+            "instrument_ids_file_sha256": instrument_file_sha256,
+            "requested_instruments": len(instrument_ids),
+            "attempted_instruments": attempted,
+            "materialized_instruments": successes,
+            "failed_instruments": failures,
+            "not_attempted_instruments": skipped_ids,
+            "calendar_grade": calendar.grade.value,
+            "calendar_file_sha256": calendar_sha,
+            "calendar_mode": calendar_mode,
+            "allow_incomplete_session_calendar": args.allow_incomplete_session_calendar,
+            "feature_store": "APPENDED",
+            "results": results,
+            "status": "complete" if failures == 0 and not skipped_ids else "partial",
+            "forecast_training": "NOT_PERFORMED",
+            "benchmark_or_tax_materialization": "NOT_PERFORMED",
+        }
+        _write_json(args.output, payload)
+        return 0 if failures == 0 and not skipped_ids else 1
+    finally:
+        store.close()
 
 
 
@@ -1963,6 +2118,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "materialize-features":
             return _materialize_features(args)
+        if args.command == "materialize-features-batch":
+            return _materialize_features_batch(args)
         if args.command == "build-pit-training-dataset":
             return _build_pit_training_dataset(args)
         if args.command == "fit-pit-forecaster":
