@@ -1559,6 +1559,418 @@ def _ingest_historical_quotes(args: argparse.Namespace) -> int:
 
 
 
+
+def _ingest_pit_return_panel(args: argparse.Namespace) -> int:
+    """Import a complete normalized return grid and explicit cash series as PIT revisions."""
+    if not args.confirm_authorized_use:
+        raise ValueError(
+            "return-panel import requires --confirm-authorized-use; "
+            "the flag records an operator attestation and does not grant rights"
+        )
+    for label, path in (
+        ("instrument ID file", args.instrument_ids_file),
+        ("returns CSV", args.returns_csv),
+        ("cash returns CSV", args.cash_returns_csv),
+    ):
+        if not path.is_file():
+            raise ValueError(f"{label} does not exist: {path}")
+    if args.end_date < args.start_date:
+        raise ValueError("--end-date must be on or after --start-date")
+    if args.cutoff_at.astimezone(ZoneInfo("Asia/Kolkata")).date() > args.end_date:
+        raise ValueError("--cutoff-at cannot follow --end-date")
+
+    instrument_ids, instrument_file_sha = _read_instrument_ids(args.instrument_ids_file)
+    if len(instrument_ids) != len(set(instrument_ids)) or not instrument_ids:
+        raise ValueError("instrument ID file must contain a non-empty unique universe")
+    universe = set(instrument_ids)
+
+    returns_raw = args.returns_csv.read_bytes()
+    cash_raw = args.cash_returns_csv.read_bytes()
+    return_hash = hashlib.sha256(returns_raw).hexdigest()
+    cash_hash = hashlib.sha256(cash_raw).hexdigest()
+
+    def read_csv(path: Path, raw: bytes, label: str, required: set[str]):
+        try:
+            decoded = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{label} must be UTF-8") from exc
+        reader = csv.DictReader(decoded.splitlines())
+        if not reader.fieldnames:
+            raise ValueError(f"{label} has no header")
+        columns = {str(name).strip().lower(): name for name in reader.fieldnames if name}
+        missing = sorted(required - set(columns))
+        if missing:
+            raise ValueError(f"{label} is missing columns: " + ", ".join(missing))
+        def cell(row: dict[str, Any], name: str) -> str:
+            column = columns.get(name)
+            return (row.get(column) or "").strip() if column else ""
+        return reader, cell
+
+    return_reader, return_cell = read_csv(
+        args.returns_csv,
+        returns_raw,
+        "returns CSV",
+        {
+            "session_date", "instrument_id", "simple_return",
+            "public_available_at", "vendor_available_at", "source_ref",
+        },
+    )
+    cash_reader, cash_cell = read_csv(
+        args.cash_returns_csv,
+        cash_raw,
+        "cash-return CSV",
+        {
+            "session_date", "cash_return",
+            "public_available_at", "vendor_available_at", "source_ref",
+        },
+    )
+
+    return_rows: dict[tuple[UUID, date], dict[str, Any]] = {}
+    return_dates = set()
+    ist = ZoneInfo("Asia/Kolkata")
+    for line_number, row in enumerate(return_reader, start=2):
+        if None in row or any(value is None for value in row.values()):
+            raise ValueError(f"returns CSV row {line_number} is malformed")
+        try:
+            instrument_id = UUID(return_cell(row, "instrument_id"))
+            session_date = date.fromisoformat(return_cell(row, "session_date"))
+            value = Decimal(return_cell(row, "simple_return"))
+            public_available_at = _iso_datetime(return_cell(row, "public_available_at"))
+            vendor_available_at = _iso_datetime(return_cell(row, "vendor_available_at"))
+            source_ref = return_cell(row, "source_ref")
+        except (TypeError, ValueError, InvalidOperation) as exc:
+            raise ValueError(f"invalid returns CSV row {line_number}: {exc}") from exc
+        if instrument_id not in universe:
+            raise ValueError(f"returns CSV row {line_number} contains instrument outside the requested universe")
+        if not args.start_date <= session_date <= args.end_date:
+            raise ValueError(f"returns CSV row {line_number} is outside the requested date range")
+        if not value.is_finite() or value <= Decimal("-1"):
+            raise ValueError(f"simple_return at row {line_number} must be finite and greater than -100%")
+        if public_available_at > args.cutoff_at or vendor_available_at > args.cutoff_at:
+            raise ValueError(f"return observation at row {line_number} was not available by --cutoff-at")
+        if not source_ref:
+            raise ValueError(f"source_ref is required at returns CSV row {line_number}")
+        key = (instrument_id, session_date)
+        if key in return_rows:
+            raise ValueError(f"duplicate instrument/session return at CSV row {line_number}")
+        return_rows[key] = {
+            "value": value,
+            "public_available_at": public_available_at,
+            "vendor_available_at": vendor_available_at,
+            "source_ref": source_ref,
+        }
+        return_dates.add(session_date)
+
+    cash_rows: dict[date, dict[str, Any]] = {}
+    for line_number, row in enumerate(cash_reader, start=2):
+        if None in row or any(value is None for value in row.values()):
+            raise ValueError(f"cash-return CSV row {line_number} is malformed")
+        try:
+            session_date = date.fromisoformat(cash_cell(row, "session_date"))
+            value = Decimal(cash_cell(row, "cash_return"))
+            public_available_at = _iso_datetime(cash_cell(row, "public_available_at"))
+            vendor_available_at = _iso_datetime(cash_cell(row, "vendor_available_at"))
+            source_ref = cash_cell(row, "source_ref")
+        except (TypeError, ValueError, InvalidOperation) as exc:
+            raise ValueError(f"invalid cash-return CSV row {line_number}: {exc}") from exc
+        if not args.start_date <= session_date <= args.end_date:
+            raise ValueError(f"cash-return CSV row {line_number} is outside the requested date range")
+        if not value.is_finite() or value <= Decimal("-1"):
+            raise ValueError(f"cash_return at row {line_number} must be finite and greater than -100%")
+        if public_available_at > args.cutoff_at or vendor_available_at > args.cutoff_at:
+            raise ValueError(f"cash return at row {line_number} was not available by --cutoff-at")
+        if not source_ref:
+            raise ValueError(f"source_ref is required at cash-return CSV row {line_number}")
+        if session_date in cash_rows:
+            raise ValueError(f"duplicate cash return for session {session_date}")
+        cash_rows[session_date] = {
+            "value": value,
+            "public_available_at": public_available_at,
+            "vendor_available_at": vendor_available_at,
+            "source_ref": source_ref,
+        }
+
+    if not return_rows or not cash_rows:
+        raise ValueError("returns and cash-return CSVs must both contain records")
+    if return_dates != set(cash_rows):
+        missing_cash = sorted(day for day in return_dates - set(cash_rows))
+        missing_asset = sorted(day for day in set(cash_rows) - return_dates)
+        raise ValueError(
+            f"cash/asset return session coverage mismatch; missing_cash={missing_cash[:5]}, "
+            f"missing_asset={missing_asset[:5]}"
+        )
+    expected_keys = {(instrument_id, day) for day in return_dates for instrument_id in universe}
+    if set(return_rows) != expected_keys:
+        missing = sorted(expected_keys - set(return_rows), key=lambda item: (item[1], item[0].hex))
+        extra = sorted(set(return_rows) - expected_keys, key=lambda item: (item[1], item[0].hex))
+        raise ValueError(
+            f"return panel has incomplete instrument/session grid; "
+            f"missing={[(str(i), d.isoformat()) for i, d in missing[:5]]}, "
+            f"extra={[(str(i), d.isoformat()) for i, d in extra[:5]]}"
+        )
+    ordered_dates = tuple(sorted(return_dates))
+    if ordered_dates[0] < args.start_date or ordered_dates[-1] > args.end_date:
+        raise ValueError("return panel session dates are outside the requested period")
+
+    use = SourceUse(args.use)
+    store = PersistentPITStore(args.store_dir)
+    ingested_at = datetime.now(timezone.utc)
+    try:
+        registry = SourceRegistry(store)
+        return_authorization = registry.authorize(
+            args.return_source_id,
+            "historical_return_panel",
+            use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        cash_authorization = registry.authorize(
+            args.cash_source_id,
+            "cash_rate",
+            use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        store.con.execute("BEGIN TRANSACTION")
+        try:
+            return_archive_hash = store.store_raw_file(
+                returns_raw,
+                args.return_source_id,
+                args.returns_csv.name,
+                license_tag="OPERATOR_SUPPLIED_PIT_RETURN_PANEL",
+                acquired_method="operator_supplied_local",
+            )
+            cash_archive_hash = store.store_raw_file(
+                cash_raw,
+                args.cash_source_id,
+                args.cash_returns_csv.name,
+                license_tag="OPERATOR_SUPPLIED_CASH_RETURN_SERIES",
+                acquired_method="operator_supplied_local",
+            )
+            return_revision_ids = []
+            cash_revision_ids = []
+            skipped_returns = 0
+            skipped_cash = 0
+            for (instrument_id, session_date), row in sorted(
+                return_rows.items(), key=lambda item: (item[0][1], item[0][0].hex)
+            ):
+                entity_key = f"{instrument_id}|{session_date.isoformat()}"
+                existing = store.con.execute(
+                    "SELECT revision_id FROM pit_revisions WHERE entity_key=? "
+                    "AND record_type='daily_return_observation' AND source_id=? "
+                    "AND source_hash=? AND effective_from=? LIMIT 1",
+                    [
+                        entity_key, args.return_source_id, return_hash,
+                        datetime.combine(session_date, dt_time.min, tzinfo=ist),
+                    ],
+                ).fetchone()
+                if existing:
+                    return_revision_ids.append(existing[0])
+                    skipped_returns += 1
+                    continue
+                effective_from = datetime.combine(session_date, dt_time.min, tzinfo=ist)
+                previous = store.query_at(
+                    entity_key,
+                    "daily_return_observation",
+                    knowledge_cutoff=ingested_at,
+                    effective_at=effective_from,
+                    mode=TemporalMode.SYSTEM_REPLAY,
+                )
+                payload = {
+                    "instrument_id": str(instrument_id),
+                    "session_date": session_date.isoformat(),
+                    "simple_return": str(row["value"]),
+                    "source_ref": row["source_ref"],
+                    "source_file_sha256": return_hash,
+                    "source_archive_sha256": return_archive_hash,
+                    "public_available_at": row["public_available_at"].isoformat(),
+                    "vendor_available_at": row["vendor_available_at"].isoformat(),
+                    "permission_revision_id": return_authorization.revision_id,
+                }
+                revision_id = make_revision_id(
+                    entity_key,
+                    "daily_return_observation",
+                    return_hash,
+                    ingested_at,
+                    nonce=json.dumps(payload, sort_keys=True, separators=(",", ":")),
+                )
+                store.append_revision(PITRevision(
+                    revision_id=revision_id,
+                    entity_key=entity_key,
+                    record_type="daily_return_observation",
+                    payload=payload,
+                    effective_from=effective_from,
+                    public_available_at=row["public_available_at"],
+                    vendor_available_at=row["vendor_available_at"],
+                    system_ingested_at=ingested_at,
+                    revision_recorded_at=ingested_at,
+                    source_published_at=row["public_available_at"],
+                    source_timezone=str(row["public_available_at"].tzinfo),
+                    supersedes_revision_id=previous.revision_id if previous else None,
+                    source_id=args.return_source_id,
+                    source_hash=return_hash,
+                    revision_reason="historical_return_observation_import",
+                    availability_uncertain=False,
+                ))
+                return_revision_ids.append(revision_id)
+
+            for session_date, row in sorted(cash_rows.items()):
+                entity_key = f"CASH|{session_date.isoformat()}"
+                effective_from = datetime.combine(session_date, dt_time.min, tzinfo=ist)
+                existing = store.con.execute(
+                    "SELECT revision_id FROM pit_revisions WHERE entity_key=? "
+                    "AND record_type='daily_cash_return' AND source_id=? "
+                    "AND source_hash=? AND effective_from=? LIMIT 1",
+                    [
+                        entity_key, args.cash_source_id, cash_hash,
+                        effective_from,
+                    ],
+                ).fetchone()
+                if existing:
+                    cash_revision_ids.append(existing[0])
+                    skipped_cash += 1
+                    continue
+                previous = store.query_at(
+                    entity_key,
+                    "daily_cash_return",
+                    knowledge_cutoff=ingested_at,
+                    effective_at=effective_from,
+                    mode=TemporalMode.SYSTEM_REPLAY,
+                )
+                payload = {
+                    "session_date": session_date.isoformat(),
+                    "cash_return": str(row["value"]),
+                    "source_ref": row["source_ref"],
+                    "source_file_sha256": cash_hash,
+                    "source_archive_sha256": cash_archive_hash,
+                    "public_available_at": row["public_available_at"].isoformat(),
+                    "vendor_available_at": row["vendor_available_at"].isoformat(),
+                    "permission_revision_id": cash_authorization.revision_id,
+                }
+                revision_id = make_revision_id(
+                    entity_key,
+                    "daily_cash_return",
+                    cash_hash,
+                    ingested_at,
+                    nonce=json.dumps(payload, sort_keys=True, separators=(",", ":")),
+                )
+                store.append_revision(PITRevision(
+                    revision_id=revision_id,
+                    entity_key=entity_key,
+                    record_type="daily_cash_return",
+                    payload=payload,
+                    effective_from=effective_from,
+                    public_available_at=row["public_available_at"],
+                    vendor_available_at=row["vendor_available_at"],
+                    system_ingested_at=ingested_at,
+                    revision_recorded_at=ingested_at,
+                    source_published_at=row["public_available_at"],
+                    source_timezone=str(row["public_available_at"].tzinfo),
+                    supersedes_revision_id=previous.revision_id if previous else None,
+                    source_id=args.cash_source_id,
+                    source_hash=cash_hash,
+                    revision_reason="daily_cash_return_import",
+                    availability_uncertain=False,
+                ))
+                cash_revision_ids.append(revision_id)
+            store.con.execute("COMMIT")
+        except Exception:
+            store.con.execute("ROLLBACK")
+            raise
+    finally:
+        store.close()
+
+    observations = []
+    for session_date in ordered_dates:
+        instrument_returns = {
+            instrument_id: return_rows[(instrument_id, session_date)]["value"]
+            for instrument_id in instrument_ids
+        }
+        times = [
+            return_rows[(instrument_id, session_date)][field]
+            for instrument_id in instrument_ids
+            for field in ("public_available_at", "vendor_available_at")
+        ] + [
+            cash_rows[session_date]["public_available_at"],
+            cash_rows[session_date]["vendor_available_at"],
+        ]
+        available_at = max(times)
+        observations.append(HistoricalReturnObservation(
+            session_date=session_date,
+            cash_return=cash_rows[session_date]["value"],
+            instrument_returns=instrument_returns,
+            available_at=available_at,
+        ))
+    canonical_panel = {
+        "cutoff_at": args.cutoff_at.isoformat(),
+        "instrument_ids": [str(item) for item in instrument_ids],
+        "observations": [
+            {
+                "session_date": item.session_date.isoformat(),
+                "cash_return": str(item.cash_return),
+                "instrument_returns": {
+                    str(key): str(value) for key, value in sorted(
+                        item.instrument_returns.items(), key=lambda pair: pair[0].hex
+                    )
+                },
+                "available_at": item.available_at.isoformat() if item.available_at else None,
+            }
+            for item in observations
+        ],
+        "return_source_sha256": return_hash,
+        "cash_source_sha256": cash_hash,
+        "return_source_id": args.return_source_id,
+        "cash_source_id": args.cash_source_id,
+    }
+    panel_digest = hashlib.sha256(
+        json.dumps(canonical_panel, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    panel = PITHistoricalReturnPanel(
+        snapshot_id=uuid5(UUID("c0c9a1b5-8f25-4d5e-ae67-7f7d86ef0c74"), panel_digest),
+        cutoff_at=args.cutoff_at,
+        provenance_ref=f"sha256:{panel_digest}",
+        instrument_ids=tuple(instrument_ids),
+        observations=tuple(observations),
+    )
+    panel_json = {
+        "snapshot_id": str(panel.snapshot_id),
+        "cutoff_at": panel.cutoff_at.isoformat(),
+        "provenance_ref": panel.provenance_ref,
+        "instrument_ids": [str(item) for item in panel.instrument_ids],
+        "observations": canonical_panel["observations"],
+    }
+    if args.output.exists():
+        raise ValueError(f"return panel output already exists; refusing overwrite: {args.output}")
+    _write_json(args.output, {
+        "schema_version": 1,
+        "operation": "pit_historical_return_panel",
+        "exchange": args.exchange,
+        "start_date": args.start_date.isoformat(),
+        "end_date": args.end_date.isoformat(),
+        "cutoff_at": args.cutoff_at.isoformat(),
+        "instrument_ids_file_sha256": _read_instrument_ids(args.instrument_ids_file)[1],
+        "return_source_id": args.return_source_id,
+        "cash_source_id": args.cash_source_id,
+        "return_source_permission_revision_id": return_authorization.revision_id,
+        "cash_source_permission_revision_id": cash_authorization.revision_id,
+        "return_file_sha256": return_hash,
+        "cash_file_sha256": cash_hash,
+        "return_archive_sha256": return_archive_hash,
+        "cash_archive_sha256": cash_archive_hash,
+        "return_revision_ids": return_revision_ids,
+        "cash_revision_ids": cash_revision_ids,
+        "already_imported_return_rows": skipped_returns,
+        "already_imported_cash_rows": skipped_cash,
+        "source_coverage_grade": "REQUIRES_EXCHANGE_CALENDAR_AND_TOTAL_RETURN_RECONCILIATION",
+        "return_panel": panel_json,
+        "return_panel_sha256": panel.content_fingerprint(),
+    })
+    return 0
+
+
+
 def _enrich_pit_market_input(args: argparse.Namespace) -> int:
     """Attach PIT restrictions and PIT issuer sectors to a new session input file.
 
