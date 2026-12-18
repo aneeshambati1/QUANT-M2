@@ -25,10 +25,17 @@ feature values, and timestamps.
 | Family | Starting features | Orientation | Research interpretation |
 |---|---|---|---|
 | Momentum | momentum_12_1, price_vs_sma_50 | Higher is stronger | Intermediate trend persistence |
-| Short-term reversal | short_term_reversal_1m | Higher is stronger | Short-horizon bounce candidate; test liquidity interaction |
+| Short-term reversal (separate sleeve) | short_term_reversal_1m | Higher is stronger | Short-horizon bounce candidate; require liquidity and persistence tests |
 | Quality | return_on_equity, return_on_invested_capital, accruals_ratio | Higher ROE/ROIC, lower accruals | Profitability and accounting quality; requires dated fundamental inputs |
 | Value | earnings_yield, book_to_price | Higher is cheaper | Valuation; requires PIT fundamentals and market capitalization |
 | Low volatility | realized_volatility_63 | Lower is stronger | Defensive risk characteristic |
+
+The default core blend is momentum, quality, value, and low volatility.
+Short-term reversal remains a separately configured research sleeve rather
+than a default core weight: Indian evidence links reversal concentration to
+illiquid stocks and does not find persistent reversal in those illiquid
+portfolios. This makes turnover, spread, capacity, and reversal persistence
+explicit test dimensions rather than assumptions.
 
 Only features with adequate cross-sectional coverage are active. Missing value
 or quality inputs are not filled with zeros, current-period data, or proxy
