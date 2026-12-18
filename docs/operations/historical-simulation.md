@@ -347,16 +347,16 @@ in a content-addressed `archives/` subdirectory.
 
 ```bash
 quant-m2-data download-bse-range \\
-  --start-date 2026-12-01 \\
-  --end-date 2026-12-18 \\
-  --directory data/bse_bhavcopy \\
-  --store-dir data/pit \\
-  --calendar-sessions-csv data/bse-sessions.csv \\
-  --calendar-source-id bse-calendar-2026 \\
-  --source-id bse:cm:public_reports:udiff_bhavcopy \\
-  --permission-cutoff 2026-12-18T01:00:00+00:00 \\
-  --use backtest \\
-  --confirm-public-report-use \\
+  --start-date 2026-12-01 \
+  --end-date 2026-12-18 \
+  --directory data/bse_bhavcopy \
+  --store-dir data/pit \
+  --calendar-sessions-csv data/bse-sessions.csv \
+  --calendar-source-id bse-calendar-2026 \
+  --source-id bse:cm:public_reports:udiff_bhavcopy \
+  --permission-cutoff 2026-12-18T01:00:00+00:00 \
+  --use backtest \
+  --confirm-public-report-use \
   --output reports/bse-download.json
 ```
 
@@ -562,7 +562,7 @@ Example request (replace all IDs, dates and assumptions with reviewed inputs):
 
 ~~~bash
 quant-m2-data forecast-pit-session \\
-  --store-dir data/pit \\
+  --store-dir data/pit \
   --model-json models/pit-distributional.json \\
   --request-json configs/forecast-session-request.json \\
   --mode historical_public \\
