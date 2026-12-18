@@ -2,7 +2,7 @@
 
 **Reviewed:** 18 December 2026  
 **Baseline architecture:** `build/historical-simulation-readiness` at `d06738f36ad1f713a08b5269bca6d15a7d917242`  
-**This work branch:** `work/quant-m2-completion-engineering-2026-12-18`  
+**This work branch:** `build/quant-m2-completion-engineering-2026-12-18`  
 **Execution boundary:** research and paper trading only; no live order route is authorized.
 
 This register separates code that exists from evidence that has actually been collected and reviewed. A passing synthetic test suite is not a real-data validation result.
@@ -22,7 +22,7 @@ The development work is a stack of draft PRs #1–#5 and is not merged into `mai
 
 The follow-on branch `build/quant-m2-completion-engineering-2026-12-18` contains additional risk-boundary hardening. It independently recomputes gross and sector exposure from holdings, pending buys and the proposed order; checks post-commitment cash and buying power; reserves outstanding buy-limit cash at the greater of the current mark and order limit; and passes the session PIT sector map through submission and pre-fill revalidation. Unclassified holdings are conservatively included in the candidate sector rather than silently omitted.
 
-The exact branch head `0d1547f8f02f58c91d3cc9e4b7e4ced570f48cbd` passed GitHub Actions run [50300635519](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50300635519): **2,024 full-suite tests and 93 critical risk/execution tests passed**. This validates the code on this follow-on branch, not the still-unmerged default branch.
+The risk-hardening code commit `0d1547f8f02f58c91d3cc9e4b7e4ced570f48cbd` passed GitHub Actions run [50300635519](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50300635519): **2,024 full-suite tests and 93 critical risk/execution tests passed**. The BSE UDiFF parser and canonical-ingestion tests were then added. Exact head `a125324ea2df3966feb723c18c74ed7995847582` passed run [50301470618](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50301470618), with **2,028 full-suite tests and 93 critical risk/execution tests passed**. The current documentation-updated PR head `262a6d67dafc95081887077e2feb1a495241087f` also passed exact-head run [50301768988](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50301768988): **2,028 full-suite tests and 93 critical risk/execution tests passed**. This validates code on this follow-on branch, not the still-unmerged default branch.
 
 ## Workstream register
 
@@ -30,7 +30,7 @@ The exact branch head `0d1547f8f02f58c91d3cc9e4b7e4ced570f48cbd` passed GitHub A
 |---|---|---|---|
 | W0 | Repository consolidation | Partial | Reconcile the stacked draft PRs, one canonical run path, retire/quarantine superseded paths, test the integrated branch, update the implementation snapshot. |
 | W1 | Source permissions and data acquisition | Open / external gate | Written permission for each dataset/use, verified source documents, date coverage, delivery format and licence scope. |
-| W2 | NSE/BSE raw EOD and security universe | Partial | Obtain complete historical archives and effective-dated security/series files; include suspensions, delistings, dual listings and symbol/ISIN lineage. |
+| W2 | NSE/BSE raw EOD and security universe | Partial | BSE legacy and UDiFF parsers now have unit/integration coverage. Obtain complete historical archives and effective-dated security/series files; include suspensions, delistings, dual listings and symbol/ISIN lineage. |
 | W3 | Corporate actions and adjusted history | Partial | Verify splits, bonuses, rights, dividends, mergers/demergers and adjustment conventions against primary-source cases; publish adjusted-price coverage. |
 | W4 | Quotes, liquidity and restrictions | Open / external gate | Source-backed historical bid/ask and size or an explicitly approved alternative execution specification; prior-only ADV; dated circuits, price bands, surveillance and side permissions. |
 | W5 | PIT fundamentals, filings and sectors | Partial | Complete source-attributed, point-in-time financial statements, estimate history, event timestamps, sector revisions and coverage for the selected research universe. |
