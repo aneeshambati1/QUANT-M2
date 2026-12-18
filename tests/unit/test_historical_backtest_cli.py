@@ -577,6 +577,40 @@ def test_bundle_assembler_joins_forecasts_and_revalidates_canonical_input(tmp_pa
     assert len(bundle["sessions"][0].forecasts) == 1
 
 
+def test_bundle_assembler_preserves_strategy_routing_inputs(tmp_path):
+    from quant_next.evaluation.backtest_cli import load_historical_backtest_bundle
+
+    manifest, assemble = _write_assembly_inputs(tmp_path)
+    manifest_doc = json.loads(manifest.read_text(encoding="utf-8"))
+    for index, entry in enumerate(manifest_doc["sessions"]):
+        market_path = tmp_path / entry["market_input"]
+        market = json.loads(market_path.read_text(encoding="utf-8"))
+        day = datetime.fromisoformat(market["paper_cycle"]["as_of"]).date()
+        market["backtest_metadata"]["strategy_routing"] = _strategy_routing(
+            day, "trending_up", ("momentum_cross_sectional",)
+        )
+        market_path.write_text(json.dumps(market), encoding="utf-8")
+
+    output = tmp_path / "assembled" / "routed-historical.json"
+    result = assemble(manifest, output)
+    bundle, _ = load_historical_backtest_bundle(output)
+
+    assert result["status"] == "assembled"
+    assert len(bundle["sessions"]) == 2
+    assert all(
+        session.strategy_route.family_name == "momentum_cross_sectional"
+        for session in bundle["sessions"]
+    )
+    assert all(
+        session.strategy_entry_eligible_security_ids == (SECURITY,)
+        for session in bundle["sessions"]
+    )
+    assert all(
+        session.strategy_route_manifest["router_version"] == "regime-strategy-router-v1"
+        for session in bundle["sessions"]
+    )
+
+
 def test_bundle_assembler_rejects_unapproved_or_ineligible_forecast(tmp_path):
     from quant_next.evaluation.backtest_bundle_assembler import (
         BacktestAssemblyError,
