@@ -1571,6 +1571,8 @@ def _ingest_historical_quotes(args: argparse.Namespace) -> int:
 
 def _ingest_pit_return_panel(args: argparse.Namespace) -> int:
     """Import a complete normalized return grid and explicit cash series as PIT revisions."""
+    if args.output.exists():
+        raise ValueError(f"return panel output already exists; refusing overwrite: {args.output}")
     if not args.confirm_authorized_use:
         raise ValueError(
             "return-panel import requires --confirm-authorized-use; "
@@ -1999,8 +2001,6 @@ def _ingest_pit_return_panel(args: argparse.Namespace) -> int:
         "instrument_ids": [str(item) for item in panel.instrument_ids],
         "observations": canonical_panel["observations"],
     }
-    if args.output.exists():
-        raise ValueError(f"return panel output already exists; refusing overwrite: {args.output}")
     _write_json(args.output, {
         "schema_version": 1,
         "operation": "pit_historical_return_panel",
