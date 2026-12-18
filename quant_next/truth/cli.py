@@ -1261,6 +1261,284 @@ def _ingest_sector_classifications(args: argparse.Namespace) -> int:
 
 
 
+
+def _ingest_historical_quotes(args: argparse.Namespace) -> int:
+    """Import source-authorized, effective-time bid/ask quote snapshots."""
+    if not args.confirm_authorized_use:
+        raise ValueError(
+            "historical quote import requires --confirm-authorized-use; "
+            "the flag records an operator attestation and does not grant rights"
+        )
+    if not args.quotes_csv.is_file():
+        raise ValueError(f"historical quote CSV does not exist: {args.quotes_csv}")
+    if args.end_date < args.start_date:
+        raise ValueError("--end-date must be on or after --start-date")
+    raw = args.quotes_csv.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        decoded = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("historical quote CSV must be UTF-8") from exc
+    reader = csv.DictReader(decoded.splitlines())
+    if not reader.fieldnames:
+        raise ValueError("historical quote CSV has no header")
+    columns = {str(name).strip().lower(): name for name in reader.fieldnames if name}
+    required = {
+        "instrument_id", "exchange", "symbol", "timestamp", "last_price",
+        "bid", "ask", "volume", "volatility", "tick_size", "source_ref",
+        "public_available_at", "system_ingested_at",
+    }
+    missing = sorted(required - set(columns))
+    if missing:
+        raise ValueError("historical quote CSV is missing required columns: " + ", ".join(missing))
+
+    def cell(row: dict[str, Any], name: str) -> str:
+        column = columns.get(name)
+        return (row.get(column) or "").strip() if column else ""
+
+    def decimal_cell(row: dict[str, Any], name: str, *, positive: bool = False) -> Decimal | None:
+        value = cell(row, name)
+        if not value:
+            return None
+        try:
+            parsed = Decimal(value)
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError(f"{name} must be a finite decimal") from exc
+        if not parsed.is_finite() or (positive and parsed <= 0):
+            raise ValueError(f"{name} must be a finite {'positive ' if positive else ''}decimal")
+        return parsed
+
+    records = []
+    seen = set()
+    ist = ZoneInfo("Asia/Kolkata")
+    for line_number, row in enumerate(reader, start=2):
+        if None in row or any(value is None for value in row.values()):
+            raise ValueError(f"historical quote CSV row {line_number} is malformed")
+        if not any((value or "").strip() for value in row.values()):
+            continue
+        try:
+            instrument_id = UUID(cell(row, "instrument_id"))
+            exchange = cell(row, "exchange").upper()
+            symbol = cell(row, "symbol").upper()
+            timestamp = _iso_datetime(cell(row, "timestamp"))
+            last_price = decimal_cell(row, "last_price", positive=True)
+            bid = decimal_cell(row, "bid", positive=True)
+            ask = decimal_cell(row, "ask", positive=True)
+            volatility = decimal_cell(row, "volatility")
+            tick_size = decimal_cell(row, "tick_size", positive=True)
+            public_available_at = _iso_datetime(cell(row, "public_available_at"))
+            vendor_available_at = _iso_datetime(cell(row, "system_ingested_at"))
+            volume_raw = cell(row, "volume")
+            volume = int(volume_raw)
+            source_ref = cell(row, "source_ref")
+        except (ValueError, TypeError, ArithmeticError) as exc:
+            raise ValueError(f"invalid historical quote CSV row {line_number}: {exc}") from exc
+        if exchange != args.exchange:
+            raise ValueError(f"historical quote CSV row {line_number} exchange does not match {args.exchange}")
+        if not symbol or not source_ref:
+            raise ValueError(f"symbol and source_ref are required at quote CSV line {line_number}")
+        if isinstance(volume, bool) or volume <= 0 or str(volume) != volume_raw:
+            raise ValueError(f"volume at quote CSV line {line_number} must be a positive integer")
+        if last_price is None or bid is None or ask is None or volatility is None or tick_size is None:
+            raise ValueError(f"last_price/bid/ask/volatility/tick_size are required at quote CSV line {line_number}")
+        if bid > ask:
+            raise ValueError(f"crossed bid/ask quote at CSV line {line_number}")
+        if volatility < 0:
+            raise ValueError(f"volatility at quote CSV line {line_number} cannot be negative")
+        for name, value in (("last_price", last_price), ("bid", bid), ("ask", ask)):
+            if (value / tick_size) % Decimal("1") != 0:
+                raise ValueError(f"{name} at quote CSV line {line_number} is not aligned to tick_size")
+        quote_date = timestamp.astimezone(ist).date()
+        if not args.start_date <= quote_date <= args.end_date:
+            raise ValueError(f"quote timestamp at CSV line {line_number} is outside the requested date range")
+        if public_available_at > args.permission_cutoff or vendor_available_at > args.permission_cutoff:
+            raise ValueError(f"quote availability at CSV line {line_number} is later than --permission-cutoff")
+
+        average_daily_volume = decimal_cell(row, "average_daily_volume", positive=True)
+        bid_size = decimal_cell(row, "bid_size", positive=True)
+        ask_size = decimal_cell(row, "ask_size", positive=True)
+        if (bid_size is None) != (ask_size is None):
+            raise ValueError(f"bid_size and ask_size must either both be present or both be absent at CSV line {line_number}")
+        if average_daily_volume is not None and not args.adv_source_id:
+            raise ValueError(
+                f"average_daily_volume at CSV line {line_number} requires --adv-source-id "
+                "with derived_volume_adv permission"
+            )
+        key = (instrument_id, timestamp)
+        if key in seen:
+            raise ValueError(f"duplicate quote snapshot for instrument/time at CSV line {line_number}")
+        seen.add(key)
+        records.append({
+            "instrument_id": instrument_id,
+            "exchange": exchange,
+            "symbol": symbol,
+            "timestamp": timestamp,
+            "last_price": last_price,
+            "bid": bid,
+            "ask": ask,
+            "volume": volume,
+            "volatility": volatility,
+            "tick_size": tick_size,
+            "average_daily_volume": average_daily_volume,
+            "bid_size": bid_size,
+            "ask_size": ask_size,
+            "source_ref": source_ref,
+            "public_available_at": public_available_at,
+            "vendor_available_at": vendor_available_at,
+        })
+    if not records:
+        raise ValueError("historical quote CSV contains no records")
+
+    use = SourceUse(args.use)
+    store = PersistentPITStore(args.store_dir)
+    ingested_at = datetime.now(timezone.utc)
+    try:
+        registry = SourceRegistry(store)
+        quote_authorization = registry.authorize(
+            args.source_id,
+            "historical_quotes",
+            use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        adv_authorization = None
+        if args.adv_source_id and any(row["average_daily_volume"] is not None for row in records):
+            adv_authorization = registry.authorize(
+                args.adv_source_id,
+                "derived_volume_adv",
+                use,
+                knowledge_cutoff=args.permission_cutoff,
+                effective_at=args.permission_cutoff,
+                mode=TemporalMode.SYSTEM_REPLAY,
+            )
+
+        security_master = PITSecurityMaster(store)
+        store.con.execute("BEGIN TRANSACTION")
+        try:
+            archive_hash = store.store_raw_file(
+                raw,
+                args.source_id,
+                args.quotes_csv.name,
+                license_tag=args.license_tag,
+                acquired_method="operator_supplied_local",
+            )
+            revision_ids = []
+            skipped_existing = 0
+            for row in records:
+                security = security_master.get_security(
+                    str(row["instrument_id"]),
+                    knowledge_cutoff=args.permission_cutoff,
+                    effective_at=row["timestamp"],
+                    mode=TemporalMode.SYSTEM_REPLAY,
+                )
+                if security is None or security.exchange != args.exchange or security.symbol.upper() != row["symbol"]:
+                    raise ValueError(
+                        f"quote instrument/symbol/exchange does not match the PIT security master: "
+                        f"{row['instrument_id']} {row['symbol']} {row['exchange']} at {row['timestamp'].isoformat()}"
+                    )
+                entity_key = str(row["instrument_id"])
+                record_type = "historical_quote_snapshot"
+                existing = store.con.execute(
+                    "SELECT revision_id FROM pit_revisions WHERE entity_key=? AND record_type=? "
+                    "AND source_id=? AND source_hash=? AND effective_from=? "
+                    "ORDER BY revision_recorded_at DESC LIMIT 1",
+                    [entity_key, record_type, args.source_id, digest, row["timestamp"]],
+                ).fetchone()
+                if existing:
+                    revision_ids.append(existing[0])
+                    skipped_existing += 1
+                    continue
+                payload = {
+                    "instrument_id": str(row["instrument_id"]),
+                    "exchange": row["exchange"],
+                    "symbol": row["symbol"],
+                    "timestamp": row["timestamp"].isoformat(),
+                    "last_price": str(row["last_price"]),
+                    "bid": str(row["bid"]),
+                    "ask": str(row["ask"]),
+                    "volume": row["volume"],
+                    "volatility": str(row["volatility"]),
+                    "tick_size": str(row["tick_size"]),
+                    "average_daily_volume": str(row["average_daily_volume"]) if row["average_daily_volume"] is not None else None,
+                    "bid_size": str(row["bid_size"]) if row["bid_size"] is not None else None,
+                    "ask_size": str(row["ask_size"]) if row["ask_size"] is not None else None,
+                    "source_ref": row["source_ref"],
+                    "public_available_at": row["public_available_at"].isoformat(),
+                    "vendor_available_at": row["vendor_available_at"].isoformat(),
+                    "quote_source_file_sha256": digest,
+                    "quote_source_id": args.source_id,
+                    "quote_permission_revision_id": quote_authorization.revision_id,
+                    "adv_source_id": args.adv_source_id if row["average_daily_volume"] is not None else None,
+                    "adv_permission_revision_id": adv_authorization.revision_id if (
+                        adv_authorization is not None and row["average_daily_volume"] is not None
+                    ) else None,
+                }
+                previous = store.query_at(
+                    entity_key,
+                    record_type,
+                    knowledge_cutoff=ingested_at,
+                    effective_at=row["timestamp"],
+                    mode=TemporalMode.SYSTEM_REPLAY,
+                )
+                revision_id = make_revision_id(
+                    entity_key,
+                    record_type,
+                    digest,
+                    ingested_at,
+                    nonce=json.dumps(payload, sort_keys=True, separators=(",", ":")),
+                )
+                store.append_revision(PITRevision(
+                    revision_id=revision_id,
+                    entity_key=entity_key,
+                    record_type=record_type,
+                    payload=payload,
+                    effective_from=row["timestamp"],
+                    public_available_at=row["public_available_at"],
+                    vendor_available_at=row["vendor_available_at"],
+                    system_ingested_at=ingested_at,
+                    revision_recorded_at=ingested_at,
+                    source_published_at=row["public_available_at"],
+                    source_timezone=str(row["public_available_at"].tzinfo),
+                    supersedes_revision_id=previous.revision_id if previous else None,
+                    source_id=args.source_id,
+                    source_hash=digest,
+                    revision_reason="historical_quote_snapshot_import",
+                    availability_uncertain=False,
+                ))
+                revision_ids.append(revision_id)
+            store.con.execute("COMMIT")
+        except Exception:
+            store.con.execute("ROLLBACK")
+            raise
+        _write_json(args.output, {
+            "schema_version": 1,
+            "operation": "pit_historical_quote_import",
+            "exchange": args.exchange,
+            "source_id": args.source_id,
+            "source_permission_revision_id": quote_authorization.revision_id,
+            "adv_source_id": args.adv_source_id if adv_authorization is not None else None,
+            "adv_permission_revision_id": adv_authorization.revision_id if adv_authorization is not None else None,
+            "permission_use": use.value,
+            "permission_cutoff": args.permission_cutoff.isoformat(),
+            "archive_file_sha256": archive_hash,
+            "input_file_sha256": digest,
+            "rows_in_file": len(records),
+            "revisions_persisted": len(records) - skipped_existing,
+            "already_imported_rows": skipped_existing,
+            "distinct_instruments": len({row["instrument_id"] for row in records}),
+            "distinct_sessions": len({row["timestamp"].astimezone(ist).date() for row in records}),
+            "snapshots_with_best_quote_sizes": sum(row["bid_size"] is not None for row in records),
+            "snapshots_with_average_daily_volume": sum(row["average_daily_volume"] is not None for row in records),
+            "revision_ids": revision_ids,
+            "status": "IMPORTED_REQUIRES_TIME_AND_UNIVERSE_COVERAGE_REVIEW",
+        })
+        return 0
+    finally:
+        store.close()
+
+
+
 def _enrich_pit_market_input(args: argparse.Namespace) -> int:
     """Attach PIT restrictions and PIT issuer sectors to a new session input file.
 
