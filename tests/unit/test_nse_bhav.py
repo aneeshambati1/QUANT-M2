@@ -102,10 +102,47 @@ class TestNSEUDiffParser:
         assert reliance.close == Decimal("2540")
         assert reliance.isin == "INE002A01018"
 
+    def test_official_udiff_missing_row_date_is_rejected(self):
+        row = NSE_OFFICIAL_UDIFF_ROW.replace("2024-01-01", "")
+        result = self.provider.parse_with_errors(
+            NSE_OFFICIAL_UDIFF_HEADER + row, self.trade_date, fmt=NSEBhavcopyFormat.UDIFF
+        )
+        assert result.observations == []
+        assert result.internal_date is None
+        assert len(result.parse_errors) == 1
+        assert result.parse_errors[0].category == "invalid_internal_date"
+
+    def test_official_udiff_file_without_traddt_column_is_rejected(self):
+        header = NSE_OFFICIAL_UDIFF_HEADER.replace("TradDt,", "")
+        row = NSE_OFFICIAL_UDIFF_ROW.replace("2024-01-01,", "")
+        result = self.provider.parse_with_errors(
+            header + row, self.trade_date, fmt=NSEBhavcopyFormat.UDIFF
+        )
+        assert result.observations == []
+        assert result.parse_errors[0].category == "invalid_internal_date"
+
+    def test_official_udiff_mixed_dates_are_reported(self):
+        second = NSE_OFFICIAL_UDIFF_ROW.replace("2024-01-01", "2024-01-02").replace("TEST", "TEST2")
+        result = self.provider.parse_with_errors(
+            NSE_OFFICIAL_UDIFF_HEADER + NSE_OFFICIAL_UDIFF_ROW + second,
+            self.trade_date, fmt=NSEBhavcopyFormat.UDIFF,
+        )
+        assert len(result.observations) == 2
+        assert result.internal_date is None
+        assert any(issue.category == "mixed_internal_dates" for issue in result.parse_errors)
+
     def test_unknown_format_raises(self):
         with pytest.raises(ValueError, match="Unknown format"):
             self.provider.load_from_bytes("", self.trade_date, fmt="bogus")
 
+
+NSE_OFFICIAL_UDIFF_HEADER = (
+    "TradDt,TckrSymb,SctySrs,ISIN,OpnPric,HghPric,LwPric,ClsPric,"
+    "LastPric,PrvsClsgPric,TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd,DlvryQty,DlvryPct\n"
+)
+NSE_OFFICIAL_UDIFF_ROW = (
+    "2024-01-01,TEST,EQ,INE117A01022,10,11,9,10,10,9,1000,10000,10,500,50\n"
+)
 
 class TestNSEProviderMetadata:
     def test_metadata_reflects_config(self):
