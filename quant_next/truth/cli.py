@@ -255,6 +255,25 @@ def _parser() -> argparse.ArgumentParser:
     sector_ingest.add_argument("--confirm-authorized-use", action="store_true")
     sector_ingest.add_argument("--output", type=Path)
 
+    quote_ingest = commands.add_parser(
+        "ingest-historical-quotes",
+        help="append source-authorized, timestamped best-bid/ask quote snapshots for PIT instruments",
+    )
+    quote_ingest.add_argument("--store-dir", type=Path, required=True)
+    quote_ingest.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    quote_ingest.add_argument("--quotes-csv", type=Path, required=True)
+    quote_ingest.add_argument("--source-id", required=True)
+    quote_ingest.add_argument("--adv-source-id",
+                              help="separately reviewed source ID for optional average_daily_volume values")
+    quote_ingest.add_argument("--start-date", type=_iso_date, required=True)
+    quote_ingest.add_argument("--end-date", type=_iso_date, required=True)
+    quote_ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    quote_ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                              default=SourceUse.BACKTEST.value)
+    quote_ingest.add_argument("--license-tag", default="OPERATOR_SUPPLIED_HISTORICAL_QUOTES")
+    quote_ingest.add_argument("--confirm-authorized-use", action="store_true")
+    quote_ingest.add_argument("--output", type=Path)
+
     enrich_market_input = commands.add_parser(
         "enrich-pit-market-input",
         help="attach source-authorized PIT market restrictions and issuer sectors to a new session market-input JSON",
