@@ -1,5 +1,6 @@
 """Tests for the fail-closed real-data experiment intake auditor."""
 import json
+import hashlib
 from pathlib import Path
 
 from quant_next.evaluation.intake_audit import audit_experiment_intake
@@ -16,7 +17,8 @@ def _valid_manifest(root: Path) -> Path:
     }
     for name, value in artifacts.items():
         (root / ("evidence" if name in {"calendar.csv", "universe.csv"} else "data") / name).write_text(value)
-    licence_bytes = b"approved academic research terms fixture"\n    (root / "evidence" / "licence.pdf").write_bytes(licence_bytes)\n    licence_sha = hashlib.sha256(licence_bytes).hexdigest()\n    dataset_names = (
+    licence_bytes = b"approved academic research terms fixture"
+    (root / "evidence" / "licence.pdf").write_bytes(licence_bytes)\n    licence_sha = hashlib.sha256(licence_bytes).hexdigest()\n    dataset_names = (
         "raw_eod_ohlcv", "corporate_actions", "historical_quotes", "volume_adv",
         "market_restrictions", "sectors", "nifty_500_tri",
         "investable_universe_benchmark", "broker_fee_schedule", "tax_policy_schedule",
