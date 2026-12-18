@@ -78,7 +78,7 @@ class RiskAuthority:
         self,
         security_prices: Optional[Dict[UUID, Decimal]],
         exclude_order_id: Optional[UUID] = None,
-    ) -> Tuple[List[Tuple[UUID, Decimal, Decimal]], List[UUID]]:
+    ) -> Tuple[List[Tuple[UUID, Decimal, Decimal, Decimal]], List[UUID]]:
         """Return active buy commitments marked at the current decision prices.
 
         The order state intentionally does not own a market price. Use the
@@ -89,8 +89,9 @@ class RiskAuthority:
         if manager is None:
             return [], []
         prices = dict(security_prices or {})
-        marked: List[Tuple[UUID, Decimal, Decimal]] = []
+        marked: List[Tuple[UUID, Decimal, Decimal, Decimal]] = []
         missing: List[UUID] = []
+        limit_prices = getattr(self, "order_limit_prices", {})
         for order in manager.get_active_orders():
             if (
                 order.order_id == exclude_order_id
@@ -103,7 +104,22 @@ class RiskAuthority:
             if mark is None:
                 missing.append(order.security_id)
                 continue
-            marked.append((order.security_id, order.remaining_quantity, mark))
+            limit_price = limit_prices.get(order.order_id)
+            # Reserve the larger of the current mark and a buy limit price so
+            # cash checks cannot understate an outstanding limit commitment.
+            cash_reference_price = (
+                max(mark, limit_price)
+                if isinstance(limit_price, Decimal)
+                and limit_price.is_finite()
+                and limit_price > 0
+                else mark
+            )
+            marked.append((
+                order.security_id,
+                order.remaining_quantity,
+                mark,
+                cash_reference_price,
+            ))
         return marked, missing
 
     def _portfolio_limit_checks(
@@ -114,7 +130,7 @@ class RiskAuthority:
         order_state: OrderState,
         current_price: Decimal,
         security_prices: Optional[Dict[UUID, Decimal]],
-        pending_buys: List[Tuple[UUID, Decimal, Decimal]],
+        pending_buys: List[Tuple[UUID, Decimal, Decimal, Decimal]],
         missing_pending_marks: List[UUID],
         sector_by_security: Optional[Dict[UUID, str]],
     ) -> List[CheckResult]:
@@ -150,7 +166,7 @@ class RiskAuthority:
         missing_marks = sorted(set(missing_held_marks + missing_pending_marks), key=str)
         held_gross = sum(held_values.values(), Decimal("0"))
         pending_gross = sum(
-            (quantity * mark for _, quantity, mark in pending_buys),
+            (quantity * mark for _, quantity, mark, _ in pending_buys),
             Decimal("0"),
         )
         proposed_value = order_state.remaining_quantity * current_price
@@ -233,7 +249,7 @@ class RiskAuthority:
                     Decimal("0"),
                 )
                 pending_sector = sum(
-                    (quantity * mark for security_id, quantity, mark in pending_buys
+                    (quantity * mark for security_id, quantity, mark, _ in pending_buys
                      if sector_key(security_id) in {target_sector, "UNCLASSIFIED"}),
                     Decimal("0"),
                 )
@@ -352,7 +368,7 @@ class RiskAuthority:
             exclude_order_id=order_state.order_id,
         )
         pending_buy_value = sum(
-            (quantity * mark for _, quantity, mark in pending_buys),
+            (quantity * cash_price for _, quantity, _, cash_price in pending_buys),
             Decimal("0"),
         )
         check_results = self.checker.run_all_pre_trade_checks(
