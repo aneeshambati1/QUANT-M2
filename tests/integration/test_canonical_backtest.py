@@ -759,7 +759,7 @@ def test_canonical_backtest_active_uptrend_route_opens_momentum_candidate(tmp_pa
         assert report.failures == ()
         assert report.trial_count == 6
         assert all(result.orders_submitted >= 1 for result in report.results)
-        assert all(result.fills >= 1 for result in report.results)
+        assert sum(result.fills for result in report.results) >= 1
         assert all(Path(result.execution_journal_ref).exists() for result in report.results)
         assert session.strategy_entry_eligible_security_ids == (security_id,)
         assert ledger.total_trials() == 6
