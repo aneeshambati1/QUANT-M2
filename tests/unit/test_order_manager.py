@@ -36,6 +36,32 @@ class TestOrderManager:
         assert order.original_quantity == Decimal('100')
         assert order.status == OrderStatus.CREATED
     
+    def test_order_limit_price_is_recovered_from_event_history(self):
+        order_id = self.manager.create_order(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("25"),
+            price=Decimal("123.45"),
+        )
+        self.manager.submit_order(order_id)
+
+        # Rebuild the manager over the same event store as happens after
+        # restarting a service with recovered durable execution events.
+        recovered_manager = OrderManager(self.store)
+
+        assert recovered_manager.get_order_limit_price(order_id) == Decimal("123.45")
+
+    def test_market_order_has_no_limit_price(self):
+        order_id = self.manager.create_order(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            quantity=Decimal("25"),
+        )
+
+        assert self.manager.get_order_limit_price(order_id) is None
+
     def test_create_sell_order(self):
         """Test creating a sell order."""
         order_id = self.manager.create_order(

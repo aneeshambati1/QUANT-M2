@@ -92,6 +92,7 @@ class RiskAuthority:
         marked: List[Tuple[UUID, Decimal, Decimal, Decimal]] = []
         missing: List[UUID] = []
         limit_prices = getattr(self, "order_limit_prices", {})
+        limit_price_getter = getattr(manager, "get_order_limit_price", None)
         for order in manager.get_active_orders():
             if (
                 order.order_id == exclude_order_id
@@ -104,7 +105,14 @@ class RiskAuthority:
             if mark is None:
                 missing.append(order.security_id)
                 continue
-            limit_price = limit_prices.get(order.order_id)
+            # Read the immutable creation event first. The in-memory map is
+            # only a compatibility fallback for lightweight test/legacy
+            # managers and is not authoritative across process restarts.
+            limit_price = (
+                limit_price_getter(order.order_id)
+                if callable(limit_price_getter)
+                else limit_prices.get(order.order_id)
+            )
             # Reserve the larger of the current mark and a buy limit price so
             # cash checks cannot understate an outstanding limit commitment.
             cash_reference_price = (

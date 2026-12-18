@@ -276,10 +276,12 @@ class TestRiskAuthority:
                     return pending.remaining_quantity
                 return Decimal("0")
 
+            def get_order_limit_price(self, order_id):
+                return Decimal("150") if order_id == pending.order_id else None
+
         authority.order_manager = PendingOrderManager()
-        # The current mark is 100, but the outstanding buy limit is 150.
+        # The current mark is 100, but the immutable creation event price is 150.
         # Cash reservation must use 600 * 150, not 600 * 100.
-        authority.order_limit_prices = {pending.order_id: Decimal("150")}
         new_order = OrderState(
             order_id=uuid4(),
             security_id=uuid4(),

@@ -396,7 +396,10 @@ class PaperPortfolio:
         return order_id
 
     def get_order_limit_price(self, order_id: UUID) -> Optional[Decimal]:
-        """Return the submitted order's original limit price, if any."""
+        """Return the order's original limit price from event history."""
+        persisted = self.order_manager.get_order_limit_price(order_id)
+        if persisted is not None:
+            return persisted
         return self._order_limit_prices.get(order_id)
     def record_fill(self, order_id: UUID, fill_quantity: Decimal,
                    fill_price: Decimal, fees: Decimal = Decimal('0'),
