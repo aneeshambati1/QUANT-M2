@@ -43,6 +43,8 @@ _REQUIRED_DATASET_TYPES = {
     "raw_eod_ohlcv": "eod_ohlcv",
     "corporate_actions": "corporate_actions",
     "historical_quotes": "historical_quotes",
+    "return_panel": "historical_return_panel",
+    "cash_returns": "cash_rate",
     "volume_adv": "derived_volume_adv",
     "market_restrictions": "market_restrictions",
     "sectors": "sector_classification",
