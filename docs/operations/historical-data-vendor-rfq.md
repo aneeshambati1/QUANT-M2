@@ -21,7 +21,7 @@ Please quote each data family separately, with one-time, monthly and annual fees
 
 - NSE Cash Market, EQ series at minimum; state whether BE, SME and other series are available separately.
 - BSE equity segments and security groups, with series/group identifiers.
-- At least 15 years of daily history or the full available history, with a dated coverage matrix.
+- Prefer the full 31-year study period **01/12/1995–30/11/2026**, or the maximum complete history available, with a dated per-exchange/per-security coverage matrix. Also quote a five-year pilot separately if the full archive is delivered in stages.
 - Raw OHLC, previous close, last/close, volume, turnover, trade count, VWAP/WAP and delivery quantity/percentage where published.
 - Original exchange file/record identifiers and source revision timestamps.
 - Both unadjusted and adjusted series, if available, with adjustment fields and methodology documented separately.
@@ -140,7 +140,9 @@ Lowest price or longest advertised history will not automatically win. A source 
 These are official contact paths found on provider pages; confirm them before sending.
 
 - **NSE Data & Analytics:** [EOD/historical data subscriptions](https://www.nse.in/market-data/eod-historical-data-subscription) and [data subscription fees](https://www.nse.in/market-data/data-subscription-fees).
+- **NSE corporate data:** [Corporate Data and EOD Corporate Announcement subscriptions](https://www.nseindia.in/static/market-data/corporate-data-subscription); request the exact historic filing, timestamp and backtest-use scope separately from EOD OHLCV.
 - **BSE Data Services:** [market-data products](https://www.bseindia.com/marketdata-products); business enquiries `datafeed.sales@bseindia.com`; [research/analysis data-seeking form](https://www.bseindia.com/downloads1/Data_seeking_Purpose_Research.pdf).
+  - Direct API/data delivery portal: [BSE Self Data Feed](https://marketdata.bseindia.com/). Registration, KYC, plan selection and a pricing/agreement step are required; selected feeds advertise limited trial access. Request the current quote and full sample/coverage matrix.
 - **Accelpix:** [sales and bulk-ID enquiry](https://accelpix.com/contact/#sales), `sales@accelpix.com`; their public contact page asks bulk customers to state IDs/seats, segments, symbol count and whether use is own desk, team or onward customer use.
 - **EODData:** [historical EOD products and exchange tariff](https://www.eoddata.com/products/historicaldata.aspx); request confirmation of exactly what the NSE 5–30-year package contains, since symbol pages also expose per-security purchase links.
 - **TrueData:** [Market Data API](https://www.truedata.in/products/marketdataapi), `contact@truedata.in` for partnering and `support@truedata.in` for technical/billing queries.
