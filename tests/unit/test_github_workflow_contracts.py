@@ -29,7 +29,7 @@ def test_paper_workflow_refuses_public_repositories_before_checkout() -> None:
     assert guard["name"] == "Require a private repository for paper-state persistence"
     assert guard["if"] == "${{ github.event.repository.private != true }}"
     assert "exit 1" in guard["run"]
-    assert "public repository" in guard["run"].lower()
+    assert "make this repository private" in guard["run"].lower()
     assert steps[1]["uses"] == "actions/checkout@v7"
 
 
