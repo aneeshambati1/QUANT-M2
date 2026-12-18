@@ -1368,3 +1368,205 @@ def test_forecast_pit_session_cli_builds_paper_compatible_forecasts(tmp_path):
     assert forecast["data_grade"] == "unverified"
     assert len(forecast["horizons"][0]["quantiles"]) == 5
     assert result["forecasts"][0]["provenance"]["allocation_eligible"] is False
+
+
+def test_ingest_market_restrictions_imports_multiple_sessions_into_persistent_pit_store(tmp_path):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:security-master-restrictions", "security_master")
+    _register_backtest_source(store, "fixture:market-restrictions", "market_restrictions")
+    instrument_id = uuid4()
+    master = PITSecurityMaster(store)
+    master.register_security(
+        exchange="NSE",
+        symbol="RESTRTEST",
+        effective_from=date(2020, 1, 1),
+        public_available_at=datetime(2020, 1, 1, 9, 0, tzinfo=timezone.utc),
+        source_id="fixture:security-master-restrictions",
+        instrument_id=str(instrument_id),
+        listing_date=date(2020, 1, 1),
+        system_ingested_at=datetime(2024, 12, 20, 9, 0, tzinfo=timezone.utc),
+        source_hash=sha256(b"synthetic security master").hexdigest(),
+        availability_uncertain=False,
+    )
+    store.close()
+
+    csv_file = tmp_path / "restrictions.csv"
+    csv_file.write_text(
+        "instrument_id,trade_date,market_status,buy_allowed,sell_allowed,source_ref,"
+        "public_available_at,system_ingested_at,lower_price_band,upper_price_band,"
+        "auction_only,surveillance_code\n"
+        f"{instrument_id},2026-12-16,OPEN,true,true,exchange:circular-1,"
+        "2026-12-16T09:00:00+05:30,2026-12-16T09:01:00+05:30,90,110,false,NONE\n"
+        f"{instrument_id},2026-12-17,SUSPENDED,false,false,exchange:circular-2,"
+        "2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30,,,false,GSM\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "restrictions-import.json"
+    args = [
+        "ingest-market-restrictions",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--restrictions-csv", str(csv_file),
+        "--source-id", "fixture:market-restrictions",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ]
+
+    assert main(args) == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["rows_in_file"] == 2
+    assert report["revisions_persisted"] == 2
+    assert report["distinct_sessions"] == 2
+
+    store = PersistentPITStore(store_dir)
+    try:
+        first_key = f"{instrument_id}|2026-12-16"
+        second_key = f"{instrument_id}|2026-12-17"
+        first = store.query_at(
+            first_key, "market_execution_restrictions",
+            knowledge_cutoff=datetime.now(timezone.utc),
+            effective_at=datetime(2026, 12, 16, tzinfo=timezone.utc),
+            mode=__import__("quant_next.truth.pit_model", fromlist=["TemporalMode"]).TemporalMode.SYSTEM_REPLAY,
+        )
+        second = store.query_at(
+            second_key, "market_execution_restrictions",
+            knowledge_cutoff=datetime.now(timezone.utc),
+            effective_at=datetime(2026, 12, 17, tzinfo=timezone.utc),
+            mode=__import__("quant_next.truth.pit_model", fromlist=["TemporalMode"]).TemporalMode.SYSTEM_REPLAY,
+        )
+        assert first.payload["market_status"] == "OPEN"
+        assert first.payload["buy_allowed"] is True
+        assert first.payload["lower_price_band"] == "90"
+        assert second.payload["market_status"] == "SUSPENDED"
+        assert second.payload["buy_allowed"] is False
+        assert second.payload["surveillance_code"] == "GSM"
+        assert first.vendor_available_at is not None
+        assert first.public_available_at is not None
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='market_execution_restrictions'"
+        ).fetchone()[0] == 2
+    finally:
+        store.close()
+
+    # Re-importing the exact same source file is idempotent by source hash.
+    assert main(args) == 0
+    duplicate_report = json.loads(output.read_text(encoding="utf-8"))
+    assert duplicate_report["revisions_persisted"] == 0
+    assert duplicate_report["already_imported_rows"] == 2
+
+
+def test_market_restriction_import_fails_without_explicit_source_permission(tmp_path):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    store.close()
+    instrument_id = uuid4()
+    csv_file = tmp_path / "restrictions.csv"
+    csv_file.write_text(
+        "instrument_id,trade_date,market_status,buy_allowed,sell_allowed,source_ref,"
+        "public_available_at,system_ingested_at\n"
+        f"{instrument_id},2026-12-17,OPEN,true,true,exchange:circular-1,"
+        "2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "must-not-exist.json"
+    rc = main([
+        "ingest-market-restrictions",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--restrictions-csv", str(csv_file),
+        "--source-id", "unregistered:market-restrictions",
+        "--start-date", "2026-12-17",
+        "--end-date", "2026-12-17",
+        "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 2
+    assert not output.exists()
+    store = PersistentPITStore(store_dir)
+    try:
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM fact_source_files"
+        ).fetchone()[0] == 0
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='market_execution_restrictions'"
+        ).fetchone()[0] == 0
+    finally:
+        store.close()
+
+
+def test_ingest_sector_classifications_creates_pit_issuer_sector_revisions(tmp_path):
+    from quant_next.truth.pit_model import TemporalMode
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:sector-security-master", "security_master")
+    _register_backtest_source(store, "fixture:sector-classifications", "sector_classification")
+    instrument_id = uuid4()
+    master = PITSecurityMaster(store)
+    master.register_security(
+        exchange="NSE",
+        symbol="SECTORTEST",
+        effective_from=date(2020, 1, 1),
+        public_available_at=datetime(2020, 1, 1, 9, 0, tzinfo=timezone.utc),
+        source_id="fixture:sector-security-master",
+        instrument_id=str(instrument_id),
+        issuer_id="ISSUER-SECTOR-1",
+        listing_date=date(2020, 1, 1),
+        system_ingested_at=datetime(2024, 12, 20, 9, 0, tzinfo=timezone.utc),
+        source_hash=sha256(b"synthetic sector-linked security master").hexdigest(),
+        availability_uncertain=False,
+    )
+    store.close()
+
+    csv_file = tmp_path / "sectors.csv"
+    csv_file.write_text(
+        "issuer_id,legal_name,sector,effective_from,public_available_at,availability_uncertain\n"
+        "ISSUER-SECTOR-1,Synthetic Sector Issuer,Information Technology,2020-01-01,"
+        "2020-01-02T09:00:00+05:30,false\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "sector-import.json"
+    rc = main([
+        "ingest-sector-classifications",
+        "--store-dir", str(store_dir),
+        "--classifications-csv", str(csv_file),
+        "--source-id", "fixture:sector-classifications",
+        "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["rows_in_file"] == 1
+    assert report["revisions_persisted"] == 1
+
+    store = PersistentPITStore(store_dir)
+    try:
+        master = PITSecurityMaster(store)
+        classification = master.get_sector_classification(
+            str(instrument_id),
+            knowledge_cutoff=datetime.now(timezone.utc),
+            effective_at=date(2024, 1, 1),
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        assert classification is not None
+        assert classification.sector == "Information Technology"
+        assert len(classification.source_hash) == 64
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='issuer_master'"
+        ).fetchone()[0] == 1
+    finally:
+        store.close()
