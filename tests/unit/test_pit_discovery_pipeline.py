@@ -43,6 +43,7 @@ def _price_history(*, missing_index=None, uncertain_index=None):
             traded_price=close,
             volume=100_000,
             currency="INR",
+            turnover=Decimal("6000000"),
             effective_at=session_at,
             public_available_at=session_at + timedelta(minutes=15),
             system_ingested_at=session_at + timedelta(minutes=20),
@@ -54,11 +55,11 @@ def _price_history(*, missing_index=None, uncertain_index=None):
     return start, rows
 
 
-def _scan(rows, *, mode=TemporalMode.HISTORICAL_PUBLIC):
+def _scan(rows, *, mode=TemporalMode.HISTORICAL_PUBLIC, family=None):
     start = rows[0].session_date.astimezone(IST).date()
     end = date(2025, 1, 1) + timedelta(days=129)
     sessions = tuple(start + timedelta(days=index) for index in range((end - start).days + 1))
-    return PITDiscoveryPipeline((VolatilityTimingFamily(),)).scan(
+    return PITDiscoveryPipeline((family or VolatilityTimingFamily(),)).scan(
         rows,
         universe_ids=(SECURITY,),
         symbol_by_security={SECURITY: "TEST"},
@@ -177,3 +178,31 @@ def test_universe_symbol_map_must_be_exact_and_unambiguous():
             knowledge_cutoff=datetime.combine(end, CUTOFF_TIME, tzinfo=IST),
             mode=TemporalMode.HISTORICAL_PUBLIC,
         )
+
+
+
+def test_pit_pipeline_exposes_source_reported_20_session_turnover_to_families():
+    captured = {}
+    family = VolatilityTimingFamily()
+    family.scan = lambda market_data, _fundamentals, _as_of: (
+        captured.update(market_data) or []
+    )
+    _, rows = _price_history()
+    result = _scan(rows, family=family)
+
+    assert result.signals == ()
+    assert captured["average_daily_turnover_20"]["TEST"] == Decimal("6000000")
+
+
+def test_source_reported_turnover_is_part_of_the_pit_discovery_input_hash():
+    from dataclasses import replace
+
+    _, rows = _price_history()
+    original = _scan(rows)
+    changed_turnover = [
+        replace(row, turnover=Decimal("7000000"))
+        for row in rows
+    ]
+    changed = _scan(changed_turnover)
+
+    assert changed.report.input_sha256 != original.report.input_sha256

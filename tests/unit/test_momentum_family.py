@@ -228,3 +228,29 @@ class TestSignalStructure:
         ]
         assert all(signal.estimated_edge is None for signal in first)
         assert all(signal.confidence_score is None for signal in first)
+
+
+
+def test_pit_liquidity_gate_rejects_missing_or_sub_floor_turnover():
+    family = MomentumFamily()
+    prices = _synth_prices_dense(AS_OF_DATE, trend_up=True)
+    instrument_data = _with_test_instrument_ids({
+        "adjusted_prices": {"WINNER": prices},
+        "universe": {"WINNER"},
+        "average_daily_turnover_20": {"WINNER": Decimal("4999999")},
+    })
+    assert family.scan(instrument_data, {}, AS_OF_DATE) == []
+
+    instrument_data["average_daily_turnover_20"] = {}
+    assert family.scan(instrument_data, {}, AS_OF_DATE) == []
+
+
+def test_pit_liquidity_gate_accepts_turnover_at_the_declared_floor():
+    family = MomentumFamily()
+    prices = _synth_prices_dense(AS_OF_DATE, trend_up=True)
+    instrument_data = _with_test_instrument_ids({
+        "adjusted_prices": {"WINNER": prices},
+        "universe": {"WINNER"},
+        "average_daily_turnover_20": {"WINNER": Decimal("5000000")},
+    })
+    assert family.scan(instrument_data, {}, AS_OF_DATE)

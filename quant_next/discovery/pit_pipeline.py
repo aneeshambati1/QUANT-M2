@@ -248,6 +248,7 @@ class PITDiscoveryPipeline:
         # security's price history. Mixing historical adjustment vintages can
         # create artificial returns even when every timestamp is PIT-valid.
         complete_prices: dict[str, list[tuple[date, Decimal]]] = {}
+        average_daily_turnover_20: dict[str, Decimal] = {}
         eligible_rows: list[PITAdjustedBar] = []
         for security_id in universe:
             per_session = grouped[security_id]
@@ -273,6 +274,21 @@ class PITDiscoveryPipeline:
             complete_prices[symbol] = [
                 (day, per_session[day].adjusted_close) for day in ordered_days
             ]
+
+            # Liquidity is measured from provider-reported traded value,
+            # not close x volume. Require all 20 latest PIT sessions and INR
+            # units before applying the strategy families' rupee-denominated
+            # liquidity floor. Missing values remain missing and fail closed.
+            latest_turnover_bars = security_bars[-20:]
+            if (
+                len(latest_turnover_bars) == 20
+                and security_bars[-1].currency == "INR"
+                and all(row.turnover is not None for row in latest_turnover_bars)
+            ):
+                average_daily_turnover_20[symbol] = (
+                    sum((row.turnover for row in latest_turnover_bars), Decimal("0"))
+                    / Decimal("20")
+                )
             eligible_rows.extend(security_bars)
 
         eligible_symbols = set(complete_prices)
@@ -301,6 +317,9 @@ class PITDiscoveryPipeline:
             "instrument_ids": {
                 symbol_by_security[item]: item for item in eligible_security_ids
             },
+            # Presence activates strict PIT liquidity checks. Missing symbols
+            # are not treated as liquid by momentum or reversal.
+            "average_daily_turnover_20": average_daily_turnover_20,
         }
 
         all_signals: list[DiscoverySignal] = []
@@ -370,6 +389,7 @@ class PITDiscoveryPipeline:
                     "instrument_id": str(row.instrument_id),
                     "session_date": row.session_date.isoformat(),
                     "adjusted_close": str(row.adjusted_close),
+                    "turnover": str(row.turnover) if row.turnover is not None else None,
                     "effective_at": row.effective_at.isoformat(),
                     # Hash the clock actually used for eligibility. In
                     # historical-public mode, a later internal ingestion

@@ -107,6 +107,7 @@ def test_materializer_creates_point_in_time_adjusted_bars_and_features():
         "price_vs_sma_50",
     }
     assert all(item.adjustment_basis_id == result.adjustment_basis_id for item in result.adjusted_bars)
+    assert result.adjusted_bars[-1].turnover == rows[-1].turnover
     assert result.mode is TemporalMode.HISTORICAL_PUBLIC
 
 

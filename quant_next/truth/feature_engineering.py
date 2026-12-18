@@ -48,6 +48,9 @@ class PITAdjustedBar:
     adjustment_basis_id: str
     vendor_available_at: Optional[datetime] = None
     availability_uncertain: bool = False
+    # Source-reported traded value for this exchange session, in the bar currency.
+    # None means the source did not provide a usable turnover field.
+    turnover: Optional[Decimal] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.instrument_id, UUID):
@@ -85,6 +88,12 @@ class PITAdjustedBar:
             raise ValueError("source_hash must be a lowercase SHA-256 hex digest")
         if not isinstance(self.availability_uncertain, bool):
             raise TypeError("availability_uncertain must be a boolean")
+        if self.turnover is not None and (
+            not isinstance(self.turnover, Decimal)
+            or not self.turnover.is_finite()
+            or self.turnover < 0
+        ):
+            raise ValueError("turnover must be None or a non-negative finite Decimal")
 
 
 @dataclass(frozen=True)

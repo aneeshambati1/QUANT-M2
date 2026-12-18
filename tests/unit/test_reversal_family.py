@@ -176,3 +176,29 @@ class TestReversalSignalStructure:
         ]
         assert all(signal.estimated_edge is None for signal in first)
         assert all(signal.confidence_score is None for signal in first)
+
+
+
+def test_pit_liquidity_gate_rejects_missing_or_sub_floor_turnover():
+    prices = _calendar_series(AS_OF_DATE, 30, trend="down")
+    family = ReversalFamily()
+    instrument_data = _with_test_instrument_ids({
+        "adjusted_prices": {"LOSER": prices},
+        "universe": {"LOSER"},
+        "average_daily_turnover_20": {"LOSER": Decimal("4999999")},
+    })
+    assert family.scan(instrument_data, {}, AS_OF_DATE) == []
+
+    instrument_data["average_daily_turnover_20"] = {}
+    assert family.scan(instrument_data, {}, AS_OF_DATE) == []
+
+
+def test_pit_liquidity_gate_accepts_turnover_at_the_declared_floor():
+    prices = _calendar_series(AS_OF_DATE, 30, trend="down")
+    family = ReversalFamily()
+    instrument_data = _with_test_instrument_ids({
+        "adjusted_prices": {"LOSER": prices},
+        "universe": {"LOSER"},
+        "average_daily_turnover_20": {"LOSER": Decimal("5000000")},
+    })
+    assert family.scan(instrument_data, {}, AS_OF_DATE)

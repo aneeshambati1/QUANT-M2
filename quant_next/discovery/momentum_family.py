@@ -89,9 +89,20 @@ class MomentumFamily(DiscoveryFamily):
         """
         adj_prices: Dict[str, List[Tuple[date, Decimal]]] = market_data.get("adjusted_prices", {})
         universe: set = market_data.get("universe", set())
+        turnover_by_symbol = market_data.get("average_daily_turnover_20")
+        if turnover_by_symbol is not None and not isinstance(turnover_by_symbol, dict):
+            raise ValueError("average_daily_turnover_20 must be a symbol-to-Decimal mapping")
 
         scores: Dict[str, float] = {}
         for sym in sorted(universe):
+            if turnover_by_symbol is not None:
+                average_turnover = turnover_by_symbol.get(sym)
+                if (
+                    not isinstance(average_turnover, Decimal)
+                    or not average_turnover.is_finite()
+                    or average_turnover < self.LIQUIDITY_FLOOR
+                ):
+                    continue
             series = adj_prices.get(sym, [])
             window = ordered_asof_prices(series, as_of=as_of)
             if len(window) < self.MIN_VALID_OBS:

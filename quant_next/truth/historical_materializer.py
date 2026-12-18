@@ -253,6 +253,7 @@ class CanonicalHistoricalFeatureMaterializer:
                 traded_price=row.close,
                 volume=row.volume,
                 currency=self.currency,
+                turnover=row.turnover,
                 effective_at=self._session_close(day),
                 public_available_at=row.public_available_at,
                 system_ingested_at=row.system_ingested_at,
