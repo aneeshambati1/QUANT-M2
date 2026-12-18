@@ -321,6 +321,10 @@ class CanonicalBacktestSession:
                 raise CanonicalBacktestRejected(
                     "aggregate market-state knowledge cutoff is newer than the PIT decision inputs"
                 )
+            if state_cutoff.date() != self.aggregate_market_state.as_of:
+                raise CanonicalBacktestRejected(
+                    "aggregate market-state knowledge cutoff must belong to its exact as_of session"
+                )
             if not isinstance(self.aggregate_market_state_source_ref, str) or not self.aggregate_market_state_source_ref.strip():
                 raise CanonicalBacktestRejected(
                     "aggregate market-state source reference is required for routed backtests"
