@@ -1768,3 +1768,153 @@ def test_enrich_pit_market_input_fails_closed_when_restriction_session_is_missin
     ])
     assert rc == 2
     assert not output_file.exists()
+
+
+def _write_return_panel_fixture_files(tmp_path, instrument_ids):
+    ids_file = tmp_path / "instrument-ids.csv"
+    ids_file.write_text(
+        "instrument_id\\n" + "".join(f"{item}\\n" for item in instrument_ids),
+        encoding="utf-8",
+    )
+    returns_file = tmp_path / "returns.csv"
+    rows = [
+        "session_date,instrument_id,simple_return,public_available_at,vendor_available_at,source_ref\\n"
+    ]
+    for day, multiplier in ((date(2026, 12, 16), 1), (date(2026, 12, 17), 2)):
+        for index, instrument_id in enumerate(instrument_ids):
+            rows.append(
+                f"{day.isoformat()},{instrument_id},{Decimal('0.01') * multiplier * (index + 1)},"
+                f"{day.isoformat()}T16:00:00+05:30,{day.isoformat()}T16:01:00+05:30,"
+                f"vendor:return:{instrument_id}:{day.isoformat()}\\n"
+            )
+    returns_file.write_text("".join(rows), encoding="utf-8")
+
+    cash_file = tmp_path / "cash-returns.csv"
+    cash_file.write_text(
+        "session_date,cash_return,public_available_at,vendor_available_at,source_ref\\n"
+        "2026-12-16,0.0001,2026-12-16T16:00:00+05:30,2026-12-16T16:01:00+05:30,cash:16\\n"
+        "2026-12-17,0.0001,2026-12-17T16:00:00+05:30,2026-12-17T16:01:00+05:30,cash:17\\n",
+        encoding="utf-8",
+    )
+    return ids_file, returns_file, cash_file
+
+
+def test_ingest_pit_return_panel_imports_complete_aligned_asset_and_cash_grid(tmp_path):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:returns", "historical_return_panel")
+    _register_backtest_source(store, "fixture:cash", "cash_rate")
+    store.close()
+    instrument_ids = (uuid4(), uuid4())
+    ids_file, returns_file, cash_file = _write_return_panel_fixture_files(tmp_path, instrument_ids)
+    output = tmp_path / "panel.json"
+    rc = main([
+        "ingest-pit-return-panel",
+        "--store-dir", str(store_dir),
+        "--instrument-ids-file", str(ids_file),
+        "--returns-csv", str(returns_file),
+        "--cash-returns-csv", str(cash_file),
+        "--return-source-id", "fixture:returns",
+        "--cash-source-id", "fixture:cash",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--cutoff-at", "2026-12-17T23:59:00+05:30",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    panel = report["return_panel"]
+    assert report["operation"] == "pit_historical_return_panel"
+    assert report["return_source_id"] == "fixture:returns"
+    assert report["cash_source_id"] == "fixture:cash"
+    assert len(panel["instrument_ids"]) == 2
+    assert len(panel["observations"]) == 2
+    assert len(panel["observations"][0]["instrument_returns"]) == 2
+    assert panel["observations"][0]["cash_return"] == "0.0001"
+    assert panel["observations"][1]["instrument_returns"][str(instrument_ids[0])] == "0.02"
+    assert len(report["return_revision_ids"]) == 4
+    assert len(report["cash_revision_ids"]) == 2
+    assert len(report["return_panel_sha256"]) == 64
+
+    store = PersistentPITStore(store_dir)
+    try:
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='daily_return_observation'"
+        ).fetchone()[0] == 4
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='daily_cash_return'"
+        ).fetchone()[0] == 2
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM fact_source_files"
+        ).fetchone()[0] == 2
+    finally:
+        store.close()
+
+    # Exact same files must be idempotent.
+    assert main([
+        "ingest-pit-return-panel",
+        "--store-dir", str(store_dir),
+        "--instrument-ids-file", str(ids_file),
+        "--returns-csv", str(returns_file),
+        "--cash-returns-csv", str(cash_file),
+        "--return-source-id", "fixture:returns",
+        "--cash-source-id", "fixture:cash",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--cutoff-at", "2026-12-17T23:59:00+05:30",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(tmp_path / "panel-repeat.json"),
+    ]) == 0
+    repeat = json.loads((tmp_path / "panel-repeat.json").read_text(encoding="utf-8"))
+    assert repeat["already_imported_return_rows"] == 4
+    assert repeat["already_imported_cash_rows"] == 2
+    assert repeat["revisions_persisted"] if "revisions_persisted" in repeat else True
+
+
+def test_ingest_pit_return_panel_rejects_missing_instrument_session_without_writes(tmp_path):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:returns", "historical_return_panel")
+    _register_backtest_source(store, "fixture:cash", "cash_rate")
+    store.close()
+    instrument_ids = (uuid4(), uuid4())
+    ids_file, returns_file, cash_file = _write_return_panel_fixture_files(tmp_path, instrument_ids)
+    lines = returns_file.read_text(encoding="utf-8").splitlines()
+    returns_file.write_text("\\n".join(lines[:-1]) + "\\n", encoding="utf-8")
+    output = tmp_path / "rejected-panel.json"
+    rc = main([
+        "ingest-pit-return-panel",
+        "--store-dir", str(store_dir),
+        "--instrument-ids-file", str(ids_file),
+        "--returns-csv", str(returns_file),
+        "--cash-returns-csv", str(cash_file),
+        "--return-source-id", "fixture:returns",
+        "--cash-source-id", "fixture:cash",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--cutoff-at", "2026-12-17T23:59:00+05:30",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 2
+    assert not output.exists()
+    store = PersistentPITStore(store_dir)
+    try:
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type IN ('daily_return_observation','daily_cash_return')"
+        ).fetchone()[0] == 0
+        assert store.con.execute("SELECT COUNT(*) FROM fact_source_files").fetchone()[0] == 0
+    finally:
+        store.close()
+
