@@ -1,4 +1,5 @@
 """Operator data CLI tests: local-only imports, attestation and coverage."""
+import csv
 import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -539,7 +540,7 @@ def test_export_pit_universe_cli_uses_pit_security_master_and_permissions(tmp_pa
     sessions = ExchangeCalendar("NSE").trading_days(date(2024, 1, 1), date(2025, 1, 10))
     sessions_file = tmp_path / "sessions.csv"
     sessions_file.write_text(
-        "session_date\\n" + "".join(f"{day.isoformat()}\\n" for day in sessions),
+        "session_date\n" + "".join(f"{day.isoformat()}\n" for day in sessions),
         encoding="utf-8",
     )
     output, report_path = tmp_path / "universe.csv", tmp_path / "universe.json"
@@ -581,7 +582,7 @@ def test_export_pit_universe_verified_grade_requires_operator_attestation(tmp_pa
     store = PersistentPITStore(store_dir)
     store.close()
     sessions_file = tmp_path / "sessions.csv"
-    sessions_file.write_text("session_date\\n2025-01-10\\n", encoding="utf-8")
+    sessions_file.write_text("session_date\n2025-01-10\n", encoding="utf-8")
     with pytest.raises(ValueError, match="requires --confirm-verified-exchange-universe"):
         main([
             "export-pit-universe",
