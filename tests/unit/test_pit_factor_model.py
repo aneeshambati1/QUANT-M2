@@ -193,6 +193,10 @@ def test_factor_scores_persist_as_source_clocked_pit_features(tmp_path):
         assert persisted.input_snapshot_id == result.report.input_snapshot_sha256
         assert persisted.feature_version == "pit-factor-ranker-v1"
         assert persisted.public_available_at == EFFECTIVE - timedelta(hours=2)
+        assert set(score.source_feature_names) == {
+            "momentum_12_1", "short_term_reversal_1m", "realized_volatility_63",
+        }
+        assert len(score.source_revision_ids) == 4  # Three features plus PIT sector evidence.
     finally:
         persistent.close()
 
