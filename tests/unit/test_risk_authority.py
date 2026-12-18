@@ -302,6 +302,55 @@ class TestRiskAuthority:
         assert not auth.authorized
         assert "cash reserve" in auth.reason.lower() or "buying power" in auth.reason.lower()
 
+    def test_same_security_pending_buy_uses_current_decision_price_as_mark(self):
+        """The proposed security's current price also marks its earlier pending buys."""
+        from quant_next.execution.order_manager import OrderManager
+        from quant_next.execution.event_store import EventStore
+
+        limit = RiskLimit(
+            limit_id=uuid4(),
+            limit_type=LimitType.CASH_RESERVE,
+            threshold=Decimal("0.05"),
+            severity=LimitSeverity.HARD,
+            scope="portfolio",
+        )
+        cash = CashLedger(initial_balance=Decimal("100000"))
+        lots = TaxLotLedger()
+        authority = RiskAuthority(
+            lots, cash, NAVCalculator(cash, lots), initial_limits=[limit]
+        )
+        security_id = uuid4()
+        event_store = EventStore()
+        manager = OrderManager(event_store)
+        pending_id = manager.create_order(
+            security_id=security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("100"),
+            price=Decimal("100"),
+        )
+        manager.submit_order(pending_id)
+        current_order_id = manager.create_order(
+            security_id=security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("100"),
+            price=Decimal("100"),
+        )
+        current_state = manager.get_order(current_order_id)
+        authority.order_manager = manager
+
+        auth = authority.authorize_order(
+            current_state,
+            Decimal("100"),
+            # No portfolio-wide security_prices map. The current instrument
+            # price supplied for this decision is sufficient for both orders.
+            security_prices=None,
+        )
+
+        assert auth.authorized
+        event_store.close()
+
     def test_gross_exposure_limit_is_independently_enforced(self):
         """Gross exposure includes holdings plus the proposed order."""
         limit = RiskLimit(

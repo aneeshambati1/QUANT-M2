@@ -376,8 +376,14 @@ class RiskAuthority:
             order_state.security_id, exclude_order_id=order_state.order_id
         )
         
+        # The current decision price is a valid mark for the candidate
+        # security and may also be used to value earlier unfilled buys in that
+        # same instrument. Other pending securities still require an explicit
+        # current mark from the portfolio snapshot.
+        pending_mark_prices = dict(security_prices or {})
+        pending_mark_prices.setdefault(order_state.security_id, current_price)
         pending_buys, missing_pending_marks = self._marked_pending_buys(
-            security_prices,
+            pending_mark_prices,
             exclude_order_id=order_state.order_id,
         )
         pending_buy_value = sum(
