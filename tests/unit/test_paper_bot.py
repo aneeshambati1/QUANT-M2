@@ -186,6 +186,23 @@ def test_paper_bot_optimizes_and_submits_risk_authorized_target_order():
     assert result.settlement.orders_filled == 0
 
 
+def test_selected_strategy_instrument_remains_eligible_for_new_entry():
+    security_id, as_of, panel, quote, forecast, engine, config = _setup()
+    bot = PaperTradingBot(engine, config)
+
+    result = bot.run_cycle(
+        as_of=as_of,
+        quotes=(quote,),
+        forecasts=(forecast,),
+        return_panel=panel,
+        sector_by_security={security_id: "TECH"},
+        entry_eligible_security_ids=(security_id,),
+    )
+
+    assert result.submitted_order_count == 1
+    assert result.orders[0].action == "BUY"
+
+
 def test_explicit_empty_strategy_entry_universe_keeps_bot_in_cash():
     security_id, as_of, panel, quote, forecast, engine, config = _setup()
     bot = PaperTradingBot(engine, config)
