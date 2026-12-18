@@ -34,8 +34,8 @@ logger = logging.getLogger(__name__)
 class ReversalFamily(DiscoveryFamily):
     """T3: Short-term cross-sectional reversal."""
 
-    LOOKBACK_DAYS = 20
-    MIN_VALID_OBS = 15
+    LOOKBACK_SESSIONS = 21
+    MIN_VALID_OBS = LOOKBACK_SESSIONS + 1
     LIQUIDITY_FLOOR = Decimal("5000000")
     IPO_SEASONING_DAYS = 60
     REVERSAL_THRESHOLD_PCTILE = 0.20
@@ -87,11 +87,10 @@ class ReversalFamily(DiscoveryFamily):
         scores: Dict[str, float] = {}
         for sym in sorted(universe):
             series = adj_prices.get(sym, [])
-            cutoff_start = as_of - timedelta(days=self.LOOKBACK_DAYS + 5)
-            window = ordered_asof_prices(series, as_of=as_of, start=cutoff_start, end=as_of)
+            window = ordered_asof_prices(series, as_of=as_of)
             if len(window) < self.MIN_VALID_OBS:
                 continue
-            ret = float((window[-1][1] - window[0][1]) / window[0][1])
+            ret = float((window[-1][1] - window[-self.LOOKBACK_SESSIONS - 1][1]) / window[-self.LOOKBACK_SESSIONS - 1][1])
             # A loser-only reversal sleeve must not buy positive performers.
             if ret < 0:
                 scores[sym] = ret
