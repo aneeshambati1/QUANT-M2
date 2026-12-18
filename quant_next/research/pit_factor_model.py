@@ -26,6 +26,7 @@ _DEFAULT_CLIP = Decimal("3")
 _SHA256_LENGTH = 64
 _FEATURE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,99}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_PIT_REVISION_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 def _aware(name: str, value: datetime) -> None:
@@ -131,8 +132,8 @@ class PITSectorClassification:
             _aware("sector public_available_at", self.public_available_at)
         if not isinstance(self.source_id, str) or not self.source_id.strip():
             raise ValueError("sector source_id must be non-empty")
-        if not isinstance(self.revision_id, str) or not _SHA256_RE.fullmatch(self.revision_id):
-            raise ValueError("sector revision_id must be lowercase SHA-256")
+        if not isinstance(self.revision_id, str) or not _PIT_REVISION_RE.fullmatch(self.revision_id):
+            raise ValueError("sector revision_id must be a lowercase 32-character PIT revision ID")
         if (not isinstance(self.source_hash, str) or len(self.source_hash) != _SHA256_LENGTH
                 or any(char not in "0123456789abcdef" for char in self.source_hash)):
             raise ValueError("sector source_hash must be lowercase SHA-256")
@@ -169,8 +170,8 @@ class PITFactorObservation:
                 raise ValueError("feature instrument_id does not match its observation")
             if not value.feature_version or not value.input_snapshot_id:
                 raise ValueError("PIT feature version and input snapshot are required")
-            if not isinstance(value.revision_id, str) or not _SHA256_RE.fullmatch(value.revision_id):
-                raise ValueError("PIT feature revision_id must be lowercase SHA-256")
+            if not isinstance(value.revision_id, str) or not _PIT_REVISION_RE.fullmatch(value.revision_id):
+                raise ValueError("PIT feature revision_id must be a lowercase 32-character PIT revision ID")
             if not isinstance(value.source_hash, str) or len(value.source_hash) != _SHA256_LENGTH or any(c not in "0123456789abcdef" for c in value.source_hash):
                 raise ValueError("PIT feature source_hash must be lowercase SHA-256")
             copied[name] = value
