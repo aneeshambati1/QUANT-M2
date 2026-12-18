@@ -215,6 +215,8 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
     for key in ("source_id", "path"):
         if not isinstance(universe.get(key), str) or not universe[key].strip() or universe[key] == "REQUIRED":
             blockers.append(f"historical_universe.{key} is missing")
+    if not isinstance(universe.get("sha256"), str) or not _SHA256.fullmatch(universe.get("sha256")):
+        blockers.append("historical_universe.sha256 must be a lowercase SHA-256 digest")
     for key in ("delisted_included", "listing_delisting_effective_dates_verified"):
         if universe.get(key) is not True:
             blockers.append(f"historical_universe.{key} is not verified")
