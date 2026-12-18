@@ -179,9 +179,11 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
         )
         regime_cfg = self._get_regime_config(market_state)
 
-        original_max = self.MAX_POSITIONS
-        if regime_cfg.max_positions_override is not None:
-            self.MAX_POSITIONS = regime_cfg.max_positions_override
+        max_positions = (
+            regime_cfg.max_positions_override
+            if regime_cfg.max_positions_override is not None
+            else self.MAX_POSITIONS
+        )
 
         scored = self._score_candidates_regime(
             routed_signals, prices, market_state, regime_cfg
@@ -219,9 +221,9 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
             sig = cand["signal"]
             price = prices.get(sym, Decimal("0"))
 
-            if price <= 0 or n_positions >= self.MAX_POSITIONS:
+            if price <= 0 or n_positions >= max_positions:
                 action = "SKIP"
-                reason = "No price" if price <= 0 else f"Max positions ({self.MAX_POSITIONS})"
+                reason = "No price" if price <= 0 else f"Max positions ({max_positions})"
                 allocations.append(OptimizedAllocation(
                     signal_id=sig.signal_id, security_id=sig.security_id,
                     symbol=sym, family_name=sig.family_name,
@@ -302,10 +304,6 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
             "position_scale": regime_cfg.base_position_scale,
             "cash_reserve_applied": cash_reserve,
         }
-
-        self.MAX_POSITIONS = original_max
-
-        self.MAX_POSITIONS = original_max
 
         return PortfolioOptimizationResult(
             as_of=decision_date, allocations=allocations, exits=processed_exits,
