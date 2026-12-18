@@ -1789,6 +1789,8 @@ def _write_return_panel_fixture_files(tmp_path, instrument_ids):
             )
     returns_file.write_text("".join(rows), encoding="utf-8")
 
+    calendar_file = tmp_path / "sessions.csv"
+    calendar_file.write_text("\\n".join(["session_date", "2026-12-16", "2026-12-17"]) + "\\n", encoding="utf-8")
     cash_file = tmp_path / "cash-returns.csv"
     cash_file.write_text(
         "session_date,cash_return,public_available_at,vendor_available_at,source_ref\n"
@@ -1796,7 +1798,7 @@ def _write_return_panel_fixture_files(tmp_path, instrument_ids):
         "2026-12-17,0.0001,2026-12-17T16:00:00+05:30,2026-12-17T16:01:00+05:30,cash:17\n",
         encoding="utf-8",
     )
-    return ids_file, returns_file, cash_file
+    return ids_file, returns_file, cash_file, calendar_file
 
 
 def test_ingest_pit_return_panel_imports_complete_aligned_asset_and_cash_grid(tmp_path):
@@ -1806,6 +1808,7 @@ def test_ingest_pit_return_panel_imports_complete_aligned_asset_and_cash_grid(tm
     store = PersistentPITStore(store_dir)
     _register_backtest_source(store, "fixture:returns", "historical_return_panel")
     _register_backtest_source(store, "fixture:cash", "cash_rate")
+    _register_backtest_source(store, "fixture:return-calendar", "exchange_calendar")
     _register_backtest_source(store, "fixture:return-security-master", "security_master")
     instrument_ids = (uuid4(), uuid4())
     master = PITSecurityMaster(store)
@@ -1823,13 +1826,16 @@ def test_ingest_pit_return_panel_imports_complete_aligned_asset_and_cash_grid(tm
             availability_uncertain=False,
         )
     store.close()
-    ids_file, returns_file, cash_file = _write_return_panel_fixture_files(tmp_path, instrument_ids)
+    ids_file, returns_file, cash_file, calendar_file = _write_return_panel_fixture_files(tmp_path, instrument_ids)
     output = tmp_path / "panel.json"
     rc = main([
         "ingest-pit-return-panel",
         "--store-dir", str(store_dir),
         "--exchange", "NSE",
         "--instrument-ids-file", str(ids_file),
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:return-calendar",
+        "--calendar-grade", "verified_official",
         "--returns-csv", str(returns_file),
         "--cash-returns-csv", str(cash_file),
         "--return-source-id", "fixture:returns",
@@ -1877,6 +1883,9 @@ def test_ingest_pit_return_panel_imports_complete_aligned_asset_and_cash_grid(tm
         "--store-dir", str(store_dir),
         "--exchange", "NSE",
         "--instrument-ids-file", str(ids_file),
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:return-calendar",
+        "--calendar-grade", "verified_official",
         "--returns-csv", str(returns_file),
         "--cash-returns-csv", str(cash_file),
         "--return-source-id", "fixture:returns",
@@ -1905,9 +1914,10 @@ def test_ingest_pit_return_panel_rejects_missing_instrument_session_without_writ
     store = PersistentPITStore(store_dir)
     _register_backtest_source(store, "fixture:returns", "historical_return_panel")
     _register_backtest_source(store, "fixture:cash", "cash_rate")
+    _register_backtest_source(store, "fixture:return-calendar", "exchange_calendar")
     store.close()
     instrument_ids = (uuid4(), uuid4())
-    ids_file, returns_file, cash_file = _write_return_panel_fixture_files(tmp_path, instrument_ids)
+    ids_file, returns_file, cash_file, calendar_file = _write_return_panel_fixture_files(tmp_path, instrument_ids)
     lines = returns_file.read_text(encoding="utf-8").splitlines()
     returns_file.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
     output = tmp_path / "rejected-panel.json"
@@ -1916,6 +1926,9 @@ def test_ingest_pit_return_panel_rejects_missing_instrument_session_without_writ
         "--store-dir", str(store_dir),
         "--exchange", "NSE",
         "--instrument-ids-file", str(ids_file),
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:return-calendar",
+        "--calendar-grade", "verified_official",
         "--returns-csv", str(returns_file),
         "--cash-returns-csv", str(cash_file),
         "--return-source-id", "fixture:returns",
