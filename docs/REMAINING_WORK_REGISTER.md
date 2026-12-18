@@ -34,10 +34,10 @@ The current PR head `f74e0b4dbde3ab02499cf5b80875297a390b0ace` passed exact-head
 | W3 | Corporate actions and adjusted history | Partial | Verify splits, bonuses, rights, dividends, mergers/demergers and adjustment conventions against primary-source cases; publish adjusted-price coverage. |
 | W4 | Quotes, liquidity and restrictions | Open / external gate | Source-backed historical bid/ask and size or an explicitly approved alternative execution specification; prior-only ADV; dated circuits, price bands, surveillance and side permissions. |
 | W5 | PIT fundamentals, filings and sectors | Partial | Complete source-attributed, point-in-time financial statements, estimate history, event timestamps, sector revisions and coverage for the selected research universe. |
-| W6 | Forecast service | Partial | Matured label builder, expanding/purged train-calibration-evaluation partitions, OOF quantiles/ES/duration/probability, horizon-wise calibration, OOD evidence, model registry and paper integration. |
+| W6 | Forecast service | Partial | A matured-label training-dataset builder, PIT distributional forecaster, per-session forecast builder and walk-forward CLI already exist. Remaining: validate multi-horizon OOF calibration, horizon-specific sample maturity/embargo, model registry lifecycle, and full automatic paper-session invocation using complete licensed inputs. |
 | W7 | Joint scenarios and portfolio optimiser | Partial | Marginal/joint tail calibration, pathwise stress scenarios, solver convergence and small exact-case checks, lot-level tax/cost reconciliation, portfolio sensitivity and stability evidence. |
 | W8 | Independent risk and execution/accounting | Partial | Gross/sector/pending-order/cash checks now have an independent authorization-boundary implementation and regressions; pending limit prices are recovered from immutable order events and tested across SQLite journal restart. Still reconcile effective-dated fees/taxes, corporate actions, settlement, marks and full recovery drills. |
-| W9 | Canonical raw-data-to-backtest assembler | Open | Convert reviewed raw archives into full PIT decision sessions, including universe, prices, features, quotes, forecasts, return panels, sectors, benchmarks, taxes and restrictions. |
+| W9 | Canonical raw-data-to-backtest assembler | Partial | Per-instrument canonical PIT feature materialization, PIT training dataset builder, forecast-per-session command, walk-forward forecaster and `quant-m2-assemble-backtest` prepared-session assembler already exist. Remaining: automate range/universe orchestration and populate the required quote/forecast/return-panel/sector/benchmark/tax/restriction inputs from source-approved archives with provenance and coverage reports. |
 | W10 | Strategy research and promotion | Partial | Family-by-family pre-registered experiments, baselines/ablations/placebos, net returns, capacity, DSR/PBO/SPA, sealed holdout and independent review. |
 | W11 | Operational reliability | Partial | Long-lived storage beyond bounded Actions artifacts, backup/restore drills, feed/market-data monitoring, incident runbooks and forward paper evidence. |
 | W12 | Bounded AI research | Partial | Filing/news archive with clocks and source spans, issuer/entity resolution, conflict handling, prompt/model provenance and verified advisory-only influence. |
@@ -65,6 +65,10 @@ The development branch contains substantial implementations that should be compl
 - `docs/operations/indian-market-data-source-catalogue.md` now distinguishes NSE/BSE primary products from EODData, Accelpix, TrueData, Accord Fintech/ACE Datafeed and Global Datafeeds. Public claims are not treated as coverage/rights verification.
 - No vendor enquiry has been sent and no source has been approved for persistent backtest ingestion. Sample files, complete delisted coverage and written licence scope remain external gates.
 
+
+
+The existing canonical data-preparation and forecast commands are more complete than a single “assembler missing” label suggests. They include per-instrument PIT materialization, matured-label training dataset creation, distributional model fitting, per-session forecast generation, chronological walk-forward fitting and a strict prepared-session bundle assembler. None of those steps invent the absent quote/depth, PIT restrictions, benchmark, tax or delisted-universe data.
+
 ## Critical gaps that prevent a real-data profitability claim
 
 1. No complete, independently licensed historical Indian-equity dataset has been imported and accepted on the latest development branch.
@@ -72,7 +76,7 @@ The development branch contains substantial implementations that should be compl
 3. The callable forecast baseline is not yet a complete vendor-data training service and is not yet invoked by the paper CLI.
 4. Discovery scores are candidate selectors, not calibrated return distributions; family-specific model evidence is still needed.
 5. Current forecast-conditioned scenarios are a rank-copula approximation and terminal-only, not a calibrated pathwise multivariate tail model.
-6. The canonical backtester consumes prepared PIT sessions. The complete archive-to-session assembler is still missing.
+6. The canonical backtester consumes prepared PIT sessions. The prepared-session assembler is implemented, but the fully automated, complete archive-to-session data preparation path remains incomplete because required source families (quotes/restrictions, return panels, sector history, benchmark TRI and reviewed taxes/costs) are not yet admitted.
 7. Paper fills are simulation proxies. They do not demonstrate historical exchange fills, executable capacity or real slippage.
 8. Fee and tax formulas need primary-source schedules, professional policy review and reconciliation against broker contract notes.
 9. The sealed-holdout registry records controlled evaluation but does not itself secure the underlying files from developers.
