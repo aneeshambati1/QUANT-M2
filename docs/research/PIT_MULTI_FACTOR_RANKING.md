@@ -13,7 +13,10 @@ store. It checks both the effective clock and selected knowledge clock:
 HISTORICAL_PUBLIC requires a public-availability timestamp at or before the
 decision cutoff; SYSTEM_REPLAY requires system ingestion by the system cutoff.
 Availability-uncertain records are rejected. All features for one instrument
-must share a feature version and input snapshot. The cross-sectional input
+must share a feature version and input snapshot. Sector neutralization also
+requires an effective-dated, source-hashed sector classification with its own
+public/system availability clock; current sector labels are not accepted as
+historical truth. The cross-sectional input
 digest includes the cutoff, source hashes, revision IDs, sector assignment,
 feature values, and timestamps.
 
