@@ -98,8 +98,11 @@ def test_materializer_creates_point_in_time_adjusted_bars_and_features():
     assert len(result.adjusted_bars) == 253
     assert {item.feature_name for item in result.feature_snapshots} == {
         "momentum_12_1",
+        "momentum_6_2",
+        "momentum_12_7",
         "short_term_reversal_1m",
         "realized_volatility_63",
+        "realized_volatility_252",
         "average_daily_turnover_20",
         "price_vs_sma_50",
     }
