@@ -53,6 +53,15 @@ def test_download_day_validates_date_archives_original_and_hashes_csv(tmp_path, 
     assert result.archive_sha256 == digest
 
 
+def test_payload_date_extraction_matches_case_insensitive_header_validation(tmp_path):
+    downloader = BSEUDiffArchiveDownloader(tmp_path)
+    uppercase_header_csv = (HEADER.upper() + ROW).encode("utf-8")
+
+    assert downloader._validate_csv_payload(
+        uppercase_header_csv, date(2026, 12, 18)
+    ) == 1
+
+
 def test_existing_valid_file_is_skipped_without_network(tmp_path, monkeypatch):
     downloader = BSEUDiffArchiveDownloader(tmp_path)
     existing = tmp_path / downloader._filename(date(2026, 12, 18))
