@@ -1,0 +1,128 @@
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from hashlib import sha256
+from uuid import UUID
+
+import pytest
+
+from quant_next.research.pit_factor_model import (
+    FactorFeatureSpec, FactorGroupSpec, PITCrossSectionalFactorRanker,
+    PITFactorConfig, PITFactorInputRejected, PITFactorObservation,
+)
+from quant_next.truth.pit_feature_store import PITFeatureValue
+from quant_next.truth.pit_model import TemporalMode
+
+UTC = timezone.utc
+EFFECTIVE = datetime(2026, 12, 18, 10, 0, tzinfo=UTC)
+KNOWLEDGE = datetime(2026, 12, 18, 11, 0, tzinfo=UTC)
+
+
+def _feature(instrument_id, name, value, *, snapshot="a" * 64, public_at=None,
+             effective_at=EFFECTIVE, uncertain=False, revision_seed=None):
+    source_hash = sha256(f"{instrument_id}:{name}:source".encode()).hexdigest()
+    revision_id = sha256((revision_seed or f"{instrument_id}:{name}:revision").encode()).hexdigest()
+    return PITFeatureValue(
+        instrument_id=instrument_id, feature_name=name, value=Decimal(str(value)),
+        unit="decimal", feature_version="fixture-v1", input_snapshot_id=snapshot,
+        revision_id=revision_id, source_id="fixture-source", source_hash=source_hash,
+        effective_at=effective_at,
+        public_available_at=public_at or EFFECTIVE - timedelta(hours=2),
+        system_ingested_at=EFFECTIVE - timedelta(hours=1),
+        availability_uncertain=uncertain,
+    )
+
+
+def _observations(count=12, *, future=False):
+    rows = []
+    for index in range(count):
+        instrument = UUID(int=index + 1)
+        sector = "BANKS" if index < count // 2 else "TECH"
+        offset = Decimal("100") if sector == "TECH" else Decimal("0")
+        features = {
+            "momentum_12_1": _feature(instrument, "momentum_12_1", offset + index % 6),
+            "short_term_reversal_1m": _feature(instrument, "short_term_reversal_1m", index % 6),
+            "realized_volatility_63": _feature(instrument, "realized_volatility_63", Decimal("0.5") - Decimal(index % 6) / 100),
+        }
+        if future:
+            features["momentum_12_1"] = _feature(instrument, "momentum_12_1", index, public_at=KNOWLEDGE + timedelta(seconds=1))
+        rows.append(PITFactorObservation(instrument, f"S{index:02d}", sector, features))
+    return rows
+
+
+def _config(neutralization="sector"):
+    groups = (
+        FactorGroupSpec("momentum", Decimal("1"), (FactorFeatureSpec("momentum_12_1"),)),
+        FactorGroupSpec("reversal", Decimal("1"), (FactorFeatureSpec("short_term_reversal_1m"),)),
+        FactorGroupSpec("low_vol", Decimal("1"), (FactorFeatureSpec("realized_volatility_63", -1),)),
+    )
+    return PITFactorConfig(
+        groups=groups, neutralization=neutralization, minimum_cross_section=6,
+        minimum_sector_members=3, minimum_active_groups=2,
+        minimum_feature_coverage=Decimal("0.75"),
+    )
+
+
+def test_sector_neutral_ranker_is_deterministic_and_reproducible():
+    rows = _observations()
+    ranker = PITCrossSectionalFactorRanker(_config())
+    first = ranker.rank(rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
+    second = ranker.rank(list(reversed(rows)), effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
+    assert first.report.input_snapshot_sha256 == second.report.input_snapshot_sha256
+    assert [(r.instrument_id, r.rank, r.composite_score) for r in first.scores] == [(r.instrument_id, r.rank, r.composite_score) for r in second.scores]
+    assert first.report.active_groups == ("momentum", "reversal", "low_vol")
+    assert first.report.allocation_eligible is False
+    assert first.report.profitability_validated is False
+    assert all(row.allocation_eligible is False for row in first.scores)
+    assert [row.rank for row in first.scores] == list(range(1, 13))
+
+
+def test_publicly_unavailable_feature_is_rejected():
+    with pytest.raises(PITFactorInputRejected, match="not public"):
+        PITCrossSectionalFactorRanker(_config()).rank(_observations(future=True), effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
+
+
+def test_feature_effective_after_decision_cutoff_is_rejected():
+    rows = _observations()
+    row = rows[0]
+    features = dict(row.features)
+    features["momentum_12_1"] = _feature(row.instrument_id, "momentum_12_1", 1, effective_at=EFFECTIVE + timedelta(seconds=1))
+    rows[0] = PITFactorObservation(row.instrument_id, row.symbol, row.sector, features)
+    with pytest.raises(PITFactorInputRejected, match="effective after"):
+        PITCrossSectionalFactorRanker(_config()).rank(rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
+
+
+def test_mixed_feature_snapshots_for_one_instrument_are_rejected():
+    row = _observations()[0]
+    features = dict(row.features)
+    features["short_term_reversal_1m"] = _feature(row.instrument_id, "short_term_reversal_1m", 2, snapshot="b" * 64)
+    with pytest.raises(ValueError, match="same version and input snapshot"):
+        PITFactorObservation(row.instrument_id, row.symbol, row.sector, features)
+
+
+def test_small_sector_cohorts_do_not_fall_back_to_global_scores():
+    rows = [PITFactorObservation(row.instrument_id, row.symbol, f"SECTOR_{i // 2}", row.features) for i, row in enumerate(_observations())]
+    with pytest.raises(PITFactorInputRejected, match="not enough active factor groups"):
+        PITCrossSectionalFactorRanker(_config()).rank(rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
+
+
+def test_uncertain_availability_is_rejected():
+    rows = _observations()
+    row = rows[0]
+    features = dict(row.features)
+    features["momentum_12_1"] = _feature(row.instrument_id, "momentum_12_1", 1, uncertain=True)
+    rows[0] = PITFactorObservation(row.instrument_id, row.symbol, row.sector, features)
+    with pytest.raises(PITFactorInputRejected, match="uncertain availability"):
+        PITCrossSectionalFactorRanker(_config()).rank(rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
+
+
+def test_duplicate_securities_are_rejected():
+    rows = _observations()
+    rows[-1] = PITFactorObservation(rows[0].instrument_id, "DUPLICATE", rows[-1].sector, rows[-1].features)
+    with pytest.raises(PITFactorInputRejected, match="duplicate"):
+        PITCrossSectionalFactorRanker(_config()).rank(rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
+
+
+def test_global_standardization_is_an_explicit_comparator():
+    result = PITCrossSectionalFactorRanker(_config("global")).rank(_observations(), effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
+    assert result.report.neutralization == "global"
+    assert result.report.scored_observation_count == 12
