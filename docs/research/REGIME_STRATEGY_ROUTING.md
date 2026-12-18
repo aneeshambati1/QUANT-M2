@@ -114,6 +114,70 @@ to produce source-backed routed sessions and evaluate each policy using
 pre-registered walk-forward, non-overlapping labels, realistic costs,
 liquidity/capacity constraints and regime-transition stress tests.
 
+## PIT discovery adapter and evidence contract
+
+`PITDiscoveryPipeline` is the point-in-time adapter from canonical adjusted
+bars to the existing discovery families. It requires an exact exchange-session
+calendar, one unambiguous bar per security/session, complete histories, and an
+explicit historical-public or system-replay knowledge clock. The output
+`PITDiscoveryScanResult` carries the aggregate market state, discovery signals
+and reproducible input/output digests.
+
+For direct canonical-backtest handoff:
+
+- `canonical_session_inputs()` provides the typed provenance fields for a
+  `CanonicalBacktestSession`.
+- `strategy_routing_payload()` emits the JSON-compatible
+  `backtest_metadata.strategy_routing` object. Its contract is covered by a
+  round-trip test through the backtest CLI's strategy-routing parser.
+- The payload binds the decision cutoff, market-state snapshot, signals and
+  discovery input digest. It does not generate expected returns, forecast
+  quantiles or execution prices.
+
+### Liquidity evidence
+
+The canonical PIT materializer preserves the provider-reported EOD turnover
+field on each adjusted bar. The 20-session liquidity statistic is computed
+from those 20 source-reported observations; it is not estimated as close
+multiplied by volume. The PIT discovery adapter supplies the INR average to
+momentum and reversal. Those families apply their declared ₹50-lakh daily
+turnover floor when the PIT liquidity map is present. Missing, incomplete,
+non-INR or sub-floor turnover is not treated as liquid. This is a candidate
+eligibility rule, not a forecast of market impact or a guarantee of fills.
+
+The feature-engineering contract is now
+`pit-feature-engineering-v3`: `average_daily_turnover_20` uses reported
+turnover, and turnover plus the availability clock used for the selected PIT
+mode contribute to the input snapshot hash. The version bump prevents
+pre-v3 feature snapshots from being silently mixed with the corrected
+turnover definition.
+
+### Sector-rotation evidence
+
+The rotation family receives its sector map only from explicit
+`PITSectorClassification` evidence. The PIT discovery adapter checks that
+each required classification is effective and knowable by the decision
+cutoff, rejects uncertain or missing evidence, excludes `UNCLASSIFIED` from
+sector cohorts, and includes the selected classification revisions and
+availability clocks in the discovery input digest.
+
+`PITSecurityMaster.get_sector_classification()` resolves the historical
+security-to-issuer link and the issuer's sector revision at the same
+bitemporal cutoff. It returns a composite provenance hash for that exact pair.
+A missing issuer link, sector or valid source hash fails closed. This read
+helper does not itself prove licence entitlement: the operator/orchestrator
+must still authorize each source and data type through `SourceRegistry` at
+the relevant cutoff. An operator-supplied sector label or current sector
+mapping is not a substitute for historical PIT evidence.
+
+These adapter and serializer APIs are engineering integration points, not a
+complete production discovery runner. A caller must still construct the PIT
+universe and bars from the canonical store, resolve source permissions,
+supply sector classifications, run the chosen discovery families and archive
+the source-backed scan payload. No family is promoted by the presence of this
+plumbing; `sector_rotation` remains unassigned until its own preregistered,
+costed, out-of-sample and regime-specific evidence supports a change.
+
 ## Evidence and promotion status
 
 The routing defaults are transparent hypotheses based on the semantics of the
