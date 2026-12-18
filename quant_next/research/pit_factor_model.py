@@ -224,6 +224,7 @@ class PITFactorScore:
     composite_score: Decimal
     group_scores: tuple[tuple[str, Decimal], ...]
     active_group_count: int
+    source_feature_names: tuple[str, ...]
     source_revision_ids: tuple[str, ...]
     input_snapshot_id: str
     allocation_eligible: bool = field(default=False, init=False)
@@ -348,12 +349,33 @@ class PITCrossSectionalFactorRanker:
         output: list[PITFactorScore] = []
         for index, (row, composite, group_values) in enumerate(ordered, start=1):
             percentile = Decimal(count - index) / Decimal(count - 1) if count > 1 else _ONE
-            revision_set = {value.revision_id for value in row.features.values() if value.feature_name in active_features}
-            if row.sector_evidence is not None:
+            group_spec_by_name = {group.name: group for group in self.config.groups}
+            used_feature_names = tuple(sorted({
+                feature.name
+                for group_name in group_values
+                for feature in group_spec_by_name[group_name].features
+                if feature.name in row.features
+            }))
+            revision_set = {
+                row.features[name].revision_id for name in used_feature_names
+            }
+            if self.config.neutralization == "sector" and row.sector_evidence is not None:
                 revision_set.add(row.sector_evidence.revision_id)
             revisions = tuple(sorted(revision_set))
             snapshot_id = next(iter(row.features.values())).input_snapshot_id
-            output.append(PITFactorScore(row.instrument_id, row.symbol, row.sector, index, percentile, composite, tuple(sorted(group_values.items())), len(group_values), revisions, snapshot_id))
+            output.append(PITFactorScore(
+                instrument_id=row.instrument_id,
+                symbol=row.symbol,
+                sector=row.sector,
+                rank=index,
+                percentile=percentile,
+                composite_score=composite,
+                group_scores=tuple(sorted(group_values.items())),
+                active_group_count=len(group_values),
+                source_feature_names=used_feature_names,
+                source_revision_ids=revisions,
+                input_snapshot_id=snapshot_id,
+            ))
 
         report = PITFactorReport(
             effective_cutoff=effective_cutoff,
@@ -403,8 +425,9 @@ class PITCrossSectionalFactorRanker:
         for score in result.scores:
             observation = by_id[score.instrument_id]
             used_features = [
-                value for name, value in observation.features.items()
-                if name in active_names
+                observation.features[name]
+                for name in score.source_feature_names
+                if name in observation.features
             ]
             if not used_features:
                 raise ValueError(f"{score.symbol} has no active source features to persist")
