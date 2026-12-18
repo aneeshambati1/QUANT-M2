@@ -4407,6 +4407,8 @@ def main(argv: list[str] | None = None) -> int:
             return _ingest_historical_quotes(args)
         if args.command == "ingest-pit-return-panel":
             return _ingest_pit_return_panel(args)
+        if args.command == "ingest-benchmark-returns":
+            return _ingest_benchmark_returns(args)
         if args.command == "enrich-pit-market-input":
             return _enrich_pit_market_input(args)
         if args.command == "run-pit-discovery":
