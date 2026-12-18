@@ -342,6 +342,52 @@ class TestRiskAuthority:
         assert not auth.authorized
         assert "gross exposure" in auth.reason.lower()
 
+    def test_sector_concentration_fails_closed_on_missing_held_sector(self):
+        """An unknown incumbent sector cannot be excluded from a known-sector cap."""
+        limit = RiskLimit(
+            limit_id=uuid4(),
+            limit_type=LimitType.SECTOR_CONCENTRATION,
+            threshold=Decimal("0.15"),
+            severity=LimitSeverity.HARD,
+            scope="sector",
+        )
+        cash = CashLedger(initial_balance=Decimal("1000"))
+        lots = TaxLotLedger()
+        held_security = uuid4()
+        new_security = uuid4()
+        lots.acquire(
+            security_id=held_security,
+            acquisition_date=date.today(),
+            price=Decimal("100"),
+            quantity=Decimal("1"),
+        )
+        authority = RiskAuthority(
+            lots, cash, NAVCalculator(cash, lots), initial_limits=[limit]
+        )
+        order = OrderState(
+            order_id=uuid4(),
+            security_id=new_security,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            original_quantity=Decimal("1"),
+            remaining_quantity=Decimal("1"),
+            status=OrderStatus.SUBMITTED,
+            last_event_sequence=1,
+        )
+
+        auth = authority.authorize_order(
+            order,
+            Decimal("100"),
+            security_prices={
+                held_security: Decimal("100"),
+                new_security: Decimal("100"),
+            },
+            sector_by_security={new_security: "INDUSTRIALS"},
+        )
+
+        assert not auth.authorized
+        assert "sector classifications are missing" in auth.reason.lower()
+
     def test_sector_concentration_is_independently_enforced(self):
         """Same-sector holdings plus a new order cannot exceed the hard sector cap."""
         limit = RiskLimit(
