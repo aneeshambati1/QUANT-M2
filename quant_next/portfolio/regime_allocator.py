@@ -20,6 +20,7 @@ from quant_next.discovery.base import DiscoverySignal, SignalStrength
 from quant_next.market_state.aggregate import AggregateMarketState, MarketRegime
 from quant_next.portfolio.joint_optimizer import (
     JointPortfolioOptimizer, OptimizedAllocation, PortfolioOptimizationResult,
+    _deduplicate_instrument_candidates,
 )
 from quant_next.portfolio.adaptive_exit import ExitSignal
 from quant_next.portfolio.strategy_regime_router import (
@@ -285,9 +286,10 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
                 processed_exits.append(exit_signal)
                 seen_exit_ids.add(exit_signal.security_id)
 
-        scored = self._score_candidates_regime(
+        raw_scored = self._score_candidates_regime(
             routed_signals, prices, market_state, regime_cfg
         )
+        scored, duplicate_candidates = _deduplicate_instrument_candidates(raw_scored)
         cash_budget = max(
             Decimal("0"), self.available_cash - self.nav * cash_reserve
         )
@@ -397,6 +399,21 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
             )
             n_positions += 1
 
+        for duplicate in duplicate_candidates:
+            duplicate_signal = duplicate["signal"]
+            allocations.append(OptimizedAllocation(
+                signal_id=duplicate_signal.signal_id,
+                security_id=duplicate_signal.security_id,
+                symbol=duplicate["symbol"],
+                family_name=duplicate_signal.family_name,
+                target_weight=Decimal("0"),
+                target_quantity=0,
+                action="SKIP",
+                marginal_score=duplicate["score"],
+                expected_holding_days=duplicate["holding_days"],
+                estimated_cost_bps=Decimal("0"),
+                reason="Duplicate mechanism signal suppressed for same instrument",
+            ))
         allocations.sort(
             key=lambda allocation: (
                 allocation.security_id.hex,
@@ -409,7 +426,9 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
             self.available_cash - allocated_cash_with_costs
         ) / self.nav
         diagnostics = {
-            "n_candidates": len(scored),
+            "n_candidates": len(raw_scored),
+            "n_unique_candidates": len(scored),
+            "n_duplicate_signals_suppressed": len(duplicate_candidates),
             "n_signals_before_route": len(signals),
             "n_signals_after_route": len(routed_signals),
             "selected_strategy_family": route.family_name or "none",
