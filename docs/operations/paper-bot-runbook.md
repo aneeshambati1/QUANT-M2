@@ -24,6 +24,15 @@ is missing or expired, the workflow stops instead of silently creating a
 fresh account. Artifacts expire after 90 days and are a bounded paper-trial
 persistence mechanism, not long-term production storage.
 
+**Repository privacy prerequisite:** the workflow refuses to start a paper session
+unless the GitHub repository is private. The workflow persists the SQLite
+execution journal, runtime manifest and session reports as Actions artifacts.
+GitHub states that anyone with repository read access can download workflow
+artifacts, so a public repository would expose those files. Change repository
+visibility to private before paper use; do not treat artifact retention as an
+access-control mechanism. See the
+[GitHub artifact-access documentation](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts).
+
 `QUANT_MARKET_DATA_API_KEY` is a market-data credential only. It is not a
 broker credential and never enables real-money routing.
 
