@@ -329,7 +329,9 @@ committed WAL content is included without copying live WAL/SHM sidecars as
 stale files. Every archived file is checked by SHA-256 and size; SQLite
 archives also pass `PRAGMA integrity_check`.
 
-Create and verify an archive before a planned migration or after a
+Stop the paper bot first and use a quiescent state directory; do not create
+an archive while a session is writing orders, fills, accounting or manifest
+changes. Create and verify an archive before a planned migration or after a
 reconciled paper session:
 
 ~~~bash
