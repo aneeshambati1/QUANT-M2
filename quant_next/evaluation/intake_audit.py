@@ -90,7 +90,7 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("intake manifest must be valid UTF-8 JSON") from exc
-    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+    if not isinstance(payload, dict) or type(payload.get("schema_version")) is not int or payload.get("schema_version") != 1:
         raise ValueError("unsupported intake manifest schema_version; expected integer 1")
 
     experiment = payload.get("experiment")
@@ -122,6 +122,10 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
     for key in ("source_id", "path"):
         if not isinstance(calendar.get(key), str) or not calendar[key].strip() or calendar[key] == "REQUIRED":
             blockers.append(f"calendar.{key} is missing")
+    if calendar.get("source_id") not in approved_source_ids:
+        blockers.append("calendar.source_id has no reviewed backtest permission record")
+    if not isinstance(calendar.get("sha256"), str) or not _SHA256.fullmatch(calendar.get("sha256")):
+        blockers.append("calendar.sha256 must be a lowercase SHA-256 digest")
     if calendar.get("grade") != "verified_official":
         blockers.append("calendar.grade must be verified_official after reviewer verification")
     if calendar.get("sessions_complete_and_special_sessions_checked") is not True:
@@ -164,11 +168,24 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
         digest = permission.get("licence_document_sha256")
         if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
             blockers.append(f"{prefix}.licence_document_sha256 must be a lowercase SHA-256 digest")
+        _audit_artifact(permission.get("licence_document_path"), digest, f"{prefix}.licence_document", root, blockers, artifacts)
         for key in ("reviewed_at", "valid_from"):
             if not _aware_datetime(permission.get(key)):
                 blockers.append(f"{prefix}.{key} must be timezone-aware ISO-8601")
         if permission.get("valid_to") is not None and not _aware_datetime(permission.get("valid_to")):
             blockers.append(f"{prefix}.valid_to must be null or timezone-aware ISO-8601")
+        if (
+            isinstance(permission.get("source_id"), str)
+            and permission.get("source_id").strip()
+            and permission.get("permission_status") in {"research_only", "paper_allowed", "production_allowed"}
+            and isinstance(uses, list)
+            and "backtest" in uses
+            and isinstance(digest, str)
+            and _SHA256.fullmatch(digest)
+            and _aware_datetime(permission.get("reviewed_at"))
+            and _aware_datetime(permission.get("valid_from"))
+        ):
+            approved_source_ids.add(permission["source_id"])
 
     datasets = payload.get("datasets")
     if not isinstance(datasets, dict):
@@ -184,6 +201,8 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
         source_id = record.get("source_id")
         if not isinstance(source_id, str) or not source_id.strip() or source_id == "REQUIRED":
             blockers.append(f"datasets.{name}.source_id is missing")
+        elif source_id not in approved_source_ids:
+            blockers.append(f"datasets.{name}.source_id has no reviewed backtest permission record")
         _audit_artifact(record.get("path"), record.get("sha256"), f"datasets.{name}", root, blockers, artifacts)
         if name == "raw_eod_ohlcv":
             _audit_artifact(record.get("manifest"), record.get("manifest_sha256"), "datasets.raw_eod_ohlcv.manifest", root, blockers, artifacts)
