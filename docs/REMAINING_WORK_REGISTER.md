@@ -38,7 +38,11 @@ The current code-tested head `52595a01015c236148a3174dc7d6bfa25d6ca0ec` passed [
 | W11 | Operational reliability | Partial | `quant-m2-state-backup create/verify/restore` provides SHA-256 inventory, SQLite-consistent backup, archive verification and restore to a new directory only. It is not encryption or broker reconciliation. Still requires encrypted off-host storage, scheduled backups, a tested restore/reconciliation drill, feed monitoring, incident runbooks and prospective paper evidence. |
 | W12 | Bounded AI research | Partial | Filing/news archive with clocks and source spans, issuer/entity resolution, conflict handling, prompt/model provenance and verified advisory-only influence. |
 
-The security-master intake path now includes a permission-checked local CSV importer, full-batch transactional persistence and an as-of-date PIT universe export. These commands enforce structural/source-registry gates but do not make an operator-supplied file complete, legally usable, or independently verified. See `docs/operations/eod-data-ingestion.md` for schema and command examples.\n\nThe forecast service now includes `quant-m2-validate-horizons`, an independent per-horizon walk-forward orchestrator. Each horizon uses its own immutable matured-label dataset and split manifest; the summary inventories input/model/report hashes and explicitly grants no calibration approval, allocation eligibility, blending or promotion. See `docs/operations/multi-horizon-validation.md`.\n\n## Work that is already present
+The security-master intake path now includes a permission-checked local CSV importer, full-batch transactional persistence and an as-of-date PIT universe export. These commands enforce structural/source-registry gates but do not make an operator-supplied file complete, legally usable, or independently verified. See `docs/operations/eod-data-ingestion.md` for schema and command examples.
+
+The forecast service now includes `quant-m2-validate-horizons`, an independent per-horizon walk-forward orchestrator. Each horizon uses its own immutable matured-label dataset and split manifest; the summary inventories input/model/report hashes and explicitly grants no calibration approval, allocation eligibility, blending or promotion. See `docs/operations/multi-horizon-validation.md`.
+
+## Work that is already present
 
 The development branch contains substantial implementations that should be completed or validated, not casually replaced:
 
