@@ -1,6 +1,8 @@
 # NSE Data for Research request pack
 
-**Purpose:** prepare an application for NSE's strictly academic and non-commercial Data for Research programme. This is an application template, not approval or a licence.\n\n**Important use boundary:** this programme is not a shortcut to a commercial data licence. Do not submit this route or describe the study as exclusively non-commercial if the requested data, derived features, models or outputs are intended to support a paid service, client portfolio management, a commercial trading product or redistribution. In that case, disclose the complete intended use to NSE Data & Analytics and request a commercial agreement that explicitly covers automated ingestion, internal research/backtesting, derived-model use and any service to third parties. An academic research agreement must not be assumed to permit later commercial reuse.
+**Purpose:** prepare an application for NSE's strictly academic and non-commercial Data for Research programme. This is an application template, not approval or a licence.
+
+**Important use boundary:** this programme is not a shortcut to a commercial data licence. Do not submit this route or describe the study as exclusively non-commercial if the requested data, derived features, models or outputs are intended to support a paid service, client portfolio management, a commercial trading product or redistribution. In that case, disclose the complete intended use to NSE Data & Analytics and request a commercial agreement that explicitly covers automated ingestion, internal research/backtesting, derived-model use and any service to third parties. An academic research agreement must not be assumed to permit later commercial reuse.
 
 ## Official submission route
 
