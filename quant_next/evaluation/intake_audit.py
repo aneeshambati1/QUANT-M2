@@ -62,14 +62,20 @@ _REQUIRED_EXECUTION_TYPES = {
 }
 
 
-def _aware_datetime(value: Any) -> bool:
+def _parse_aware_datetime(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value.strip():
-        return False
+        return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
-        return False
-    return parsed.tzinfo is not None and parsed.utcoffset() is not None
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed
+
+
+def _aware_datetime(value: Any) -> bool:
+    return _parse_aware_datetime(value) is not None
 
 
 def _resolve_repo_path(raw_path: Any, root: Path, label: str) -> Path:
