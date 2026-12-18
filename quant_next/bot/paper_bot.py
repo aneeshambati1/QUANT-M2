@@ -67,6 +67,8 @@ class PaperMarketQuote:
     tick_size: Decimal
     market_restrictions: Optional[MarketExecutionRestrictions] = None
     average_daily_volume: Optional[Decimal] = None
+    bid_size: Optional[Decimal] = None
+    ask_size: Optional[Decimal] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.security_id, UUID):
@@ -116,6 +118,13 @@ class PaperMarketQuote:
             or self.average_daily_volume <= 0
         ):
             raise ValueError("average_daily_volume must be a positive finite Decimal or None")
+        for name, value in (("bid_size", self.bid_size), ("ask_size", self.ask_size)):
+            if value is not None and (
+                not isinstance(value, Decimal)
+                or not value.is_finite()
+                or value <= 0
+            ):
+                raise ValueError(f"{name} must be a positive finite Decimal or None")
         object.__setattr__(self, "symbol", self.symbol.strip().upper())
         object.__setattr__(self, "exchange", self.exchange.strip().upper())
 
