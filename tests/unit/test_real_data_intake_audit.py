@@ -315,3 +315,26 @@ def test_permission_evaluation_timestamp_is_required(tmp_path):
     report = audit_experiment_intake(manifest, tmp_path)
     assert report["status"] == "BLOCKED"
     assert any("permission_evaluation_at" in item for item in report["blockers"])
+
+
+def test_historical_universe_sha256_is_mandatory(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["historical_universe"].pop("sha256")
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("historical_universe.sha256" in item for item in report["blockers"])
+
+
+def test_permission_valid_to_must_not_precede_valid_from(tmp_path):
+    manifest = _valid_manifest(tmp_path)
+    payload = json.loads(manifest.read_text())
+    payload["source_permissions"][0]["valid_from"] = "2025-02-01T00:00:00Z"
+    payload["source_permissions"][0]["valid_to"] = "2025-01-01T00:00:00Z"
+    payload["experiment"]["permission_evaluation_at"] = "2024-12-15T00:00:00Z"
+    manifest.write_text(json.dumps(payload))
+    report = audit_experiment_intake(manifest, tmp_path)
+    assert report["status"] == "BLOCKED"
+    assert any("valid_from is after" in item for item in report["blockers"])
+    assert any("valid_to precedes" in item for item in report["blockers"])
