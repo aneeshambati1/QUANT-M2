@@ -96,6 +96,28 @@ def test_sector_neutral_ranker_is_deterministic_and_reproducible():
     assert [row.rank for row in first.scores] == list(range(1, 13))
 
 
+def test_tied_factor_scores_receive_identical_midrank_percentiles():
+    rows = _observations()
+    # Make every instrument identical across every active feature within its
+    # sector so all robust composite scores tie at zero.
+    tied = []
+    for row in rows:
+        features = {
+            name: _feature(row.instrument_id, name, 1)
+            for name in row.features
+        }
+        tied.append(PITFactorObservation(
+            row.instrument_id, row.symbol, row.sector, features, row.sector_evidence
+        ))
+    result = PITCrossSectionalFactorRanker(_config()).rank(
+        tied, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE,
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+    assert len({score.composite_score for score in result.scores}) == 1
+    assert len({score.percentile for score in result.scores}) == 1
+    assert result.scores[0].percentile == Decimal("0.5")
+
+
 def test_publicly_unavailable_feature_is_rejected():
     with pytest.raises(PITFactorInputRejected, match="not public"):
         PITCrossSectionalFactorRanker(_config()).rank(_observations(future=True), effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
