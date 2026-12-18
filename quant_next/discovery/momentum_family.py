@@ -15,6 +15,7 @@ from typing import List, Dict, Optional, Any, Tuple
 from uuid import UUID, uuid4
 import logging
 
+from quant_next.discovery.price_series import ordered_asof_prices
 from quant_next.discovery.base import (
     DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid,
     deterministic_signal_id,
@@ -90,17 +91,16 @@ class MomentumFamily(DiscoveryFamily):
         universe: set = market_data.get("universe", set())
 
         scores: Dict[str, float] = {}
-        for sym in universe:
+        for sym in sorted(universe):
             series = adj_prices.get(sym, [])
-            if len(series) < self.MIN_VALID_OBS:
-                continue
-            # Filter to [as_of - lookback - skip, as_of - skip]
             cutoff_end = as_of - timedelta(days=self.SKIP_DAYS)
             cutoff_start = as_of - timedelta(days=self.LOOKBACK_DAYS + self.SKIP_DAYS)
-            window = [(d, p) for d, p in series if cutoff_start <= d <= cutoff_end]
+            window = ordered_asof_prices(series, as_of=as_of, start=cutoff_start, end=cutoff_end)
             if len(window) < self.MIN_VALID_OBS:
                 continue
-            ret = float((window[-1][1] - window[0][1]) / window[0][1]) if window[0][1] > 0 else 0.0
+            ret = float((window[-1][1] - window[0][1]) / window[0][1])
+            # This is a long-only momentum family. A cross-section of losers
+            # must not turn its least-bad name into a momentum buy.
             # Trend consistency: fraction of positive-return months
             monthly_returns = []
             for i in range(12):
@@ -109,16 +109,19 @@ class MomentumFamily(DiscoveryFamily):
                     mr = float((window[idx][1] - window[idx - 21][1]) / window[idx - 21][1])
                     monthly_returns.append(mr)
             consistency = sum(1 for r in monthly_returns if r > 0) / max(len(monthly_returns), 1)
-            scores[sym] = ret if consistency >= self.CONSISTENCY_THRESHOLD else ret * 0.5
+            if ret <= 0:
+                continue
+            consistency_multiplier = min(1.0, consistency / self.CONSISTENCY_THRESHOLD)
+            scores[sym] = (ret * consistency_multiplier, consistency)
 
         if not scores:
             return []
 
         # Cross-sectional ranking
-        ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+        ranked = sorted(scores.items(), key=lambda x: (-x[1][0], x[0]))
         n = len(ranked)
         signals: List[DiscoverySignal] = []
-        for rank_idx, (sym, score) in enumerate(ranked):
+        for rank_idx, (sym, (score, consistency)) in enumerate(ranked):
             pctile = 1.0 - rank_idx / max(n, 1)
             if pctile < 0.60:
                 continue
@@ -141,7 +144,7 @@ class MomentumFamily(DiscoveryFamily):
                 signal_date=as_of,
                 signal_strength=strength,
                 thesis=f"12-1 momentum rank {pctile:.0%}",
-                supporting_evidence=[f"return={score:.4f}", f"consistency={pctile:.0%}"],
+                supporting_evidence=[f"return={score:.4f}", f"trend_consistency={consistency:.0%}", f"rank_pctile={pctile:.0%}"],
                 contradicting_evidence=[],
                 bear_case="Momentum reversal risk in regime change",
                 estimated_edge=None,
@@ -149,6 +152,6 @@ class MomentumFamily(DiscoveryFamily):
                 expected_horizon=horizon,
                 causal_source_type=CausalSourceType.PRICE_PATTERN,
                 causal_entity_id=sym,
-                raw_features={"momentum_score": score, "percentile": pctile},
+                raw_features={"momentum_score": score, "trend_consistency": consistency, "percentile": pctile},
             ))
         return signals
