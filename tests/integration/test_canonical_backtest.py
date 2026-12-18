@@ -478,6 +478,63 @@ def test_legacy_canonical_session_keeps_existing_unfiltered_forecast_path():
     assert session.strategy_route_manifest is None
 
 
+def test_canonical_backtest_keeps_cash_in_watch_only_volatility_regime(tmp_path):
+    from pathlib import Path
+
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1301)
+    session = _routed_session(
+        security_id,
+        day,
+        MarketRegime.HIGH_VOLATILITY,
+        (_strategy_signal(security_id, "volatility_timing", day),),
+    )
+    ledger = SQLiteTrialLedger(":memory:")
+    manifest = ExperimentManifest(
+        experiment_name="canonical-watch-only-regime-route",
+        code_version="test-commit-123",
+        data_snapshot_id="synthetic-fixture-v1",
+        hypothesis="Watch-only volatility timing must not open a directional position.",
+    )
+    manifest.config_hash = manifest.compute_hash()
+    config = PaperBotConfig(
+        scenario_count=4,
+        block_length=2,
+        minimum_history_sessions=8,
+        max_quote_age=timedelta(minutes=2),
+        max_forecast_age=timedelta(days=1),
+        max_panel_age=timedelta(days=1),
+        minimum_order_value=Decimal("0"),
+        max_participation_rate=Decimal("0.01"),
+        scenario_seed=17,
+    )
+    pre_registration = BacktestPreRegistration(
+        minimum_net_excess_return=Decimal("-0.99"),
+        maximum_drawdown=Decimal("1"),
+        trial_budget=6,
+        kill_rule="Stop on the preregistered excess-return or drawdown boundary.",
+    )
+    try:
+        report = CanonicalEngineBacktester(
+            trial_ledger=ledger,
+            bot_config=config,
+            execution_journal_dir=tmp_path / "journals",
+        ).run_grid(
+            (session,),
+            aum_levels=(Decimal("1000000"), Decimal("2000000")),
+            cost_multipliers=(Decimal("1"), Decimal("2"), Decimal("3")),
+            manifest=manifest,
+            pre_registration=pre_registration,
+        )
+        assert report.failures == ()
+        assert report.trial_count == 6
+        assert all(result.orders_submitted == 0 for result in report.results)
+        assert all(result.fills == 0 for result in report.results)
+        assert all(Path(result.execution_journal_ref).exists() for result in report.results)
+    finally:
+        ledger.close()
+
+
 def test_session_decision_hash_ignores_post_decision_archive_metadata():
     session = _runner_session(date(2025, 1, 10), UUID(int=202))
     later_archive_metadata = replace(
