@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from quant_next.bot.cli import load_paper_bot_config
 from quant_next.bot.input_bundle import PaperBundleError, parse_paper_cycle_bundle
@@ -117,7 +118,7 @@ def _session(raw: Any, index: int) -> CanonicalBacktestSession:
             )
         for quote in cycle.quotes:
             restrictions = quote.market_restrictions
-            if restrictions.trade_date != cycle.as_of.date():
+            if restrictions.trade_date != cycle.as_of.astimezone(ZoneInfo("Asia/Kolkata")).date():
                 raise HistoricalBacktestBundleError(
                     f"{label} market restrictions for {quote.symbol} have the wrong trade_date"
                 )
@@ -240,7 +241,10 @@ def load_historical_backtest_bundle(path: str | Path) -> tuple[dict, str]:
     if not isinstance(raw_sessions, list) or len(raw_sessions) < 2:
         raise HistoricalBacktestBundleError("sessions must contain at least two decision sessions")
     sessions = tuple(_session(row, i) for i, row in enumerate(raw_sessions))
-    decision_dates = tuple(row.decision_at.date() for row in sessions)
+    decision_dates = tuple(
+        row.decision_at.astimezone(ZoneInfo("Asia/Kolkata")).date()
+        for row in sessions
+    )
     if any(b <= a for a, b in zip(decision_dates, decision_dates[1:])):
         raise HistoricalBacktestBundleError("sessions must be strictly chronological with unique decision dates")
     calendar_idx = {day: index for index, day in enumerate(calendar_dates)}
