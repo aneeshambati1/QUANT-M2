@@ -252,8 +252,8 @@ def test_split_dates_must_use_canonical_iso_format(tmp_path, capsys):
     manifest = _manifest(tmp_path)
     split_path = tmp_path / "splits" / "horizon-21.json"
     splits = _splits()
-    # date.fromisoformat accepts the compact basic form; the persisted
-    # research contract deliberately requires YYYY-MM-DD.
+    # Some supported Python versions reject this form during parsing, while
+    # others parse it; either way, the persisted contract requires YYYY-MM-DD.
     splits[0]["evaluation_start"] = "20200201"
     _write_json(split_path, splits)
     output_dir = tmp_path / "non-canonical-date"
@@ -262,7 +262,9 @@ def test_split_dates_must_use_canonical_iso_format(tmp_path, capsys):
 
     assert rc == 2
     assert not output_dir.exists()
-    assert "canonical YYYY-MM-DD" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "evaluation_start" in error
+    assert "YYYY-MM-DD" in error
 
 
 def test_report_fold_dates_must_match_input_split_manifest(tmp_path, monkeypatch, capsys):
