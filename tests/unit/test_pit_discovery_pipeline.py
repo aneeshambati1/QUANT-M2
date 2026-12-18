@@ -1,0 +1,156 @@
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from quant_next.discovery.pit_pipeline import (
+    PITDiscoveryPipeline,
+    PITDiscoveryScanRejected,
+)
+from quant_next.discovery.volatility_timing_family import VolatilityTimingFamily
+from quant_next.truth.feature_engineering import PITAdjustedBar
+from quant_next.truth.pit_model import TemporalMode
+
+
+IST = ZoneInfo("Asia/Kolkata")
+SECURITY = UUID(int=9001)
+CUTOFF_TIME = time(16, 0)
+
+
+def _price_history(*, missing_index=None, uncertain_index=None):
+    start = date(2025, 1, 1)
+    rows = []
+    close = Decimal("100")
+    for index in range(130):
+        day = start + timedelta(days=index)
+        if index > 0:
+            # A high-volatility history followed by a compressed final month.
+            change = (
+                Decimal("1.01") if index % 2 else Decimal("0.99")
+            ) if index <= 109 else (
+                Decimal("1.0001") if index % 2 else Decimal("0.9999")
+            )
+            close *= change
+        if index == missing_index:
+            continue
+        session_at = datetime.combine(day, time(15, 30), tzinfo=IST)
+        rows.append(PITAdjustedBar(
+            instrument_id=SECURITY,
+            session_date=session_at,
+            adjusted_close=close,
+            traded_price=close,
+            volume=100_000,
+            currency="INR",
+            effective_at=session_at,
+            public_available_at=(
+                None if index == uncertain_index else session_at + timedelta(minutes=15)
+            ),
+            system_ingested_at=session_at + timedelta(minutes=20),
+            source_id="synthetic-fixture",
+            source_hash="a" * 64,
+            adjustment_basis_id="fixture-adjustment-v1",
+            availability_uncertain=index == uncertain_index,
+        ))
+    return start, rows
+
+
+def _scan(rows, *, mode=TemporalMode.HISTORICAL_PUBLIC):
+    start = rows[0].session_date.astimezone(IST).date()
+    end = date(2025, 1, 1) + timedelta(days=129)
+    sessions = tuple(start + timedelta(days=index) for index in range((end - start).days + 1))
+    return PITDiscoveryPipeline((VolatilityTimingFamily(),)).scan(
+        rows,
+        universe_ids=(SECURITY,),
+        symbol_by_security={SECURITY: "TEST"},
+        expected_sessions=sessions,
+        as_of=end,
+        knowledge_cutoff=datetime.combine(end, CUTOFF_TIME, tzinfo=IST),
+        mode=mode,
+    )
+
+
+def test_pit_pipeline_runs_existing_family_on_cutoff_eligible_bars():
+    _, rows = _price_history()
+    result = _scan(rows)
+
+    assert result.report.eligible_instrument_count == 1
+    assert result.report.eligible_bar_count == 130
+    assert result.report.family_signal_counts == (("volatility_timing", 1),)
+    assert len(result.signals) == 1
+    assert result.signals[0].family_name == "volatility_timing"
+    assert result.signals[0].signal_date == result.report.as_of
+    assert result.report.input_sha256 == result.report.input_sha256
+    assert result.report.signals_sha256 == result.report.signals_sha256
+    assert result.source_ref.endswith(result.report.input_sha256)
+
+
+def test_future_bars_do_not_change_the_point_in_time_discovery_hash():
+    _, rows = _price_history()
+    original = _scan(rows)
+    future_day = original.report.as_of + timedelta(days=1)
+    future_at = datetime.combine(future_day, time(15, 30), tzinfo=IST)
+    future = PITAdjustedBar(
+        instrument_id=SECURITY,
+        session_date=future_at,
+        adjusted_close=Decimal("999"),
+        traded_price=Decimal("999"),
+        volume=100_000,
+        currency="INR",
+        effective_at=future_at,
+        public_available_at=future_at + timedelta(minutes=15),
+        system_ingested_at=future_at + timedelta(minutes=20),
+        source_id="future-fixture",
+        source_hash="b" * 64,
+        adjustment_basis_id="fixture-adjustment-v1",
+    )
+    appended = _scan([*rows, future])
+    assert appended.report.input_sha256 == original.report.input_sha256
+    assert appended.report.signals_sha256 == original.report.signals_sha256
+    assert appended.report.excluded_future_session == 1
+
+
+def test_historically_uncertain_bar_is_excluded_and_breaks_contiguous_history():
+    _, rows = _price_history(uncertain_index=10)
+    with pytest.raises(PITDiscoveryScanRejected, match="no universe instruments"):
+        _scan(rows)
+
+
+def test_missing_exchange_session_excludes_instrument_instead_of_stretching_lookback():
+    _, rows = _price_history(missing_index=10)
+    with pytest.raises(PITDiscoveryScanRejected, match="no universe instruments"):
+        _scan(rows)
+
+
+def test_duplicate_cutoff_eligible_bars_fail_closed():
+    _, rows = _price_history()
+    duplicate = rows[20]
+    with pytest.raises(PITDiscoveryScanRejected, match="ambiguous duplicate"):
+        _scan([*rows, duplicate])
+
+
+def test_system_replay_uses_ingestion_clock_not_public_clock():
+    _, rows = _price_history(uncertain_index=10)
+    # The feature was unavailable under the historical-public clock but was
+    # present in the system's replay archive by the chosen system cutoff.
+    result = _scan(rows, mode=TemporalMode.SYSTEM_REPLAY)
+    assert result.report.eligible_instrument_count == 1
+    assert result.report.eligible_bar_count == 130
+
+
+def test_universe_symbol_map_must_be_exact_and_unambiguous():
+    _, rows = _price_history()
+    pipeline = PITDiscoveryPipeline((VolatilityTimingFamily(),))
+    end = date(2025, 1, 1) + timedelta(days=129)
+    sessions = tuple(date(2025, 1, 1) + timedelta(days=i) for i in range(130))
+    with pytest.raises(ValueError, match="every and only PIT universe"):
+        pipeline.scan(
+            rows,
+            universe_ids=(SECURITY,),
+            symbol_by_security={},
+            expected_sessions=sessions,
+            as_of=end,
+            knowledge_cutoff=datetime.combine(end, CUTOFF_TIME, tzinfo=IST),
+            mode=TemporalMode.HISTORICAL_PUBLIC,
+        )
