@@ -1570,3 +1570,176 @@ def test_ingest_sector_classifications_creates_pit_issuer_sector_revisions(tmp_p
         ).fetchone()[0] == 1
     finally:
         store.close()
+
+
+def _prepare_market_input_enrichment_store(store_dir, *, include_restriction=True):
+    from uuid import uuid4
+
+    decision_time = datetime(2026, 12, 17, 15, 30, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    store = PersistentPITStore(store_dir)
+    security_source = "fixture:enrich-security-master"
+    sector_source = "fixture:enrich-sector"
+    restriction_source = "fixture:enrich-restrictions"
+    _register_backtest_source(store, security_source, "security_master")
+    _register_backtest_source(store, sector_source, "sector_classification")
+    _register_backtest_source(store, restriction_source, "market_restrictions")
+
+    instrument_id = uuid4()
+    master = PITSecurityMaster(store)
+    master.register_security(
+        exchange="NSE",
+        symbol="ENRICHTEST",
+        effective_from=date(2020, 1, 1),
+        public_available_at=datetime(2020, 1, 1, 9, 0, tzinfo=timezone.utc),
+        source_id=security_source,
+        instrument_id=str(instrument_id),
+        issuer_id="ISSUER-ENRICH-1",
+        listing_date=date(2020, 1, 1),
+        system_ingested_at=datetime(2024, 12, 20, 9, 0, tzinfo=timezone.utc),
+        source_hash=sha256(b"enrichment security master").hexdigest(),
+        availability_uncertain=False,
+    )
+    master.register_issuer(
+        issuer_id="ISSUER-ENRICH-1",
+        legal_name="Synthetic Enrichment Issuer",
+        effective_from=date(2020, 1, 1),
+        public_available_at=datetime(2026, 12, 17, 9, 0, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+        source_id=sector_source,
+        sector="Information Technology",
+        system_ingested_at=datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc),
+        source_hash=sha256(b"enrichment issuer sector").hexdigest(),
+        availability_uncertain=False,
+    )
+    store.close()
+
+    if include_restriction:
+        restrictions_csv = store_dir.parent / "enrichment-restrictions.csv"
+        restrictions_csv.write_text(
+            "instrument_id,trade_date,market_status,buy_allowed,sell_allowed,source_ref,"
+            "public_available_at,system_ingested_at,lower_price_band,upper_price_band,"
+            "auction_only,surveillance_code\\n"
+            f"{instrument_id},2026-12-17,OPEN,true,true,exchange:circular-enrich,"
+            "2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30,90,110,false,NONE\\n",
+            encoding="utf-8",
+        )
+        rc = main([
+            "ingest-market-restrictions",
+            "--store-dir", str(store_dir),
+            "--exchange", "NSE",
+            "--restrictions-csv", str(restrictions_csv),
+            "--source-id", restriction_source,
+            "--start-date", "2026-12-17",
+            "--end-date", "2026-12-17",
+            "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+            "--use", "backtest",
+            "--confirm-authorized-use",
+            "--output", str(store_dir.parent / "restriction-import.json"),
+        ])
+        assert rc == 0
+    return instrument_id, decision_time, security_source, sector_source, restriction_source
+
+
+def test_enrich_pit_market_input_attaches_decision_time_restrictions_and_issuer_sector(tmp_path, monkeypatch):
+    from quant_next.bot import input_bundle
+
+    store_dir = tmp_path / "pit"
+    instrument_id, decision_time, _, _, _ = _prepare_market_input_enrichment_store(store_dir)
+    # Isolate the evidence-enrichment behavior from unrelated quote, return-panel
+    # and forecast fixture construction; the canonical bundle parser has its
+    # own independent coverage and schema tests.
+    monkeypatch.setattr(input_bundle, "parse_paper_cycle_bundle", lambda value: value)
+
+    input_file = tmp_path / "market-input.json"
+    input_file.write_text(json.dumps({
+        "schema_version": 1,
+        "operation": "paper_session_market_inputs",
+        "exchange": "NSE",
+        "paper_cycle": {
+            "exchange": "NSE",
+            "as_of": decision_time.isoformat(),
+            "quotes": [{
+                "security_id": str(instrument_id),
+                "symbol": "ENRICHTEST",
+                "exchange": "NSE",
+            }],
+        },
+        "backtest_metadata": {"fixture": "synthetic-test-only"},
+    }), encoding="utf-8")
+    output_file = tmp_path / "market-input-enriched.json"
+
+    rc = main([
+        "enrich-pit-market-input",
+        "--store-dir", str(store_dir),
+        "--market-input", str(input_file),
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--output", str(output_file),
+    ])
+
+    assert rc == 0
+    assert input_file.read_text(encoding="utf-8").find('"market_restrictions"') == -1
+    enriched = json.loads(output_file.read_text(encoding="utf-8"))
+    quote = enriched["paper_cycle"]["quotes"][0]
+    assert quote["market_restrictions"]["market_status"] == "OPEN"
+    assert quote["market_restrictions"]["buy_allowed"] is True
+    assert quote["market_restrictions"]["source_ref"] == "exchange:circular-enrich"
+    assert quote["market_restrictions"]["upper_price_band"] == "110"
+    assert enriched["paper_cycle"]["sectors"] == {
+        str(instrument_id): "Information Technology"
+    }
+    provenance = enriched["backtest_metadata"]["pit_enrichment"]
+    assert provenance["status"] == "ENRICHED_REQUIRES_QUOTES_RETURN_PANEL_BENCHMARK_TAX_AND_COVERAGE_REVIEW"
+    assert provenance["restriction_snapshot_count"] == 1
+    assert provenance["sector_classification_count"] == 1
+    assert len(provenance["permission_revision_ids"]) == 3
+    assert len(provenance["source_hashes"]) == 3
+    assert input_file.read_text(encoding="utf-8").find('"market_restrictions"') == -1
+
+    # The enrichment command never overwrites an existing output file.
+    existing_bytes = output_file.read_bytes()
+    assert main([
+        "enrich-pit-market-input",
+        "--store-dir", str(store_dir),
+        "--market-input", str(input_file),
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--output", str(output_file),
+    ]) == 2
+    assert output_file.read_bytes() == existing_bytes
+
+
+def test_enrich_pit_market_input_fails_closed_when_restriction_session_is_missing(tmp_path, monkeypatch):
+    from quant_next.bot import input_bundle
+
+    store_dir = tmp_path / "pit"
+    instrument_id, decision_time, _, _, _ = _prepare_market_input_enrichment_store(
+        store_dir, include_restriction=False
+    )
+    monkeypatch.setattr(input_bundle, "parse_paper_cycle_bundle", lambda value: value)
+    input_file = tmp_path / "market-input.json"
+    input_file.write_text(json.dumps({
+        "schema_version": 1,
+        "operation": "paper_session_market_inputs",
+        "exchange": "NSE",
+        "paper_cycle": {
+            "exchange": "NSE",
+            "as_of": decision_time.isoformat(),
+            "quotes": [{
+                "security_id": str(instrument_id),
+                "symbol": "ENRICHTEST",
+                "exchange": "NSE",
+            }],
+        },
+    }), encoding="utf-8")
+    output_file = tmp_path / "must-not-exist.json"
+
+    rc = main([
+        "enrich-pit-market-input",
+        "--store-dir", str(store_dir),
+        "--market-input", str(input_file),
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--output", str(output_file),
+    ])
+    assert rc == 2
+    assert not output_file.exists()
