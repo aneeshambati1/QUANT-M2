@@ -107,11 +107,42 @@ def default_factor_groups() -> tuple[FactorGroupSpec, ...]:
 
 
 @dataclass(frozen=True)
+class PITSectorClassification:
+    """Effective-dated, source-attributed sector assignment for neutralization."""
+
+    sector: str
+    effective_at: datetime
+    public_available_at: datetime | None
+    system_ingested_at: datetime
+    source_id: str
+    source_hash: str
+    revision_id: str
+    availability_uncertain: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.sector, str) or not self.sector.strip():
+            raise ValueError("sector classification must be non-empty")
+        _aware("sector effective_at", self.effective_at)
+        _aware("sector system_ingested_at", self.system_ingested_at)
+        if self.public_available_at is not None:
+            _aware("sector public_available_at", self.public_available_at)
+        for name, value in (("source_id", self.source_id), ("revision_id", self.revision_id)):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"sector {name} must be non-empty")
+        if (not isinstance(self.source_hash, str) or len(self.source_hash) != _SHA256_LENGTH
+                or any(char not in "0123456789abcdef" for char in self.source_hash)):
+            raise ValueError("sector source_hash must be lowercase SHA-256")
+        if not isinstance(self.availability_uncertain, bool):
+            raise TypeError("sector availability_uncertain must be a boolean")
+
+
+@dataclass(frozen=True)
 class PITFactorObservation:
     instrument_id: UUID
     symbol: str
     sector: str
     features: Mapping[str, PITFeatureValue]
+    sector_evidence: PITSectorClassification | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.instrument_id, UUID):
@@ -141,6 +172,11 @@ class PITFactorObservation:
             copied[name] = value
         if len({v.feature_version for v in copied.values()}) != 1 or len({v.input_snapshot_id for v in copied.values()}) != 1:
             raise ValueError("all features for a security must share one version and input snapshot")
+        if self.sector_evidence is not None:
+            if not isinstance(self.sector_evidence, PITSectorClassification):
+                raise TypeError("sector_evidence must be a PITSectorClassification or None")
+            if self.sector != self.sector_evidence.sector:
+                raise ValueError("sector name does not match the PIT sector evidence")
         object.__setattr__(self, "features", MappingProxyType(copied))
 
 
@@ -244,7 +280,7 @@ class PITCrossSectionalFactorRanker:
         if len(ids) != len(set(ids)) or len(symbols) != len(set(symbols)):
             raise PITFactorInputRejected("duplicate instrument IDs or symbols are not allowed")
         self._validate_feature_clocks(rows, effective_cutoff, knowledge_cutoff, mode)
-        snapshot = self._snapshot_digest(rows, effective_cutoff, knowledge_cutoff, mode)
+        snapshot = self._snapshot_digest(rows, effective_cutoff, knowledge_cutoff, mode, self.config)
 
         by_id = {row.instrument_id: row for row in rows}
         group_scores_by_id: dict[UUID, dict[str, Decimal]] = {row.instrument_id: {} for row in rows}
@@ -310,7 +346,10 @@ class PITCrossSectionalFactorRanker:
         output: list[PITFactorScore] = []
         for index, (row, composite, group_values) in enumerate(ordered, start=1):
             percentile = Decimal(count - index) / Decimal(count - 1) if count > 1 else _ONE
-            revisions = tuple(sorted(value.revision_id for value in row.features.values() if value.feature_name in active_features))
+            revision_set = {value.revision_id for value in row.features.values() if value.feature_name in active_features}
+            if row.sector_evidence is not None:
+                revision_set.add(row.sector_evidence.revision_id)
+            revisions = tuple(sorted(revision_set))
             snapshot_id = next(iter(row.features.values())).input_snapshot_id
             output.append(PITFactorScore(row.instrument_id, row.symbol, row.sector, index, percentile, composite, tuple(sorted(group_values.items())), len(group_values), revisions, snapshot_id))
 
@@ -331,6 +370,19 @@ class PITCrossSectionalFactorRanker:
 
     def _validate_feature_clocks(self, rows, effective_cutoff, knowledge_cutoff, mode):
         for row in rows:
+            if self.config.neutralization == "sector" and row.sector_evidence is None:
+                raise PITFactorInputRejected(f"{row.symbol} lacks PIT sector classification evidence")
+            sector = row.sector_evidence
+            if sector is not None:
+                if sector.effective_at > effective_cutoff:
+                    raise PITFactorInputRejected(f"{row.symbol} sector classification is effective after the decision cutoff")
+                if sector.availability_uncertain:
+                    raise PITFactorInputRejected(f"{row.symbol} sector classification has uncertain availability")
+                if mode is TemporalMode.HISTORICAL_PUBLIC:
+                    if sector.public_available_at is None or sector.public_available_at > knowledge_cutoff:
+                        raise PITFactorInputRejected(f"{row.symbol} sector classification was not public by the knowledge cutoff")
+                elif mode is TemporalMode.SYSTEM_REPLAY and sector.system_ingested_at > knowledge_cutoff:
+                    raise PITFactorInputRejected(f"{row.symbol} sector classification was not ingested by the system cutoff")
             for name, feature in row.features.items():
                 _aware(f"{row.symbol}.{name}.effective_at", feature.effective_at)
                 _aware(f"{row.symbol}.{name}.system_ingested_at", feature.system_ingested_at)
@@ -377,16 +429,42 @@ class PITCrossSectionalFactorRanker:
         return output
 
     @staticmethod
-    def _snapshot_digest(rows, effective_cutoff, knowledge_cutoff, mode) -> str:
+    def _snapshot_digest(rows, effective_cutoff, knowledge_cutoff, mode, config) -> str:
         payload = {
             "effective_cutoff": effective_cutoff.isoformat(),
             "knowledge_cutoff": knowledge_cutoff.isoformat(),
             "mode": mode.value,
+            "config": {
+                "neutralization": config.neutralization,
+                "minimum_cross_section": config.minimum_cross_section,
+                "minimum_sector_members": config.minimum_sector_members,
+                "minimum_active_groups": config.minimum_active_groups,
+                "minimum_feature_coverage": str(config.minimum_feature_coverage),
+                "robust_z_clip": str(config.robust_z_clip),
+                "groups": [
+                    {"name": group.name, "weight": str(group.weight),
+                     "minimum_features": group.minimum_features,
+                     "features": [{"name": feature.name, "direction": feature.direction,
+                                   "weight": str(feature.weight)} for feature in group.features]}
+                    for group in config.groups
+                ],
+            },
             "observations": [
                 {
                     "instrument_id": str(row.instrument_id),
                     "symbol": row.symbol,
                     "sector": row.sector,
+                    "sector_evidence": (
+                        {
+                            "effective_at": row.sector_evidence.effective_at.isoformat(),
+                            "public_available_at": row.sector_evidence.public_available_at.isoformat() if row.sector_evidence.public_available_at else None,
+                            "system_ingested_at": row.sector_evidence.system_ingested_at.isoformat(),
+                            "source_id": row.sector_evidence.source_id,
+                            "source_hash": row.sector_evidence.source_hash,
+                            "revision_id": row.sector_evidence.revision_id,
+                            "availability_uncertain": row.sector_evidence.availability_uncertain,
+                        } if row.sector_evidence else None
+                    ),
                     "features": {
                         name: {
                             "value": str(value.value),
