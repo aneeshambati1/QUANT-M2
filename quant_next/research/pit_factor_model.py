@@ -25,6 +25,7 @@ _ROBUST_NORMAL_SCALE = Decimal("0.6744897501960817")
 _DEFAULT_CLIP = Decimal("3")
 _SHA256_LENGTH = 64
 _FEATURE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,99}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _aware(name: str, value: datetime) -> None:
@@ -128,9 +129,10 @@ class PITSectorClassification:
         _aware("sector system_ingested_at", self.system_ingested_at)
         if self.public_available_at is not None:
             _aware("sector public_available_at", self.public_available_at)
-        for name, value in (("source_id", self.source_id), ("revision_id", self.revision_id)):
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"sector {name} must be non-empty")
+        if not isinstance(self.source_id, str) or not self.source_id.strip():
+            raise ValueError("sector source_id must be non-empty")
+        if not isinstance(self.revision_id, str) or not _SHA256_RE.fullmatch(self.revision_id):
+            raise ValueError("sector revision_id must be lowercase SHA-256")
         if (not isinstance(self.source_hash, str) or len(self.source_hash) != _SHA256_LENGTH
                 or any(char not in "0123456789abcdef" for char in self.source_hash)):
             raise ValueError("sector source_hash must be lowercase SHA-256")
@@ -167,8 +169,8 @@ class PITFactorObservation:
                 raise ValueError("feature instrument_id does not match its observation")
             if not value.feature_version or not value.input_snapshot_id:
                 raise ValueError("PIT feature version and input snapshot are required")
-            if not isinstance(value.revision_id, str) or len(value.revision_id) != _SHA256_LENGTH:
-                raise ValueError("PIT feature revision_id must be a SHA-256 identifier")
+            if not isinstance(value.revision_id, str) or not _SHA256_RE.fullmatch(value.revision_id):
+                raise ValueError("PIT feature revision_id must be lowercase SHA-256")
             if not isinstance(value.source_hash, str) or len(value.source_hash) != _SHA256_LENGTH or any(c not in "0123456789abcdef" for c in value.source_hash):
                 raise ValueError("PIT feature source_hash must be lowercase SHA-256")
             copied[name] = value
@@ -421,7 +423,6 @@ class PITCrossSectionalFactorRanker:
             raise ValueError("factor result input snapshot digest is invalid")
 
         revision_ids: list[str] = []
-        active_names = set(result.report.active_features)
         for score in result.scores:
             observation = by_id[score.instrument_id]
             used_features = [
