@@ -59,6 +59,8 @@ which remain the final order veto.
 
 - The market-state date must equal the optimizer's decision date.
 - A state whose `data_quality_flag` is not `ok` cannot activate entries.
+- At least 20 securities must contribute to the aggregate cross-section, even
+  when an upstream object has been incorrectly labelled `ok`.
 - `INSUFFICIENT_DATA`, a missing state and an unmapped regime all return the
   same hold-only fallback.
 - The router does not infer a market state from future data or treat missing
