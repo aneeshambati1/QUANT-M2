@@ -1,9 +1,9 @@
 # QUANT-M2 completion plan
 
 **Status:** approved for phased implementation on 16 December 2026; each phase remains gated by its acceptance criteria.  
-**Repository review:** 17 December 2026.  
-**Latest code-tested application head observed:** f0b9a9bf4bb54ca218c76cc6ce67a12dd2099e53.  
-**Latest full regression evidence observed:** 1,654 passed, 1 skipped; critical risk/execution CI 87 passed (push run `50101620536`, pull-request run `50101635925`).
+**Repository review:** 18 December 2026.  
+**Latest code-tested application head observed:** d06738f36ad1f713a08b5269bca6d15a7d917242.  
+**Latest full regression evidence observed:** 2,019 passed; critical risk/execution CI 88 passed (exact-head push run `50292527795`, 18 December 2026).
 **Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
 
 This plan turns the target architecture into an ordered programme. It separates
@@ -12,11 +12,13 @@ operations. It does not assume every existing module should be expanded;
 some legacy paths should be retired after migration. The system remains
 research/paper-only throughout this plan.
 
-## 0.1 Current implementation snapshot — 17 December 2026
+## 0.1 Current implementation snapshot — 18 December 2026
 
 This is the current verified state, not a declaration that the target programme
 is complete. The latest application-code head has a green full suite and
-critical-safety suite. Historical NAV now fails closed whenever its valuation
+critical-safety suite. The green run is software regression evidence; it is
+not evidence of real-data coverage, forecast calibration on a licensed
+historical sample, strategy profitability or live readiness. Historical NAV now fails closed whenever its valuation
 date differs from the ledger clock without explicit point-in-time position
 quantities; paper, risk and daily-MTM paths pass current-session quantities.
 Paper NAV never substitutes cash-only NAV after a valuation exception. Daily MTM rejects duplicate/backdated session valuations, and paper valuation marks cannot move backwards. Forecast
