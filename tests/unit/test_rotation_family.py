@@ -42,6 +42,14 @@ class TestRotationSignals:
         assert len(sigs) >= 1
         assert all(s.raw_features["sector"] == "TECH" for s in sigs)
 
+    def test_single_name_sector_is_excluded_from_rotation(self):
+        prices = {f"S{i}": _series(AS_OF, 90, "up" if i == 0 else "down") for i in range(4)}
+        sectors = {"S0": "SINGLE", "S1": "ENERGY", "S2": "ENERGY", "S3": "ENERGY"}
+        md = {"adjusted_prices": prices, "universe": set(prices), "sector_map": sectors}
+        sigs = RotationFamily().scan(_with_test_instrument_ids(md), {}, AS_OF)
+        assert all(signal.raw_features["sector"] != "SINGLE" for signal in sigs)
+
+
     def test_no_sector_map_returns_empty(self):
         prices = {"A": _series(AS_OF)}
         md = {"adjusted_prices": prices, "universe": {"A"}, "sector_map": {}}
