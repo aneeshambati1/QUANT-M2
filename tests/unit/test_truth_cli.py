@@ -2100,16 +2100,16 @@ def test_enrich_pit_market_input_attaches_return_panel_and_both_benchmarks_with_
     )
     returns_file = tmp_path / "asset-returns.csv"
     returns_file.write_text(
-        "session_date,instrument_id,simple_return,public_available_at,vendor_available_at,source_ref\\n"
-        f"2026-12-16,{instrument_id},0.02,2026-12-16T14:00:00+05:30,2026-12-16T14:01:00+05:30,asset:return:16\\n"
-        f"2026-12-17,{instrument_id},0.03,2026-12-17T14:00:00+05:30,2026-12-17T14:01:00+05:30,asset:return:17\\n",
+        "session_date,instrument_id,simple_return,public_available_at,vendor_available_at,source_ref\n"
+        f"2026-12-16,{instrument_id},0.02,2026-12-16T14:00:00+05:30,2026-12-16T14:01:00+05:30,asset:return:16\n"
+        f"2026-12-17,{instrument_id},0.03,2026-12-17T14:00:00+05:30,2026-12-17T14:01:00+05:30,asset:return:17\n",
         encoding="utf-8",
     )
     cash_file = tmp_path / "cash-returns.csv"
     cash_file.write_text(
-        "session_date,cash_return,public_available_at,vendor_available_at,source_ref\\n"
-        "2026-12-16,0.0001,2026-12-16T14:00:00+05:30,2026-12-16T14:01:00+05:30,cash:16\\n"
-        "2026-12-17,0.0001,2026-12-17T14:00:00+05:30,2026-12-17T14:01:00+05:30,cash:17\\n",
+        "session_date,cash_return,public_available_at,vendor_available_at,source_ref\n"
+        "2026-12-16,0.0001,2026-12-16T14:00:00+05:30,2026-12-16T14:01:00+05:30,cash:16\n"
+        "2026-12-17,0.0001,2026-12-17T14:00:00+05:30,2026-12-17T14:01:00+05:30,cash:17\n",
         encoding="utf-8",
     )
     return_panel_file = tmp_path / "return-panel.json"
@@ -2158,11 +2158,11 @@ def test_enrich_pit_market_input_attaches_return_panel_and_both_benchmarks_with_
         benchmark_file = tmp_path / filename
         benchmark_file.write_text(
             "session_date,benchmark_level,previous_session_date,previous_benchmark_level,"
-            "public_available_at,vendor_available_at,source_ref\\n"
+            "public_available_at,vendor_available_at,source_ref\n"
             f"2026-12-16,{first_level},2026-12-15,{first_previous},"
-            "2026-12-16T15:00:00+05:30,2026-12-16T15:01:00+05:30,benchmark:16\\n"
+            "2026-12-16T15:00:00+05:30,2026-12-16T15:01:00+05:30,benchmark:16\n"
             f"2026-12-17,{second_level},2026-12-16,{second_previous},"
-            "2026-12-17T15:00:00+05:30,2026-12-17T15:01:00+05:30,benchmark:17\\n",
+            "2026-12-17T15:00:00+05:30,2026-12-17T15:01:00+05:30,benchmark:17\n",
             encoding="utf-8",
         )
         assert main([
