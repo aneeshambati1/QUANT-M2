@@ -62,6 +62,14 @@ Questions to ask NSE Data & Analytics in writing:
 
 Do not assume that a technical product specification is automatically included in a different student/researcher tariff line. Obtain an itemized written quote and scope.
 
+### 1.3 NSE corporate data and EOD corporate announcements
+
+Official page: [NSE Paid Corporate Data](https://www.nseindia.in/static/market-data/corporate-data-subscription)
+
+The page inspected on 18 December 2026 (updated 11 June 2026) lists a Corporate Data product covering company fundamentals, corporate announcements and shareholding pattern, with published fees of INR 10,60,000 domestic / USD 17,500 international. It separately lists an EOD Corporate Announcement product delivered by SFTP after 8:00 PM IST, with published annual fees of INR 5,00,000 domestic / USD 8,000 international.
+
+Treat these as distinct products. Ask for the exact retrospective date range, correction policy, filing-publication timestamp semantics, delisted issuer coverage, machine-readable formats, storage/retention rights and permitted internal research/backtest/paper use. Do not infer that the EOD product contains the full historic financial statement panel or filing clocks required for PIT fundamental features.
+
 ### 1.3 NSE Indices / benchmark TRI
 
 Official page: [NSE Indices historical data](https://www.niftyindices.com/reports/historical-data)
@@ -108,6 +116,14 @@ The BSE page links the data-seeking request form for research/analysis and the t
 The tariff link inspected is dated **February 2025**. Treat it as an older reference only and request the current price and product scope in writing. Do not quote its prices as current.
 
 BSE lists business-enquiry contact `datafeed.sales@bseindia.com` and technical/operations contact `datafeed@bseindia.com` on the official product page. Confirm current contact details before sending a request.
+
+### 2.3 BSE Self Data Feed portal
+
+Official portal: [BSE Self Data Feed](https://marketdata.bseindia.com/)
+
+The portal currently describes a direct API/data-delivery route for equity, equity derivatives, corporate data, index OHLC and delayed data. Its stated onboarding sequence is registration, KYC, plan selection, pricing/agreement and payment. Selected feeds advertise limited free-trial access.
+
+This is a registered data subscription channel, not an unrestricted public endpoint. Request test credentials, schema/manuals, complete sample files, historical backfill coverage, correction and revision semantics, rate limits, price-band/surveillance fields, corporate action and issuer filing coverage, and explicit backtest/paper-use rights. No account has been registered and no trial has been activated by this repository work. The February 2025 BSE tariff linked elsewhere in this catalogue is not a current quote.
 
 ## 3. Structured NSE/BSE web APIs discovered through Firecrawl
 
