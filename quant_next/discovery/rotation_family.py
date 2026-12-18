@@ -15,7 +15,9 @@ from decimal import Decimal
 from typing import List, Dict, Any, Tuple
 from uuid import UUID, uuid4
 import logging
+from statistics import median
 
+from quant_next.discovery.price_series import ordered_asof_prices
 from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid, deterministic_signal_id
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismHorizon, DataRequirement, FailureCondition,
@@ -30,6 +32,7 @@ class RotationFamily(DiscoveryFamily):
     MIN_VALID_OBS = 40
     TOP_SECTOR_PCTILE = 0.30
     STRONG_THRESHOLD = 0.15
+    MIN_SECTOR_CONSTITUENTS = 3
 
     @property
     def family_name(self) -> str:
@@ -80,25 +83,30 @@ class RotationFamily(DiscoveryFamily):
             return []
 
         stock_returns: Dict[str, float] = {}
-        for sym in universe:
+        for sym in sorted(universe):
             series = adj_prices.get(sym, [])
             cutoff_start = as_of - timedelta(days=self.LOOKBACK_DAYS + 10)
-            window = [(d, p) for d, p in series if cutoff_start <= d <= as_of]
+            window = ordered_asof_prices(series, as_of=as_of, start=cutoff_start, end=as_of)
             if len(window) < self.MIN_VALID_OBS:
                 continue
-            ret = float((window[-1][1] - window[0][1]) / window[0][1]) if window[0][1] > 0 else 0.0
+            ret = float((window[-1][1] - window[0][1]) / window[0][1])
             stock_returns[sym] = ret
 
         if not stock_returns:
             return []
 
         sector_rets: Dict[str, List[float]] = {}
-        for sym, ret in stock_returns.items():
+        sector_rank = {sector: index for index, (sector, _) in enumerate(ranked_sectors)}
+        for sym, ret in sorted(stock_returns.items()):
             sec = sector_map.get(sym)
             if sec:
                 sector_rets.setdefault(sec, []).append(ret)
 
-        sector_avg = {s: sum(rs)/len(rs) for s, rs in sector_rets.items() if rs}
+        sector_avg = {
+            sector: median(returns)
+            for sector, returns in sector_rets.items()
+            if len(returns) >= self.MIN_SECTOR_CONSTITUENTS
+        }
         if not sector_avg:
             return []
 
@@ -112,7 +120,7 @@ class RotationFamily(DiscoveryFamily):
             sec = sector_map.get(sym)
             if sec not in strong_sectors:
                 continue
-            sec_rank_pctile = next(i/n_sec for i, (s, _) in enumerate(ranked_sectors) if s == sec)
+            sec_rank_pctile = sector_rank[sec] / n_sec
             strength = SignalStrength.STRONG if sec_rank_pctile < self.STRONG_THRESHOLD else SignalStrength.MODERATE
 
             instrument_uuid = resolve_instrument_uuid(market_data, sym)
