@@ -280,3 +280,53 @@ corporate-action factors, public/ingestion timestamps, licensed source rights,
 quality exceptions, sector taxonomy and tax estimates. Only an independently
 trained and chronologically calibrated forecast can satisfy the paper-bot
 forecast gate. Unknown or incomplete evidence must remain ineligible.
+
+## PIT market restrictions and sector classifications
+
+### Normalized per-instrument/session restrictions
+
+The paper broker already has a fail-closed `MarketExecutionRestrictions` contract, but an execution restriction is not inferred from an ASM/GSM/ESM label. A vendor adapter or independent reviewer must translate the applicable exchange circular into explicit `market_status`, `buy_allowed` and `sell_allowed` fields. Retain the circular reference, public-availability timestamp, price bands and auction-only flag.
+
+Register the source with data type `market_restrictions`, explicit `backtest` use and the actual reviewed agreement before importing. The normalized CSV schema is:
+
+- Required: `instrument_id`, `trade_date`, `market_status` (`OPEN`, `CLOSED`, `SUSPENDED`, `UNKNOWN`), `buy_allowed`, `sell_allowed`, `source_ref`, `public_available_at` and `system_ingested_at`.
+- Optional: `lower_price_band`, `upper_price_band`, `auction_only` and `surveillance_code`.
+
+`system_ingested_at` is preserved as the source/vendor ingestion timestamp; the importer separately records its own local PIT ingestion clock. The CSV may contain multiple instruments and sessions. Repeated instrument IDs on different dates are expected; duplicate instrument/session pairs are rejected. Every instrument/date must resolve to the selected exchange in the PIT security master. Each revision is keyed by instrument plus trade date so a missing session cannot inherit yesterday's restrictions.
+
+~~~bash
+quant-m2-data ingest-market-restrictions \
+  --store-dir state/pit \
+  --exchange NSE \
+  --restrictions-csv evidence/nse-restrictions-normalized.csv \
+  --source-id ACTUAL_REGISTERED_RESTRICTIONS_SOURCE_ID \
+  --start-date 2021-12-01 \
+  --end-date 2026-11-30 \
+  --permission-cutoff ACTUAL_REVIEWED_PERMISSION_CUTOFF_ISO8601 \
+  --use backtest \
+  --confirm-authorized-use \
+  --output reports/nse-restrictions-import.json
+~~~
+
+The output is a source-hash/revision manifest, not a coverage certification. Audit restrictions against all expected sessions and the underlying dated exchange circulars before using them for historical execution. Missing dates remain missing; no `OPEN` default is generated.
+
+### Effective-dated issuer-sector classifications
+
+Security records already link to issuer IDs, and `PITSecurityMaster` can resolve the issuer's sector as of a chosen effective date and knowledge cutoff. This command appends the issuer side of that PIT relationship. It requires previously verified issuer IDs; it does not invent issuer-to-security mappings.
+
+The UTF-8 CSV requires `issuer_id`, `legal_name`, `sector` and `effective_from` (`YYYY-MM-DD`). Optional fields are `public_available_at` (timezone-aware ISO-8601), `availability_uncertain` (`true/false`) and `source_hash`. Blank/uncertain publication timestamps remain ineligible for strict historical-public use.
+
+Register a source with data type `sector_classification` and explicit reviewed backtest rights before ingestion:
+
+~~~bash
+quant-m2-data ingest-sector-classifications \
+  --store-dir state/pit \
+  --classifications-csv evidence/issuer-sectors-reviewed.csv \
+  --source-id ACTUAL_REGISTERED_SECTOR_SOURCE_ID \
+  --permission-cutoff ACTUAL_REVIEWED_PERMISSION_CUTOFF_ISO8601 \
+  --use backtest \
+  --confirm-authorized-use \
+  --output reports/sector-import.json
+~~~
+
+The sector lookup uses the security's PIT issuer link and the issuer-sector revision at the requested effective/knowledge times. Coverage, taxonomy changes and source timestamps still require independent reconciliation. The small in-code `SectorMap` seed is not a substitute for historical sector evidence.
