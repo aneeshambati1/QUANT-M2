@@ -1,12 +1,11 @@
 # QUANT-M2 completion plan
 
 **Status:** approved for phased implementation on 16 December 2026; each phase remains gated by its acceptance criteria.  
-**Repository review:** 18 December 2026.  
-**Latest code-tested development-base head observed:** d06738f36ad1f713a08b5269bca6d15a7d917242 (2,019 full-suite / 88 critical tests, [run 50292527795](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50292527795)).  
-**Follow-on engineering PR:** [#6](https://github.com/aneeshambati1/QUANT-M2/pull/6), code-tested head `554c2fe9c1bc87a5b5d973cedd0b81a2eacf14db`, based on `build/historical-simulation-readiness`.  
-**PR #6 exact-head CI:** [50310895641](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50310895641) — 2,066 full-suite tests and 95 critical risk/execution tests passed. The PR remains an unmerged draft child branch.  
-**Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
-**Main observed:** fc4cb1fda7f7c025378dd2406484d53d583cd5dd.
+**Repository review:** 19 December 2026.  
+**Latest PR #6 code-tested head:** `8d85d54ba5279de96c65ad3652f8c84d9c5ee5db` — 2,104 full-suite / 95 critical tests passed in [run 50381396424](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50381396424). The subsequent documentation refresh at `246aad4d611530ffa766b6b7afc3692f1d8e917e` also passed 2,104 / 95 in [run 50381822836](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50381822836).  
+**Follow-on engineering PR:** [#6](https://github.com/aneeshambati1/QUANT-M2/pull/6), current branch `build/quant-m2-completion-engineering-2026-12-18`, based on `build/historical-simulation-readiness`.  
+**PR #6 latest code CI:** [50381822836](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50381822836), commit `246aad4d611530ffa766b6b7afc3692f1d8e917e` — **2,104 full-suite tests and 95 critical risk/execution tests passed**. PR #6 remains an unmerged draft child branch.  
+**Main observed:** `fc4cb1fda7f7c025378dd2406484d53d583cd5dd`.
 
 This plan turns the target architecture into an ordered programme. It separates
 data, execution/accounting, forecasting, optimisation, research, AI, and
@@ -15,11 +14,12 @@ some legacy paths should be retired after migration. The system remains
 research/paper-only throughout this plan.
 
 
-## 0.2 Follow-on engineering — PR #6 (18 December 2026)
+## 0.2 Follow-on engineering — PR #6 (18–19 December 2026)
 
 PR #6 remains an open draft child of `build/historical-simulation-readiness`,
-not a merge into `main`. Its exact code-tested head `554c2fe9c1bc87a5b5d973cedd0b81a2eacf14db`
-passed 2,066 full-suite tests and 95 critical risk/execution tests.
+not a merge into `main`. Its current code/test head `8d85d54ba5279de96c65ad3652f8c84d9c5ee5db`
+passed 2,104 full-suite tests and 95 critical risk/execution tests; the subsequent
+documentation-only head also passed the same counts.
 
 This follow-on adds:
 - Independent gross/sector exposure and pending-buy/cash/buying-power checks
@@ -40,7 +40,17 @@ benchmark TRI, reviewed tax/fee inputs, forecast calibration and strategy
 profitability gates remain open. State archives are not encrypted by this tool
 and are not broker-reconciled; restored paper state requires manual review.
 
-## 0.1 Current implementation snapshot — 18 December 2026
+## 0.3 CI compatibility and dependency-maintenance follow-up — 18–19 December 2026
+
+A child engineering branch, `build/quant-m2-ci-compat-dependabot-2026-12-18`, is based on PR #6's inspected head. It adds:
+- Full-suite CI coverage across Python 3.10, 3.11, 3.12 and 3.13, matching the package's declared `requires-python = ">=3.10"` range.
+- A repository-wide `compileall` check before pytest on each compatibility-matrix leg, so syntax errors in modules not imported by tests are also caught.
+- Pull-request CI triggers for development branches (`build/**`) as well as `main`, so stacked child PRs receive a PR-event check in addition to push-triggered CI.
+- Weekly Dependabot updates for Python dependencies and GitHub Actions, with minor/patch Python updates grouped.
+
+The synchronized PR #7 head `aeb9752952f2ec567e66d7f9908fe65632d45769` passed 2,112 tests on each of Python 3.10–3.13 plus 95 critical tests in [run 50382680684](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50382680684). The synchronized PR #8 documentation head `c397eba2b281361cdb97eafc3f9ad94decd78e6f` passed the same counts in [run 50382760107](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50382760107). PR #1's new early paper-workflow privacy guard passed 1,686 tests (1 skipped) and 87 critical tests in [run 50383082834](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50383082834). A Python-version failure must be fixed or the declared support range narrowed based on an explicit compatibility decision; it must not be hidden by silently excluding a failing version.
+
+## 0.1 Current implementation snapshot — 19 December 2026
 
 This is the current verified state, not a declaration that the target programme
 is complete. The latest application-code head has a green full suite and
