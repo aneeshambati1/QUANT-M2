@@ -534,7 +534,7 @@ def test_canonical_backtest_keeps_cash_in_watch_only_volatility_regime(tmp_path)
             bot_config=config,
             execution_journal_dir=tmp_path / "journals",
         ).run_grid(
-            (session, next_session),
+            (session,),
             aum_levels=(Decimal("1000000"), Decimal("2000000")),
             cost_multipliers=(Decimal("1"), Decimal("2"), Decimal("3")),
             manifest=manifest,
@@ -761,7 +761,7 @@ def test_canonical_backtest_active_uptrend_route_opens_momentum_candidate(tmp_pa
             bot_config=bot_config,
             execution_journal_dir=tmp_path / "journals",
         ).run_grid(
-            (session,),
+            (session, next_session),
             aum_levels=(Decimal("1000000"), Decimal("2000000")),
             cost_multipliers=(Decimal("1"), Decimal("2"), Decimal("3")),
             manifest=manifest,
