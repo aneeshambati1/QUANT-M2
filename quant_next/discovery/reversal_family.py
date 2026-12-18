@@ -17,6 +17,7 @@ from typing import List, Dict, Optional, Any, Tuple
 from uuid import UUID, uuid4
 import logging
 
+from quant_next.discovery.price_series import ordered_asof_prices
 from quant_next.discovery.base import (
     DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid,
     deterministic_signal_id,
@@ -84,24 +85,21 @@ class ReversalFamily(DiscoveryFamily):
         universe: set = market_data.get("universe", set())
 
         scores: Dict[str, float] = {}
-        for sym in universe:
+        for sym in sorted(universe):
             series = adj_prices.get(sym, [])
-            if len(series) < self.MIN_VALID_OBS:
-                continue
-
             cutoff_start = as_of - timedelta(days=self.LOOKBACK_DAYS + 5)
-            cutoff_end = as_of
-            window = [(d, p) for d, p in series if cutoff_start <= d <= cutoff_end]
+            window = ordered_asof_prices(series, as_of=as_of, start=cutoff_start, end=as_of)
             if len(window) < self.MIN_VALID_OBS:
                 continue
-
-            ret = float((window[-1][1] - window[0][1]) / window[0][1]) if window[0][1] > 0 else 0.0
-            scores[sym] = ret
+            ret = float((window[-1][1] - window[0][1]) / window[0][1])
+            # A loser-only reversal sleeve must not buy positive performers.
+            if ret < 0:
+                scores[sym] = ret
 
         if not scores:
             return []
 
-        ranked = sorted(scores.items(), key=lambda x: x[1])
+        ranked = sorted(scores.items(), key=lambda x: (x[1], x[0]))
         n = len(ranked)
         signals: List[DiscoverySignal] = []
 
