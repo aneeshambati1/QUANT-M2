@@ -178,6 +178,54 @@ def test_paper_bundle_keeps_absent_adv_missing():
     assert parsed.quotes[0].average_daily_volume is None
 
 
+def _strategy_routing(day: date, regime: str, families: tuple[str, ...]) -> dict:
+    return {
+        "schema_version": 1,
+        "aggregate_market_state": {
+            "as_of": day.isoformat(),
+            "regime": regime,
+            "advance_decline_ratio": 0.65,
+            "pct_above_50dma": 0.65,
+            "pct_above_200dma": 0.55,
+            "median_realized_vol_20d": 0.20,
+            "vol_regime_percentile": 0.50,
+            "cross_sectional_return_std_20d": 0.05,
+            "universe_median_return_60d": 0.04,
+            "n_securities": 30,
+            "data_quality_flag": "ok",
+        },
+        "knowledge_cutoff": datetime.combine(
+            day, datetime.min.time(), tzinfo=IST
+        ).replace(hour=15).isoformat(),
+        "source_ref": "fixture:pit-aggregate-market-state",
+        "source_sha256": "e" * 64,
+        "discovery_signals": [
+            {
+                "signal_id": str(UUID(int=100 + index)),
+                "security_id": str(SECURITY),
+                "family_name": family,
+                "signal_date": day.isoformat(),
+                "signal_strength": "moderate",
+                "thesis": f"Fixture candidate for {family}",
+                "supporting_evidence": ["source-backed fixture signal"],
+                "contradicting_evidence": ["synthetic test input"],
+                "bear_case": "No forecast edge is inferred from this signal.",
+                "estimated_edge": None,
+                "confidence_score": None,
+                "expected_horizon": "short_term",
+                "executability_notes": "",
+                "circuit_risk": False,
+                "liquidity_assessment": "",
+                "causal_source_type": "price_pattern",
+                "causal_entity_id": "TEST",
+                "causal_event_date": None,
+                "raw_features": {"test_fixture": True},
+            }
+            for index, family in enumerate(families)
+        ],
+    }
+
+
 def test_historical_bundle_materializes_chronological_sessions(tmp_path):
     path = tmp_path / "bundle.json"
     path.write_text(json.dumps(_document()), encoding="utf-8")
@@ -189,6 +237,76 @@ def test_historical_bundle_materializes_chronological_sessions(tmp_path):
     assert bundle["sessions"][0].quotes[0].average_daily_volume == Decimal("150000")
     assert bundle["manifest"].parameters["input_bundle_sha256"] == digest
     assert bundle["manifest"].parameters["exchange_calendar_sha256"] == bundle["exchange_calendar"]["sha256"]
+
+
+def test_historical_bundle_loads_strategy_route_and_entry_universe(tmp_path):
+    data = _document()
+    data["sessions"][0]["backtest_metadata"]["strategy_routing"] = _strategy_routing(
+        date(2025, 1, 10),
+        "trending_up",
+        ("momentum_cross_sectional", "reversal_cross_sectional"),
+    )
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    bundle, _ = load_historical_backtest_bundle(path)
+    session = bundle["sessions"][0]
+    assert session.strategy_route.family_name == "momentum_cross_sectional"
+    assert session.strategy_entry_eligible_security_ids == (SECURITY,)
+    assert session.strategy_route_manifest["selected_family_signal_count"] == 1
+    assert session.strategy_route_manifest["market_state_source_ref"] == "fixture:pit-aggregate-market-state"
+
+
+def test_historical_bundle_loads_volatility_observation_only_route(tmp_path):
+    data = _document()
+    data["sessions"][0]["backtest_metadata"]["strategy_routing"] = _strategy_routing(
+        date(2025, 1, 10), "high_volatility", ("volatility_timing",)
+    )
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    bundle, _ = load_historical_backtest_bundle(path)
+    session = bundle["sessions"][0]
+    assert session.strategy_route.family_name == "volatility_timing"
+    assert session.strategy_route.allow_new_entries is False
+    assert session.strategy_entry_eligible_security_ids == ()
+
+
+def test_historical_bundle_rejects_bad_strategy_state_source_hash(tmp_path):
+    data = _document()
+    routing = _strategy_routing(
+        date(2025, 1, 10), "trending_up", ("momentum_cross_sectional",)
+    )
+    routing["source_sha256"] = "not-a-hash"
+    data["sessions"][0]["backtest_metadata"]["strategy_routing"] = routing
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="source_sha256"):
+        load_historical_backtest_bundle(path)
+
+
+def test_historical_bundle_rejects_strategy_signal_from_another_session(tmp_path):
+    data = _document()
+    routing = _strategy_routing(
+        date(2025, 1, 10), "trending_up", ("momentum_cross_sectional",)
+    )
+    routing["discovery_signals"][0]["signal_date"] = "2025-01-09"
+    data["sessions"][0]["backtest_metadata"]["strategy_routing"] = routing
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="exact decision session"):
+        load_historical_backtest_bundle(path)
+
+
+def test_historical_bundle_rejects_strategy_state_known_after_pit_cutoff(tmp_path):
+    data = _document()
+    routing = _strategy_routing(
+        date(2025, 1, 10), "trending_up", ("momentum_cross_sectional",)
+    )
+    routing["knowledge_cutoff"] = "2025-01-10T15:01:00+05:30"
+    data["sessions"][0]["backtest_metadata"]["strategy_routing"] = routing
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(HistoricalBacktestBundleError, match="newer than the PIT decision inputs"):
+        load_historical_backtest_bundle(path)
 
 
 def test_historical_bundle_rejects_missing_adv(tmp_path):
