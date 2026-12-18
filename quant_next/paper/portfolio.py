@@ -274,12 +274,23 @@ class PaperPortfolio:
                 or mark_price <= 0
             ):
                 raise ValueError("security_prices values must be positive finite Decimals")
-        valuation_date = as_of or self._valuation_date or date.today()
-        submitted_at = datetime.combine(
-            valuation_date,
-            time(15, 30),
-            tzinfo=ZoneInfo("Asia/Kolkata"),
-        )
+        if as_of is None and self._valuation_date is None:
+            # Interactive paper use has no supplied exchange-session clock.
+            # Stamp order creation/submission at the actual current time so a
+            # morning order is not timestamped at the future 15:30 close and
+            # then rejected when its fill arrives before that close.
+            submitted_at = datetime.now(ZoneInfo("Asia/Kolkata"))
+            valuation_date = submitted_at.date()
+        else:
+            # Historical/backtest callers provide an explicit session date (or
+            # a preloaded valuation date). Preserve the deterministic close
+            # timestamp used by the point-in-time execution simulation.
+            valuation_date = as_of or self._valuation_date
+            submitted_at = datetime.combine(
+                valuation_date,
+                time(15, 30),
+                tzinfo=ZoneInfo("Asia/Kolkata"),
+            )
         created_at = submitted_at - timedelta(microseconds=1)
 
         # First create a non-routable CREATED order. Risk must approve it
