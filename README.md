@@ -133,7 +133,7 @@ effective-dated security master, export an as-of-date PIT universe, then batch
 materialize PIT features. These tools preserve source hashes and permission
 revision IDs; they do not fill missing quotes, restrictions, benchmarks, taxes
 or inactive securities. See the [historical simulation runbook](docs/operations/historical-simulation.md)
-and [remaining-work register](docs/REMAINING_WORK_REGISTER.md).
+and [remaining-work register](docs/REMAINING_WORK_REGISTER.md). Independent per-horizon OOS validation across separately frozen 21/63/126/189/252/378-session datasets is available through `quant-m2-validate-horizons`; see the [multi-horizon validation runbook](docs/operations/multi-horizon-validation.md).
 
 ## Paper-state backups
 
