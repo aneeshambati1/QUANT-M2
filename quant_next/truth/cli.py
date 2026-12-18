@@ -2242,7 +2242,7 @@ def _ingest_benchmark_returns(args: argparse.Namespace) -> int:
                     "SELECT revision_id FROM pit_revisions WHERE entity_key=? "
                     "AND record_type='benchmark_return_observation' AND source_id=? "
                     "AND source_hash=? AND effective_from=? LIMIT 1",
-                    [entity_key, "benchmark_return_observation", args.source_id, digest, effective_from],
+                    [entity_key, args.source_id, digest, effective_from],
                 ).fetchone()
                 if existing:
                     revision_ids.append(existing[0])
