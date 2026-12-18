@@ -22,6 +22,19 @@ BSE_ROWS = (
     "999999,GROUP_X,XX,XXX,01-Jan-2024,100,110,90,105,-,95,"
     "1000,100000,10,500,50.0,XXX\n"
 )
+ 
+BSE_UDIFF_HEADER = (
+    "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,"
+    "XpryDt,FininstrmActlXpryDt,StrkPric,OptnTp,FinInstrmNm,OpnPric,HghPric,"
+    "LwPric,ClsPric,LastPric,PrvsClsgPric,UndrlygPric,SttlmPric,OpnIntrst,"
+    "ChngInOpnIntrst,TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd,SsnId,NewBrdLotQty,"
+    "Rmks,Rsvd1,Rsvd2,Rsvd3,Rsvd4\\n"
+)
+BSE_UDIFF_ROW = (
+    "2026-12-18,2026-12-18,CM,BSE,STK,500002,INE117A01022,ABB,A,,,,,"
+    "ABB INDIA LIMITED,7606.40,7669.90,7507.85,7507.85,7507.85,7525.10,"
+    ",7507.69,,,5187,39239460.00,868,F1,1,,,,,\\n"
+)
 
 
 class TestBSEParser:
@@ -96,3 +109,49 @@ class TestBSEParser:
         result = self.provider.parse_with_errors(BSE_HEADER + BSE_ROWS, self.trade_date)
         assert result.internal_date == self.trade_date
         assert result.format_used == "bse_bhavcopy_csv"
+
+
+    def test_current_udiff_field_mapping(self):
+        trade_date = date(2026, 12, 18)
+        result = self.provider.parse_with_errors(
+            BSE_UDIFF_HEADER + BSE_UDIFF_ROW, trade_date
+        )
+        assert result.format_used == "bse_udiff"
+        assert result.internal_date == trade_date
+        assert len(result.observations) == 1
+        row = result.observations[0]
+        assert row.exchange.value == "BSE"
+        assert row.symbol == "ABB"
+        assert row.series == "A"
+        assert row.isin == "INE117A01022"
+        assert row.open == Decimal("7606.40")
+        assert row.high == Decimal("7669.90")
+        assert row.low == Decimal("7507.85")
+        assert row.close == Decimal("7507.85")
+        assert row.last == Decimal("7507.85")
+        assert row.prev_close == Decimal("7525.10")
+        assert row.volume == 5187
+        assert row.turnover == Decimal("39239460.00")
+        assert row.trades == 868
+        assert row.delivery_qty is None
+        assert row.delivery_pct is None
+
+    def test_udiff_financial_instrument_id_is_not_used_as_isin(self):
+        trade_date = date(2026, 12, 18)
+        row_text = BSE_UDIFF_ROW.replace("INE117A01022", "")
+        result = self.provider.parse_with_errors(
+            BSE_UDIFF_HEADER + row_text, trade_date
+        )
+        assert len(result.observations) == 1
+        assert result.observations[0].isin is None
+        assert result.observations[0].symbol == "ABB"
+
+    def test_udiff_invalid_required_value_produces_row_error(self):
+        trade_date = date(2026, 12, 18)
+        row_text = BSE_UDIFF_ROW.replace("7507.85,7507.85,7507.85", "7507.85,,7507.85")
+        result = self.provider.parse_with_errors(
+            BSE_UDIFF_HEADER + row_text, trade_date
+        )
+        assert result.observations == []
+        assert len(result.parse_errors) == 1
+        assert "CLOSE" in result.parse_errors[0].detail
