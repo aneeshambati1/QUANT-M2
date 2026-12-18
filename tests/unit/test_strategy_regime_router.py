@@ -75,6 +75,11 @@ def test_missing_or_sparse_market_state_fails_closed():
     assert route_for_market_state(sparse, decision_date=AS_OF) == HOLD_ONLY_ROUTE
 
 
+def test_small_cross_section_fails_closed_even_if_quality_flag_is_ok():
+    small = _state(MarketRegime.TRENDING_UP, quality="ok", n=19)
+    assert route_for_market_state(small, decision_date=AS_OF) == HOLD_ONLY_ROUTE
+
+
 def test_market_state_must_be_for_the_exact_decision_date():
     with pytest.raises(ValueError, match="equal the optimizer decision date"):
         route_for_market_state(
