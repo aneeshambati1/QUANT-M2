@@ -507,6 +507,7 @@ def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys)
 
 
 def test_ingest_security_master_cli_requires_permission_and_imports_effective_dated_rows(tmp_path):
+    from quant_next.truth.pit_security_master import PITSecurityMaster
     store_dir = tmp_path / "pit"
     store = PersistentPITStore(store_dir)
     _register_backtest_source(store, "fixture:security-master", "security_master")
@@ -680,7 +681,7 @@ def test_export_pit_universe_cli_uses_pit_security_master_and_permissions(tmp_pa
     assert len(report["instrument_ids_csv_sha256"]) == 64
 
 
-def test_export_pit_universe_verified_grade_requires_operator_attestation(tmp_path):
+def test_export_pit_universe_verified_grade_requires_operator_attestation(tmp_path, capsys):
     store_dir = tmp_path / "pit"
     store = PersistentPITStore(store_dir)
     store.close()
@@ -689,8 +690,7 @@ def test_export_pit_universe_verified_grade_requires_operator_attestation(tmp_pa
         writer = csv.writer(handle)
         writer.writerow(["session_date"])
         writer.writerow(["2025-01-10"])
-    with pytest.raises(ValueError, match="requires --confirm-verified-exchange-universe"):
-        main([
+    rc = main([
             "export-pit-universe",
             "--store-dir", str(store_dir),
             "--exchange", "NSE",
@@ -703,6 +703,8 @@ def test_export_pit_universe_verified_grade_requires_operator_attestation(tmp_pa
             "--calendar-source-id", "fixture:calendar",
             "--output", str(tmp_path / "universe.csv"),
         ])
+    assert rc == 2
+    assert "requires --confirm-verified-exchange-universe" in capsys.readouterr().err
 
 
 def test_materialize_features_batch_cli_reports_partial_universe_without_fabricating_rows(tmp_path, capsys):
