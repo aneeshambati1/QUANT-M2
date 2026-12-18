@@ -647,3 +647,44 @@ def test_bundle_assembler_rejects_source_path_escape(tmp_path):
     manifest.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(BacktestAssemblyError, match="escapes"):
         assemble_prepared_backtest_bundle(manifest, tmp_path / "out.json")
+
+
+def test_historical_bundle_loads_discovery_snapshot_provenance(tmp_path):
+    data = _document()
+    routing = _strategy_routing(
+        date(2025, 1, 10), "trending_up", ("momentum_cross_sectional",)
+    )
+    routing["discovery_source_ref"] = "pit-discovery-scan://sha256/" + "f" * 64
+    routing["discovery_source_sha256"] = "f" * 64
+    data["sessions"][0]["backtest_metadata"]["strategy_routing"] = routing
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    bundle, _ = load_historical_backtest_bundle(path)
+    session = bundle["sessions"][0]
+    assert session.discovery_source_ref == routing["discovery_source_ref"]
+    assert session.discovery_source_sha256 == "f" * 64
+    assert session.strategy_route_manifest["discovery_source_sha256"] == "f" * 64
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("discovery_source_ref", "pit-discovery-scan://incomplete", "discovery_source_sha256"),
+        ("discovery_source_sha256", "bad-digest", "lowercase SHA-256"),
+    ],
+)
+def test_historical_bundle_rejects_invalid_discovery_source_provenance(
+    tmp_path, field, value, message
+):
+    data = _document()
+    routing = _strategy_routing(
+        date(2025, 1, 10), "trending_up", ("momentum_cross_sectional",)
+    )
+    routing[field] = value
+    data["sessions"][0]["backtest_metadata"]["strategy_routing"] = routing
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(HistoricalBacktestBundleError, match=message):
+        load_historical_backtest_bundle(path)
