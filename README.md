@@ -165,3 +165,17 @@ professionally verified statutory charges and tax policies, corporate-action
 reconciliation, production monitoring and a prospective paper/shadow record.
 Live routing must be a separately reviewed component, never a mode switch in
 the paper bot.
+
+
+## Real-data intake audit
+
+Before a real-data experiment, copy `configs/historical_experiment_intake.template.json` to a private intake file, populate the evidence paths and reviewer attestations, then run:
+
+~~~bash
+quant-m2-audit-intake \
+  --manifest configs/historical_experiment_intake.json \
+  --repo-root . \
+  --output reports/real-data-intake-audit.json
+~~~
+
+The auditor verifies required fields, source-permission metadata, file presence, path containment, evidence hashes, dataset status, and fail-closed readiness gates. Exit code 2 means blockers remain. Exit code 0 means only that the structural audit passed: the report status is still `REVIEW_REQUIRED`, `backtest_authorized` remains false, and a human must independently verify licence scope, authenticity, coverage and holdout controls. The auditor never changes the intake manifest or marks a dataset licensed.
