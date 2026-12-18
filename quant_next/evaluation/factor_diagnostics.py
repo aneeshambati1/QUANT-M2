@@ -77,8 +77,12 @@ def _pearson(left: Sequence[Decimal], right: Sequence[Decimal]) -> Decimal | Non
         _ZERO,
     ) / Decimal(len(left) - 1)
     correlation = covariance / (left_std * right_std)
-    # Floating-point square roots can produce 1.000000000000000x for
-    # perfectly monotonic samples. Correlation is mathematically bounded.
+    # Floating-point square roots can leave a perfectly monotonic sample a
+    # few ulps below +/-1. Snap only within a narrow numerical tolerance;
+    # retain every materially different correlation unchanged.
+    endpoint_tolerance = Decimal("1e-12")
+    if _ONE - abs(correlation) <= endpoint_tolerance:
+        return _ONE if correlation > _ZERO else -_ONE
     return max(-_ONE, min(_ONE, correlation))
 
 
