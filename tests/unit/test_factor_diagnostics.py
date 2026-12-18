@@ -1,3 +1,4 @@
+import json
 from datetime import date, timedelta
 from dataclasses import replace
 from decimal import Decimal
@@ -10,6 +11,7 @@ from quant_next.evaluation.factor_diagnostics import (
     PITFactorDiagnosticsEvaluator,
     PITFactorDiagnosticsRejected,
     PITFactorEvaluationSample,
+    main,
 )
 
 
@@ -133,6 +135,52 @@ def test_cross_section_cannot_mix_pit_input_snapshot_digests():
     rows[0] = replace(rows[0], input_snapshot_sha256="c" * 64)
     with pytest.raises(PITFactorDiagnosticsRejected, match="mixes PIT cross-sectional input snapshots"):
         PITFactorDiagnosticsEvaluator(_config()).evaluate(rows)
+
+
+def test_factor_diagnostics_cli_writes_atomic_json_report(tmp_path, capsys):
+    samples = _samples(session_count=3, cross_section=10)
+    input_path = tmp_path / "samples.json"
+    output_path = tmp_path / "reports" / "factor-diagnostics.json"
+    payload = {
+        "schema_version": 1,
+        "samples": [
+            {
+                "instrument_id": str(row.instrument_id),
+                "decision_session": row.decision_session.isoformat(),
+                "label_start_session": row.label_start_session.isoformat(),
+                "label_end_session": row.label_end_session.isoformat(),
+                "horizon_sessions": row.horizon_sessions,
+                "factor_score": str(row.factor_score),
+                "realized_return": str(row.realized_return),
+                "benchmark_return": str(row.benchmark_return),
+                "sector": row.sector,
+                "input_snapshot_sha256": row.input_snapshot_sha256,
+                "source_revision_ids": list(row.source_revision_ids),
+            }
+            for row in samples
+        ],
+    }
+    input_path.write_text(json.dumps(payload), encoding="utf-8")
+    rc = main([
+        "--input", str(input_path), "--output", str(output_path),
+        "--minimum-cross-section", "10", "--minimum-sector-members", "5",
+        "--minimum-sessions", "3",
+    ])
+    assert rc == 0
+    output = json.loads(output_path.read_text(encoding="utf-8"))
+    assert output["schema_version"] == 1
+    assert output["report"]["horizon_sessions"] == 21
+    assert output["report"]["allocation_eligible"] is False
+    assert len(output["sessions"]) == 3
+    assert json.loads(capsys.readouterr().out)["status"] == "completed"
+
+
+def test_factor_diagnostics_cli_rejects_unexpected_schema_keys(tmp_path):
+    input_path = tmp_path / "bad.json"
+    output_path = tmp_path / "out.json"
+    input_path.write_text(json.dumps({"schema_version": 1, "samples": [], "guess": True}), encoding="utf-8")
+    assert main(["--input", str(input_path), "--output", str(output_path)]) == 2
+    assert not output_path.exists()
 
 
 def test_small_or_insufficient_sessions_fail_closed():
