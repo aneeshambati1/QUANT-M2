@@ -82,6 +82,11 @@ These are distinct products. The linked [NSE Capital Market historical-data tech
 
 Do not assume that this technical specification is the exact delivery package covered by the current ₹22,000 student/researcher tariff line. The technical specification is an older document; the current tariff and exact order must be confirmed with NSE. Ask in writing whether the student/researcher product includes all six directories, what years/security coverage are available, snapshot frequency/depth, whether deleted/delisted securities and corporate-action history are included, and whether the permitted academic use explicitly includes this historical simulation. NSE's page gives `marketdata@nse.co.in` and `+91-22-2659 8385` for subscription enquiries.
 
+### NSE corporate data and EOD corporate announcements
+
+NSE's separate [Corporate Data subscription page](https://www.nseindia.in/static/market-data/corporate-data-subscription) lists company fundamentals, corporate announcements and shareholding-pattern data. The page inspected on 18 December 2026 publishes a domestic Corporate Data fee of INR 10,60,000 and an international fee of USD 17,500. It separately lists an EOD Corporate Announcement product delivered over SFTP after 8:00 PM IST, with a published annual domestic fee of INR 5,00,000 and international fee of USD 8,000. The page was updated 11 June 2026.
+
+These are distinct products and should not be conflated with the EOD price archive or the student/researcher historical-trade tariff. Confirm current availability, tax treatment, date coverage, correction/availability clocks, delivery specifications and whether a non-commercial historical backtest is within the written agreement before budgeting or ingesting any files.
 NSE's [Data Sharing & Usage Policy](https://www.nseindia.in/static/market-data/nse-data-policy) describes restrictions on usage, sharing, distribution and redistribution. Its non-commercial researcher provisions call for an underlying agreement/undertaking and confidentiality declaration; research requests are routed through the exchange's Economic Policy Research Department. A public download link is not a substitute for that written permission.
 
 ### NSE Indices / benchmark series
@@ -91,6 +96,12 @@ The [NSE Indices Historical Data page](https://www.niftyindices.com/reports/hist
 ### BSE
 
 BSE's [Information Products page / tariff documents](https://www.bseindia.com/) distinguish EOD bhavcopy, historical OHLC, reference/master and redistribution products. The latest tariff document located during this check is dated **February 2025**; it lists EOD Bhavcopy at ₹35,000 per year for individual use and ₹1,50,000 for redistribution, and historical stock OHLC at ₹75,000 per year, before taxes. These values are dated, not confirmed as the current December 2026 tariff. Obtain a current written quote before planning BSE ingestion.
+
+### BSE Self Data Feed portal
+
+BSE's [Self Data Feed portal](https://marketdata.bseindia.com/) now presents a direct data-delivery route with registration and KYC, data-plan selection, pricing/agreement and payment steps. Its product families include equity, equity derivatives, corporate data, index OHLC and delayed data, and it advertises limited free-trial access for selected feeds.
+
+Treat this as a commercial acquisition portal, not an unrestricted public download endpoint. Register only with the correct individual/entity details. Before purchase, request an itemized sample-and-coverage matrix for EQ and inactive/delisted securities, effective-dated masters, corporate actions, historical restrictions, sector history, correction files, historical date span, API limits and backtest/paper-use rights. No account has been registered and no trial or paid feed has been activated by this repository work.
 
 ### SEBI source directory
 
@@ -124,6 +135,12 @@ Only if the approved research basket is insufficient should you ask for a writte
 
 No real-data backtest, alpha claim, profitability claim, promotion or live order is made by this document.
 
+
+## Permission and evidence typing in the intake manifest
+
+Each dataset record must declare its exact data_type, SHA-256 of the referenced file/directory, and a reviewed source ID whose permission record explicitly covers that type and backtest use. The calendar, historical universe, round-trip cost assumptions, duration calibration and OOD calibration have separate required source types. One broad source ID or an EOD-only permission record must not implicitly authorize quotes, corporate actions, benchmarks, sectors, taxes or execution assumptions.
+
+For raw EOD, record both the archive-directory hash and the separate JSONL file-manifest hash. The auditor rejects absolute/traversal paths, symlinked manifests/artifacts and symlinks nested inside dataset directories. It remains a structural check: it cannot decide whether a licence document legally covers an intended activity or whether a vendor archive is complete.
 
 ## Structural intake audit
 
