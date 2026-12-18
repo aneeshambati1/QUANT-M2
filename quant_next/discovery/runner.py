@@ -16,6 +16,7 @@ from dataclasses import asdict
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from quant_next.discovery.momentum_family import MomentumFamily
@@ -408,7 +409,52 @@ def run_pit_discovery(args) -> dict[str, Any]:
         routing_bytes = _json_bytes(routing_payload)
         routing_sha256 = hashlib.sha256(routing_bytes).hexdigest()
 
+        # The canonical paper-cycle allocator also consumes sector labels.
+        # When rotation is requested, replace any caller-supplied/current
+        # sector map with the exact same PIT issuer revisions used by discovery.
+        pit_sector_map = None
+        paper_cycle = dict(input_document["paper_cycle"])
+        if rotation_requested:
+            raw_quotes = paper_cycle.get("quotes")
+            if not isinstance(raw_quotes, list) or not raw_quotes:
+                raise PITDiscoveryRunError(
+                    "sector_rotation requires paper_cycle.quotes so PIT sector evidence can be bound to the exact backtest universe"
+                )
+            pit_sector_map = {}
+            seen_quote_ids = set()
+            universe_ids = set(universe.instrument_ids)
+            for index, raw_quote in enumerate(raw_quotes):
+                if not isinstance(raw_quote, dict):
+                    raise PITDiscoveryRunError(
+                        f"paper_cycle.quotes[{index}] must be a JSON object"
+                    )
+                raw_security_id = raw_quote.get("security_id")
+                try:
+                    security_id = UUID(str(raw_security_id))
+                except (ValueError, TypeError, AttributeError) as exc:
+                    raise PITDiscoveryRunError(
+                        f"paper_cycle.quotes[{index}].security_id must be a canonical UUID"
+                    ) from exc
+                if security_id in seen_quote_ids:
+                    raise PITDiscoveryRunError(
+                        f"paper_cycle.quotes contains duplicate security ID {security_id}"
+                    )
+                seen_quote_ids.add(security_id)
+                if security_id not in universe_ids:
+                    raise PITDiscoveryRunError(
+                        f"backtest quote {security_id} is outside the exact PIT security-master universe"
+                    )
+                classification = sector_classifications.get(security_id)
+                if classification is None:
+                    raise PITDiscoveryRunError(
+                        f"backtest quote {security_id} lacks PIT issuer-sector evidence"
+                    )
+                pit_sector_map[str(security_id)] = classification.sector
+            paper_cycle["sectors"] = pit_sector_map
+
         augmented_market_input = dict(input_document)
+        if rotation_requested:
+            augmented_market_input["paper_cycle"] = paper_cycle
         metadata = dict(input_document["backtest_metadata"])
         metadata["strategy_routing"] = routing_payload
         augmented_market_input["backtest_metadata"] = metadata
@@ -474,6 +520,8 @@ def run_pit_discovery(args) -> dict[str, Any]:
                 "routed_market_input_sha256": output_sha256,
                 "assembler_field": "backtest_metadata.strategy_routing",
                 "routing_attached": True,
+                "pit_sector_map_written_to_paper_cycle": rotation_requested,
+                "pit_sector_count": len(pit_sector_map) if pit_sector_map is not None else 0,
                 "bundle_assembly_still_required": True,
                 "note": (
                     "This command adds routing to an already prepared market-input document. "

@@ -135,12 +135,16 @@ def _build_pit_fixture(store_dir, calendar_csv, market_input, sessions, *, with_
         "session_date\n" + "".join(f"{day.isoformat()}\n" for day in sessions),
         encoding="utf-8",
     )
+    paper_cycle = {
+        "as_of": datetime.combine(sessions[-1], time(16, 0), IST).isoformat(),
+    }
+    if with_sector:
+        paper_cycle["quotes"] = [{"security_id": str(instrument_id)}]
+        paper_cycle["sectors"] = {str(instrument_id): "STALE_CALLER_SECTOR"}
     market_input.write_text(json.dumps({
         "schema_version": 1,
         "operation": "paper_session_market_inputs",
-        "paper_cycle": {
-            "as_of": datetime.combine(sessions[-1], time(16, 0), IST).isoformat(),
-        },
+        "paper_cycle": paper_cycle,
         "backtest_metadata": {
             "delisted_security_count": 0,
             "data_snapshot_id": "fixture-data",
@@ -282,4 +286,6 @@ def test_run_pit_discovery_authorizes_and_uses_pit_issuer_sector_evidence(tmp_pa
     assert report["sector_evidence"]["classified_instruments"] == 1
     assert report["sector_evidence"]["missing_or_unclassified_instruments"] == 0
     assert report["sector_evidence"]["authorized_issuer_sources"] == ["fixture:issuer"]
+    assert report["backtest_handoff"]["pit_sector_map_written_to_paper_cycle"] is True
+    assert list(routed["paper_cycle"]["sectors"].values()) == ["Industrials"]
     assert routed["backtest_metadata"]["strategy_routing"]["discovery_signals"] == []

@@ -105,8 +105,11 @@ store to the discovery adapter for one decision session. It:
    strategy-routing payload.
 7. Adds that payload to a **new** copy of the existing
    `paper_session_market_inputs` JSON under
-   `backtest_metadata.strategy_routing`. The source market-input file is never
-   overwritten.
+   `backtest_metadata.strategy_routing`. When `sector_rotation` is selected,
+   it also writes the exact same PIT issuer-sector revisions to
+   `paper_cycle.sectors` for the quoted instruments. The runner rejects quote
+   IDs outside the PIT security-master universe or without PIT sector evidence.
+   The source market-input file is never overwritten.
 
 Example (all four current families):
 
