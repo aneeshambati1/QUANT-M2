@@ -41,10 +41,44 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class RegimeAllocationConfig:
     """Pre-registered per-regime allocation parameters."""
+
     family_weight_multiplier: Dict[str, float]
     base_position_scale: float
     cash_reserve_override: Optional[float]
     max_positions_override: Optional[int]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.family_weight_multiplier, dict) or any(
+            not isinstance(name, str) or not name.strip()
+            or isinstance(weight, bool)
+            or not isinstance(weight, (int, float))
+            or not math.isfinite(float(weight))
+            or weight < 0
+            for name, weight in self.family_weight_multiplier.items()
+        ):
+            raise ValueError(
+                "family_weight_multiplier must map non-empty family names to finite non-negative weights"
+            )
+        if (
+            isinstance(self.base_position_scale, bool)
+            or not isinstance(self.base_position_scale, (int, float))
+            or not math.isfinite(float(self.base_position_scale))
+            or not 0 <= self.base_position_scale <= 2
+        ):
+            raise ValueError("base_position_scale must be finite and in [0, 2]")
+        if self.cash_reserve_override is not None and (
+            isinstance(self.cash_reserve_override, bool)
+            or not isinstance(self.cash_reserve_override, (int, float))
+            or not math.isfinite(float(self.cash_reserve_override))
+            or not 0 <= self.cash_reserve_override < 1
+        ):
+            raise ValueError("cash_reserve_override must be finite and in [0, 1), or None")
+        if self.max_positions_override is not None and (
+            isinstance(self.max_positions_override, bool)
+            or not isinstance(self.max_positions_override, int)
+            or self.max_positions_override < 1
+        ):
+            raise ValueError("max_positions_override must be a positive integer or None")
 
 
 DEFAULT_REGIME_CONFIGS: Dict[MarketRegime, RegimeAllocationConfig] = {
@@ -131,6 +165,14 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
         super().__init__(nav, available_cash, existing_positions,
                          sector_map, instrument_vols)
         self._regime_configs = regime_configs or DEFAULT_REGIME_CONFIGS
+        if not isinstance(self._regime_configs, dict) or any(
+            not isinstance(regime, MarketRegime)
+            or not isinstance(config, RegimeAllocationConfig)
+            for regime, config in self._regime_configs.items()
+        ):
+            raise TypeError(
+                "regime_configs must map MarketRegime values to RegimeAllocationConfig values"
+            )
         self._strategy_routes = (
             strategy_routes if strategy_routes is not None
             else DEFAULT_REGIME_STRATEGY_ROUTES
