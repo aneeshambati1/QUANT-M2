@@ -159,6 +159,8 @@ Checked against public provider pages on 18 December 2026. These are **leads for
 | [Accord Fintech / ACE Datafeed](https://www.accordfintech.com/market-data-feed) | Says it is an authorized BSE/NSE/MCX/NCDEX feed vendor; lists intraday/EOD prices, BSE EOD corporate action, company financials (latest 5 years and 8 quarterly results) and corporate disclosures | Quote/enquiry required; no comparable public bulk-historical price was found | Useful supplemental market/corporate/fundamental feed. Ask for the exact NSE/BSE data history, delisted archive, timestamps, API/bulk export and licensing. |
 | [Global Datafeeds](https://globaldatafeeds.in/) | Public page describes it as an authorized real-time vendor for NSE/BSE/MCX segments and fundamentals | Quote required | Candidate for an authorized live feed only until historical depth, corporate actions, delisted history and server use are proven. |
 
+Use the [historical-data vendor RFQ](historical-data-vendor-rfq.md) when requesting provider samples and quotes. It states QUANT-M2's actual data families and future internal/client-portfolio analytics questions so the vendor can answer against one consistent specification.
+
 **Important provider distinction:** EODData (eoddata.com) and EODHD (eodhd.com) are different vendors. EODData's public NSE page lists NSE tickers including RELIANCE, TCS and INFY, and advertises 30-year exchange history. EODHD's live exchange catalogue call in this review did not return an India/NSE/BSE exchange code, so EODHD is not shortlisted for the initial Indian cash-equity archive.
 
 ### Vendor sample acceptance gate

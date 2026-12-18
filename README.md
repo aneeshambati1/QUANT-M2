@@ -103,10 +103,12 @@ See the [remaining-work register](docs/REMAINING_WORK_REGISTER.md) for the
 implemented/partial/open workstreams and acceptance gates. The
 [Indian-market data source catalogue](docs/operations/indian-market-data-source-catalogue.md)
 records official NSE/BSE archive products, format transitions, structured API
-limits, required data families and acquisition/permission questions. A public
-download or API endpoint is not a licence for systematic collection, simulation
-or redistribution; source rights must be reviewed before data is admitted to
-historical experiments.
+limits, provider candidates, required data families and acquisition/permission
+questions. The [historical-data vendor RFQ](docs/operations/historical-data-vendor-rfq.md)
+contains a field-level sample request, licensing questions and vendor response
+matrix. A public download or API endpoint is not a licence for systematic
+collection, simulation or redistribution; source rights must be reviewed
+before data is admitted to historical experiments.
 
 
 ## Canonical historical simulations
