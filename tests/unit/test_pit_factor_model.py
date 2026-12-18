@@ -165,6 +165,38 @@ def test_sector_assignment_not_public_by_cutoff_is_rejected():
         )
 
 
+def test_factor_scores_persist_as_source_clocked_pit_features(tmp_path):
+    from quant_next.research.pit_factor_model import PITCrossSectionalFactorRanker
+    from quant_next.truth.pit_feature_store import PITFeatureStore
+    from quant_next.truth.pit_store import PersistentPITStore
+
+    rows = _observations()
+    ranker = PITCrossSectionalFactorRanker(_config())
+    result = ranker.rank(
+        rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE,
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+    persistent = PersistentPITStore(tmp_path / "factor-pit")
+    try:
+        feature_store = PITFeatureStore(persistent)
+        revision_ids = ranker.persist(result, rows, feature_store)
+        assert len(revision_ids) == sum(1 + len(score.group_scores) for score in result.scores)
+        score = result.scores[0]
+        persisted = feature_store.query(
+            score.instrument_id, "pit_factor_composite_score",
+            knowledge_cutoff=KNOWLEDGE + timedelta(days=1),
+            effective_at=EFFECTIVE + timedelta(days=1),
+            mode=TemporalMode.HISTORICAL_PUBLIC,
+        )
+        assert persisted is not None
+        assert persisted.value == score.composite_score
+        assert persisted.input_snapshot_id == result.report.input_snapshot_sha256
+        assert persisted.feature_version == "pit-factor-ranker-v1"
+        assert persisted.public_available_at == EFFECTIVE - timedelta(hours=2)
+    finally:
+        persistent.close()
+
+
 def test_global_standardization_is_an_explicit_comparator():
     result = PITCrossSectionalFactorRanker(_config("global")).rank(_observations(), effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
     assert result.report.neutralization == "global"
