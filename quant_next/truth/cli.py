@@ -2315,32 +2315,46 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
                 raise ValueError("return-panel instrument universe must exactly match the session quote universe")
             return_source_id = panel_doc.get("return_source_id")
             cash_source_id = panel_doc.get("cash_source_id")
+            calendar_source_id = panel_doc.get("calendar_source_id")
             return_hash = panel_doc.get("return_file_sha256")
             cash_hash = panel_doc.get("cash_file_sha256")
+            calendar_hash = panel_doc.get("calendar_file_sha256")
             if not isinstance(return_source_id, str) or not return_source_id:
                 raise ValueError("return-panel source ID is missing")
             if not isinstance(cash_source_id, str) or not cash_source_id:
                 raise ValueError("cash-return source ID is missing")
-            if not isinstance(return_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", return_hash):
-                raise ValueError("return-panel source hash must be lowercase SHA-256")
-            if not isinstance(cash_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", cash_hash):
-                raise ValueError("cash-return source hash must be lowercase SHA-256")
+            if not isinstance(calendar_source_id, str) or not calendar_source_id:
+                raise ValueError("return-panel exchange-calendar source ID is missing")
+            if panel_doc.get("calendar_grade") != CalendarGrade.VERIFIED_OFFICIAL.value:
+                raise ValueError("return-panel must be built with a VERIFIED_OFFICIAL exchange-session calendar")
+            for label, digest in (
+                ("return-panel", return_hash),
+                ("cash-return", cash_hash),
+                ("exchange-calendar", calendar_hash),
+            ):
+                if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    raise ValueError(f"{label} source hash must be lowercase SHA-256")
             return_permission = authorize(return_source_id, "historical_return_panel")
             cash_permission = authorize(cash_source_id, "cash_rate")
+            calendar_permission = authorize(calendar_source_id, "exchange_calendar")
             permission_revision_ids.update({
                 return_permission.revision_id,
                 cash_permission.revision_id,
+                calendar_permission.revision_id,
             })
-            source_ids.update({return_source_id, cash_source_id})
-            source_hashes.update({return_hash, cash_hash})
+            source_ids.update({return_source_id, cash_source_id, calendar_source_id})
+            source_hashes.update({return_hash, cash_hash, calendar_hash})
             return_panel_provenance = {
                 "snapshot_id": str(panel.snapshot_id),
                 "cutoff_at": panel.cutoff_at.isoformat(),
                 "provenance_ref": panel.provenance_ref,
                 "return_source_id": return_source_id,
                 "cash_source_id": cash_source_id,
+                "calendar_source_id": calendar_source_id,
                 "return_file_sha256": return_hash,
                 "cash_file_sha256": cash_hash,
+                "calendar_file_sha256": calendar_hash,
+                "calendar_permission_revision_id": calendar_permission.revision_id,
                 "return_revision_ids": panel_doc.get("return_revision_ids", []),
                 "cash_revision_ids": panel_doc.get("cash_revision_ids", []),
                 "observation_count": len(panel.observations),
