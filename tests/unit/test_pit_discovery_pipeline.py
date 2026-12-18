@@ -83,6 +83,10 @@ def test_pit_pipeline_runs_existing_family_on_cutoff_eligible_bars():
     assert result.report.input_sha256 == repeated.report.input_sha256
     assert result.report.signals_sha256 == repeated.report.signals_sha256
     assert result.source_ref.endswith(result.report.input_sha256)
+    session_inputs = result.canonical_session_inputs()
+    assert session_inputs["discovery_signals"] == result.signals
+    assert session_inputs["discovery_source_ref"] == result.source_ref
+    assert session_inputs["discovery_source_sha256"] == result.report.input_sha256
 
 
 def test_future_bars_do_not_change_the_point_in_time_discovery_hash():
