@@ -8,11 +8,12 @@ import os
 import re
 import sys
 from dataclasses import asdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
+from uuid import UUID
 
 from quant_next.bot.cli import load_paper_bot_config
 from quant_next.bot.input_bundle import PaperBundleError, parse_paper_cycle_bundle
@@ -23,6 +24,10 @@ from quant_next.evaluation.canonical_backtest import (
 from quant_next.evaluation.experiment_manifest import ExperimentManifest
 from quant_next.evaluation.trial_ledger import SQLiteTrialLedger
 from quant_next.paper.broker import PaperBrokerConfig
+from quant_next.discovery.base import DiscoverySignal, SignalStrength
+from quant_next.market_state.aggregate import AggregateMarketState, MarketRegime
+from quant_next.research.causal_dedup import CausalSourceType
+from quant_next.research.mechanism_spec import MechanismHorizon
 
 
 class HistoricalBacktestBundleError(ValueError):
@@ -96,6 +101,200 @@ def _calendar(raw: Any) -> tuple[tuple[date, ...], dict]:
     return result, {"source_ref": source_ref, "grade": grade, "sha256": digest}
 
 
+def _aware_datetime(value: Any, label: str) -> datetime:
+    if not isinstance(value, str):
+        raise HistoricalBacktestBundleError(f"{label} must be an ISO-8601 timestamp")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HistoricalBacktestBundleError(f"{label} must be an ISO-8601 timestamp") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise HistoricalBacktestBundleError(f"{label} must include a timezone")
+    return parsed
+
+
+def _parse_strategy_routing(raw: Any, label: str) -> dict:
+    """Parse optional categorical regime + family discovery input for a canonical session."""
+    if raw is None:
+        return {
+            "aggregate_market_state": None,
+            "discovery_signals": (),
+            "aggregate_market_state_knowledge_cutoff": None,
+            "aggregate_market_state_source_ref": None,
+            "aggregate_market_state_source_sha256": None,
+        }
+    obj = _obj(raw, f"{label}.strategy_routing")
+    if obj.get("schema_version") != 1:
+        raise HistoricalBacktestBundleError(
+            f"{label}.strategy_routing.schema_version must equal 1"
+        )
+    state_raw = _obj(
+        _req(obj, "aggregate_market_state", f"{label}.strategy_routing"),
+        f"{label}.strategy_routing.aggregate_market_state",
+    )
+    try:
+        regime = MarketRegime(_str(
+            _req(state_raw, "regime", f"{label}.strategy_routing.aggregate_market_state"),
+            f"{label}.strategy_routing.aggregate_market_state.regime",
+        ))
+    except ValueError as exc:
+        raise HistoricalBacktestBundleError(
+            f"{label}.strategy_routing.aggregate_market_state.regime is unknown"
+        ) from exc
+
+    def optional_number(value: Any, name: str) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise HistoricalBacktestBundleError(f"{name} must be numeric or null")
+        try:
+            result = float(value)
+        except (TypeError, ValueError) as exc:
+            raise HistoricalBacktestBundleError(f"{name} must be numeric or null") from exc
+        import math
+        if not math.isfinite(result):
+            raise HistoricalBacktestBundleError(f"{name} must be finite")
+        return result
+
+    try:
+        state_as_of = date.fromisoformat(_str(
+            _req(state_raw, "as_of", f"{label}.strategy_routing.aggregate_market_state"),
+            f"{label}.strategy_routing.aggregate_market_state.as_of",
+        ))
+        state = AggregateMarketState(
+            as_of=state_as_of,
+            regime=regime,
+            advance_decline_ratio=optional_number(
+                state_raw.get("advance_decline_ratio"),
+                f"{label}.strategy_routing.aggregate_market_state.advance_decline_ratio",
+            ),
+            pct_above_50dma=optional_number(
+                state_raw.get("pct_above_50dma"),
+                f"{label}.strategy_routing.aggregate_market_state.pct_above_50dma",
+            ),
+            pct_above_200dma=optional_number(
+                state_raw.get("pct_above_200dma"),
+                f"{label}.strategy_routing.aggregate_market_state.pct_above_200dma",
+            ),
+            median_realized_vol_20d=optional_number(
+                state_raw.get("median_realized_vol_20d"),
+                f"{label}.strategy_routing.aggregate_market_state.median_realized_vol_20d",
+            ),
+            vol_regime_percentile=optional_number(
+                state_raw.get("vol_regime_percentile"),
+                f"{label}.strategy_routing.aggregate_market_state.vol_regime_percentile",
+            ),
+            cross_sectional_return_std_20d=optional_number(
+                state_raw.get("cross_sectional_return_std_20d"),
+                f"{label}.strategy_routing.aggregate_market_state.cross_sectional_return_std_20d",
+            ),
+            universe_median_return_60d=optional_number(
+                state_raw.get("universe_median_return_60d"),
+                f"{label}.strategy_routing.aggregate_market_state.universe_median_return_60d",
+            ),
+            n_securities=_req(
+                state_raw, "n_securities",
+                f"{label}.strategy_routing.aggregate_market_state",
+            ),
+            data_quality_flag=_str(
+                _req(state_raw, "data_quality_flag", f"{label}.strategy_routing.aggregate_market_state"),
+                f"{label}.strategy_routing.aggregate_market_state.data_quality_flag",
+            ),
+        )
+    except (TypeError, ValueError) as exc:
+        if isinstance(exc, HistoricalBacktestBundleError):
+            raise
+        raise HistoricalBacktestBundleError(
+            f"{label}.strategy_routing.aggregate_market_state is invalid: {exc}"
+        ) from exc
+
+    raw_signals = obj.get("discovery_signals", [])
+    if not isinstance(raw_signals, list):
+        raise HistoricalBacktestBundleError(
+            f"{label}.strategy_routing.discovery_signals must be an array"
+        )
+    signals = []
+    for signal_index, raw_signal in enumerate(raw_signals):
+        signal_label = f"{label}.strategy_routing.discovery_signals[{signal_index}]"
+        item = _obj(raw_signal, signal_label)
+        def signal_string(key: str) -> str:
+            return _str(_req(item, key, signal_label), f"{signal_label}.{key}")
+        def string_list(key: str) -> list[str]:
+            value = _req(item, key, signal_label)
+            if not isinstance(value, list) or any(
+                not isinstance(entry, str) or not entry.strip() for entry in value
+            ):
+                raise HistoricalBacktestBundleError(
+                    f"{signal_label}.{key} must be an array of non-empty strings"
+                )
+            return value
+
+        try:
+            signal_date = date.fromisoformat(signal_string("signal_date"))
+            strength = SignalStrength(signal_string("signal_strength"))
+            horizon = MechanismHorizon(signal_string("expected_horizon"))
+            causal_raw = item.get("causal_source_type")
+            causal_type = CausalSourceType(causal_raw) if causal_raw is not None else None
+            edge_raw = item.get("estimated_edge")
+            edge = _dec(edge_raw, f"{signal_label}.estimated_edge") if edge_raw is not None else None
+            confidence_raw = item.get("confidence_score")
+            confidence = None if confidence_raw is None else float(confidence_raw)
+            if confidence is not None and (not 0.0 <= confidence <= 1.0):
+                raise ValueError("confidence_score must be in [0, 1]")
+            event_raw = item.get("causal_event_date")
+            event_date = _aware_datetime(event_raw, f"{signal_label}.causal_event_date") if event_raw is not None else None
+            raw_features = item.get("raw_features", {})
+            if not isinstance(raw_features, dict):
+                raise ValueError("raw_features must be an object")
+            signals.append(DiscoverySignal(
+                signal_id=UUID(signal_string("signal_id")),
+                security_id=UUID(signal_string("security_id")),
+                family_name=signal_string("family_name"),
+                signal_date=signal_date,
+                signal_strength=strength,
+                thesis=signal_string("thesis"),
+                supporting_evidence=string_list("supporting_evidence"),
+                contradicting_evidence=string_list("contradicting_evidence"),
+                bear_case=signal_string("bear_case"),
+                estimated_edge=edge,
+                confidence_score=confidence,
+                expected_horizon=horizon,
+                executability_notes=item.get("executability_notes", ""),
+                circuit_risk=item.get("circuit_risk", False),
+                liquidity_assessment=item.get("liquidity_assessment", ""),
+                causal_source_type=causal_type,
+                causal_entity_id=item.get("causal_entity_id", ""),
+                causal_event_date=event_date,
+                raw_features=raw_features,
+            ))
+        except (ValueError, TypeError) as exc:
+            raise HistoricalBacktestBundleError(
+                f"{signal_label} is invalid: {exc}"
+            ) from exc
+
+    source_digest = _str(
+        _req(obj, "source_sha256", f"{label}.strategy_routing"),
+        f"{label}.strategy_routing.source_sha256",
+    ).lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", source_digest):
+        raise HistoricalBacktestBundleError(
+            f"{label}.strategy_routing.source_sha256 must be lowercase SHA-256"
+        )
+    return {
+        "aggregate_market_state": state,
+        "discovery_signals": tuple(signals),
+        "aggregate_market_state_knowledge_cutoff": _aware_datetime(
+            _req(obj, "knowledge_cutoff", f"{label}.strategy_routing"),
+            f"{label}.strategy_routing.knowledge_cutoff",
+        ),
+        "aggregate_market_state_source_ref": _str(
+            _req(obj, "source_ref", f"{label}.strategy_routing"),
+            f"{label}.strategy_routing.source_ref",
+        ),
+        "aggregate_market_state_source_sha256": source_digest,
+    }
+
+
 def _session(raw: Any, index: int) -> CanonicalBacktestSession:
     label = f"sessions[{index}]"
     row = _obj(raw, label)
@@ -138,6 +337,9 @@ def _session(raw: Any, index: int) -> CanonicalBacktestSession:
                 f"{label} is missing explicit per-security tax-on-sale estimates for: "
                 f"{', '.join(names[:10])}"
             )
+        strategy_routing = _parse_strategy_routing(
+            meta.get("strategy_routing"), f"{label}.backtest_metadata"
+        )
         delisted = _req(meta, "delisted_security_count", f"{label}.backtest_metadata")
         if isinstance(delisted, bool) or not isinstance(delisted, int) or delisted < 0:
             raise HistoricalBacktestBundleError(f"{label}.backtest_metadata.delisted_security_count must be a non-negative integer")
@@ -161,6 +363,7 @@ def _session(raw: Any, index: int) -> CanonicalBacktestSession:
             investable_universe_return=_dec(_req(meta, "investable_universe_return", label), f"{label}.investable_universe_return"),
             investable_universe_source_ref=_str(_req(meta, "investable_universe_source_ref", label), f"{label}.investable_universe_source_ref"),
             market_state_axes=cycle.market_state_axes,
+            **strategy_routing,
         )
     except (PaperBundleError, CanonicalBacktestRejected, TypeError, ValueError) as exc:
         if isinstance(exc, HistoricalBacktestBundleError):
