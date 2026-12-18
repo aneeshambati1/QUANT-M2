@@ -129,8 +129,6 @@ def _copy_sqlite_consistently(source: Path, destination: Path) -> None:
 def _inventory_source(source_dir: Path) -> list[Path]:
     if not source_dir.exists() or not source_dir.is_dir():
         raise StateArchiveError(f"source directory does not exist: {source_dir}")
-    if source_dir.is_symlink():
-        raise StateArchiveError("source directory must not be a symlink")
     files: list[Path] = []
     for path in sorted(source_dir.rglob("*")):
         if path.is_symlink():
@@ -147,7 +145,10 @@ def _inventory_source(source_dir: Path) -> list[Path]:
 
 def create_backup(source_dir: str | Path, archive_path: str | Path) -> StateArchiveReport:
     """Create an atomic ZIP archive with a content-hash inventory."""
-    source = Path(source_dir).expanduser().resolve()
+    source_input = Path(source_dir).expanduser()
+    if source_input.is_symlink():
+        raise StateArchiveError("source directory must not be a symlink")
+    source = source_input.resolve()
     requested_archive = Path(archive_path).expanduser()
     requested_archive.parent.mkdir(parents=True, exist_ok=True)
     archive = requested_archive.parent.resolve() / requested_archive.name
