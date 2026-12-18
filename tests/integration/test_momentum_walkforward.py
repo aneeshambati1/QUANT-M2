@@ -69,32 +69,49 @@ class TestMomentumWalkForwardPipeline:
         family = MomentumFamily()
         validator = WalkForwardValidator(train_days=120, test_days=30, step_days=30)
 
-        all_signals = []
+        # Build one portfolio return for each consecutive decision session.
+        # Signals use information known on D and are realized only from D to D+1;
+        # this avoids treating overlapping 20-session signal outcomes as an
+        # independent daily time series in the walk-forward splitter.
         eval_dates = dates[150:]
-
-        for d in eval_dates[::10]:
-            adj_slice = {sym: [(dt, p) for dt, p in series if dt <= d]
-                         for sym, series in prices.items()}
-            md = {"adjusted_prices": adj_slice, "universe": universe}
-            sigs = family.scan(_with_test_ids(md), {}, d)
-            all_signals.extend(sigs)
-
         daily_rets = []
-        for sig in all_signals[:50]:
-            sd = sig.signal_date
-            sym_key = sig.causal_entity_id
-            series = prices.get(sym_key, [])
-            idx_map = {dt: i for i, (dt, _) in enumerate(series)}
-            entry_i = idx_map.get(sd)
-            if entry_i is None or entry_i + 20 >= len(series):
+        for decision_date, next_date in zip(eval_dates, eval_dates[1:]):
+            adj_slice = {
+                sym: [(dt, price) for dt, price in series if dt <= decision_date]
+                for sym, series in prices.items()
+            }
+            md = {"adjusted_prices": adj_slice, "universe": universe}
+            signals = family.scan(_with_test_ids(md), {}, decision_date)
+            if not signals:
+                daily_rets.append(0.0)  # cash day; no candidate passed the screen
                 continue
-            r = float((series[min(entry_i+20, len(series)-1)][1] - series[entry_i][1]) / series[entry_i][1])
-            daily_rets.append(r)
 
-        if len(daily_rets) < 30:
-            pytest.skip("Insufficient signals for WF split generation")
+            ranked = sorted(
+                signals,
+                key=lambda signal: (
+                    -float(signal.raw_features.get("percentile", 0.0)),
+                    signal.causal_entity_id,
+                ),
+            )[:5]
+            candidate_returns = []
+            for signal in ranked:
+                series = prices.get(signal.causal_entity_id, [])
+                index_by_date = {day: index for index, (day, _) in enumerate(series)}
+                entry_index = index_by_date.get(decision_date)
+                if entry_index is None or entry_index + 1 >= len(series):
+                    continue
+                if series[entry_index + 1][0] != next_date:
+                    continue
+                entry_price = series[entry_index][1]
+                next_price = series[entry_index + 1][1]
+                candidate_returns.append(float(next_price / entry_price - Decimal("1")))
+            daily_rets.append(
+                sum(candidate_returns) / len(candidate_returns)
+                if candidate_returns else 0.0
+            )
 
-        ret_series = pd.Series(daily_rets, index=pd.RangeIndex(len(daily_rets)))
+        ret_index = pd.Index(eval_dates[:-1], dtype=object)
+        ret_series = pd.Series(daily_rets, index=ret_index)
         wf_results = validator.run_validation(ret_series)
         summary = validator.summarize_results(wf_results)
 
