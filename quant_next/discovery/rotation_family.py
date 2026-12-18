@@ -16,7 +16,7 @@ from typing import List, Dict, Any, Tuple
 from uuid import UUID, uuid4
 import logging
 
-from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength
+from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid, deterministic_signal_id
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismHorizon, DataRequirement, FailureCondition,
 )
@@ -64,6 +64,8 @@ class RotationFamily(DiscoveryFamily):
             sizing_approach="Equal-weight within sector; cap sector at 30%",
             execution_requirements="Next-day open; stagger entries across sector",
             validation_plan="Walk-forward vs ZCB; compare against T2 momentum complementarity",
+            baseline_comparison=("Equal-weight broad-market and equal-weight sector "
+                                 "buy-and-hold baselines."),
         )
 
     def scan(self, market_data: Dict[str, Any],
@@ -113,9 +115,13 @@ class RotationFamily(DiscoveryFamily):
             sec_rank_pctile = next(i/n_sec for i, (s, _) in enumerate(ranked_sectors) if s == sec)
             strength = SignalStrength.STRONG if sec_rank_pctile < self.STRONG_THRESHOLD else SignalStrength.MODERATE
 
+            instrument_uuid = resolve_instrument_uuid(market_data, sym)
+            if instrument_uuid is None:
+                logger.warning("Skipping %s rotation signal: no canonical PIT instrument ID", sym)
+                continue
             signals.append(DiscoverySignal(
-                signal_id=uuid4(),
-                security_id=UUID(int=hash(sym) % (2**128)),
+                signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, f"sector_rotation:{sec}"),
+                security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
                 signal_strength=strength,
@@ -123,8 +129,8 @@ class RotationFamily(DiscoveryFamily):
                 supporting_evidence=[f"sector={sec}", f"stock_ret={ret:.4f}"],
                 contradicting_evidence=[],
                 bear_case="Sector rotation may reverse on macro regime change",
-                estimated_edge=Decimal(str(round(max(ret, 0), 6))),
-                confidence_score=1.0 - sec_rank_pctile,
+                estimated_edge=None,
+                confidence_score=None,
                 expected_horizon=MechanismHorizon.MEDIUM_TERM,
                 causal_source_type=CausalSourceType.PRICE_PATTERN,
                 causal_entity_id=sym,

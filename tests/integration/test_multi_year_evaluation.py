@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from quant_next.evaluation.multi_year import MultiYearEvaluator, EvaluationReport
+from quant_next.integration.orchestrator import OrchestratorConfig
 from quant_next.discovery.momentum_family import MomentumFamily
 from quant_next.discovery.reversal_family import ReversalFamily
 
@@ -48,7 +49,10 @@ def _synth_universe():
 def eval_report():
     prices, universe = _synth_universe()
     trading_dates = _calendar_dates(AS_OF, TOTAL_DAYS)[-SIM_DAYS:]
-    evaluator = MultiYearEvaluator(families=[MomentumFamily(), ReversalFamily()])
+    evaluator = MultiYearEvaluator(
+        families=[MomentumFamily(), ReversalFamily()],
+        config=OrchestratorConfig(allow_legacy_heuristic_execution=True),
+    )
     return evaluator.evaluate(prices, universe, trading_dates)
 
 

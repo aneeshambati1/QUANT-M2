@@ -1,21 +1,10 @@
-"""Live trading loop: wires the full aggressive system end-to-end.
+"""Legacy diagnostic research loop.
 
-This is the integration that was missing. One loop connects:
-
-    NewsEngine (LLM ensemble scorer)
-        -> OpportunityHunter (whole market incl penny, asymmetry, booms)
-        -> PredictiveEngine (calibrated probabilities replace heuristics)
-        -> CapitalBucketAllocator (mid anchor / long backstop / short aggressive)
-        -> NightSystem BattlePlan (overnight research)
-        -> IntradayScheduler (4 checkpoints + breaking-news activation)
-        -> PaperTradingEngine.submit_order (Risk Kernel vetoes every order)
-        -> FillTaxWire (tax-aware P&L on every close)
-
-Design principles preserved:
-- PIT-safe: only data <= as_of enters any decision
-- Risk Kernel authority: no order bypasses it
-- Survival floors: bucket risk budgets + adaptive caps
-- Honest: synthetic runs are structural validation, not profit claims
+This compatibility path retains discovery/news diagnostics and historical
+simulation helpers. It is deliberately not an execution path: the old fixed
+capital-bucket allocator is quarantined and cannot submit orders. Canonical
+paper decisions belong to quant_next.bot and must pass the PIT forecast,
+scenario, optimizer and independent RiskAuthority pipeline.
 """
 
 from datetime import date, datetime, timedelta
@@ -33,7 +22,6 @@ from quant_next.intelligence.night_system import NightSystem
 from quant_next.paper.trading_engine import PaperTradingEngine
 from quant_next.accounting.tax_aware_pnl import TaxAwarePnLComputer
 from quant_next.execution.tax_wiring import FillTaxWire
-from quant_next.risk.limits import DefaultLimits, RiskLimit, LimitType, LimitSeverity
 
 logger = logging.getLogger(__name__)
 
@@ -67,15 +55,21 @@ class MultiDayReport:
 
 
 class LiveTradingLoop:
-    """The complete aggressive multi-horizon trading loop."""
+    """Compatibility diagnostics only; order execution is permanently disabled."""
 
     def __init__(self, initial_cash: Decimal = Decimal("1000000"),
                  use_llm: bool = False,
                  max_portfolio_dd: float = 0.25,
-                 max_position_pct: float = 0.70,
-                 max_gross_exposure: float = 0.98):
+                 instrument_ids: Optional[Dict[str, UUID]] = None,
+                 enable_legacy_bucket_execution: bool = False):
+        if enable_legacy_bucket_execution:
+            raise ValueError(
+                "legacy bucket execution is quarantined; use the canonical paper-bot "
+                "pipeline after PIT forecast/scenario gates"
+            )
+        if not Decimal("0") < Decimal(str(max_portfolio_dd)) < Decimal("1"):
+            raise ValueError("max_portfolio_dd must be between zero and one")
         self._engine = PaperTradingEngine(initial_cash=initial_cash)
-        self._configure_risk_limits(max_position_pct, max_gross_exposure, max_portfolio_dd)
         self._news = NewsEngine()
         if use_llm:
             try:
@@ -90,54 +84,12 @@ class LiveTradingLoop:
         self._night = NightSystem(self._news, max_portfolio_dd=max_portfolio_dd)
         self._tax_computer = TaxAwarePnLComputer()
         self._tax_wire = FillTaxWire(self._tax_computer)
-        self._uuid_map: Dict[str, UUID] = {}
-        self._entry_prices: Dict[str, float] = {}
+        self._uuid_map: Dict[str, UUID] = dict(instrument_ids or {})
         self._last_plan: Optional[BucketAllocation] = None
 
-    def _uuid_for(self, symbol: str) -> UUID:
-        if symbol not in self._uuid_map:
-            self._uuid_map[symbol] = UUID(int=hash(symbol) % (2 ** 128))
-        return self._uuid_map[symbol]
-
-    def _configure_risk_limits(self, max_position_pct: float,
-                               max_gross_exposure: float,
-                               max_portfolio_dd: float) -> None:
-        """Replace default conservative limits with allocator-aligned limits."""
-        from datetime import datetime
-        from uuid import uuid4
-        now = datetime.utcnow()
-        limits = [
-            RiskLimit(limit_id=uuid4(), limit_type=LimitType.POSITION_SIZE,
-                      threshold=Decimal(str(max_position_pct)),
-                      severity=LimitSeverity.HARD, scope="security",
-                      effective_from=now,
-                      description="Max position size (allocator-aligned)",
-                      approved_by="live_loop", approved_at=now),
-            RiskLimit(limit_id=uuid4(), limit_type=LimitType.GROSS_EXPOSURE,
-                      threshold=Decimal(str(max_gross_exposure)),
-                      severity=LimitSeverity.HARD, scope="portfolio",
-                      effective_from=now,
-                      description="Max gross exposure (allocator-aligned)",
-                      approved_by="live_loop", approved_at=now),
-            RiskLimit(limit_id=uuid4(), limit_type=LimitType.DRAWDOWN,
-                      threshold=Decimal(str(max_portfolio_dd)),
-                      severity=LimitSeverity.CRITICAL, scope="portfolio",
-                      effective_from=now,
-                      description="Max drawdown (survival floor)",
-                      approved_by="live_loop", approved_at=now),
-            RiskLimit(limit_id=uuid4(), limit_type=LimitType.CASH_RESERVE,
-                      threshold=Decimal("0.02"),
-                      severity=LimitSeverity.HARD, scope="portfolio",
-                      effective_from=now,
-                      description="Min cash reserve 2%",
-                      approved_by="live_loop", approved_at=now),
-        ]
-        ra = self._engine.portfolio.risk_authority
-        ra._limits.clear()
-        for lim in limits:
-            ra._limits[lim.limit_id] = lim
-        logger.info("Risk limits configured: pos=%.0f%%, gross=%.0f%%, dd=%.0f%%",
-                    max_position_pct*100, max_gross_exposure*100, max_portfolio_dd*100)
+    def _uuid_for(self, symbol: str) -> Optional[UUID]:
+        """Return only a caller-supplied PIT instrument identity."""
+        return self._uuid_map.get(symbol)
 
     def ingest_news(self, events: List[NewsEvent]) -> int:
         for ev in events:
@@ -148,7 +100,7 @@ class LiveTradingLoop:
                 market_data: Dict[str, StockData],
                 news_events: Optional[List[NewsEvent]] = None,
                 regime: str = "neutral") -> LiveDayResult:
-        """Execute one complete trading day through the full wired pipeline."""
+        """Run a diagnostic cycle; this legacy class never submits orders."""
         if news_events:
             self.ingest_news(news_events)
 
@@ -166,35 +118,31 @@ class LiveTradingLoop:
 
         prices_by_uuid = {}
         volumes_by_uuid = {}
+        current_prices = {}
         for sym, sd in market_data.items():
-            avail = [(d, p) for d, p in sd.prices if d <= as_of]
-            if not avail:
+            eligible_prices = [(d, p) for d, p in sd.prices if d <= as_of]
+            if eligible_prices:
+                latest_day, latest_price = max(eligible_prices, key=lambda item: item[0])
+                if latest_price > 0:
+                    current_prices[sym] = latest_price
+            instrument_id = self._uuid_for(sym)
+            if instrument_id is None or not eligible_prices:
                 continue
-            prices_by_uuid[self._uuid_for(sym)] = Decimal(str(round(avail[-1][1], 2)))
-            vol_avail = [v for d, v in sd.volumes if d <= as_of]
-            volumes_by_uuid[self._uuid_for(sym)] = vol_avail[-1] if vol_avail else 1_000_000
+            latest_day, latest_price = max(eligible_prices, key=lambda item: item[0])
+            prices_by_uuid[instrument_id] = Decimal(str(round(latest_price, 2)))
+            eligible_volumes = [(d, v) for d, v in sd.volumes if d <= as_of]
+            if eligible_volumes:
+                _, latest_volume = max(eligible_volumes, key=lambda item: item[0])
+                volumes_by_uuid[instrument_id] = latest_volume
         self._engine.update_market_data(as_of, prices_by_uuid, volumes_by_uuid)
         self._engine.set_strategy(lambda e: None)
 
+        # No orders may be emitted from this legacy heuristic allocator.
         orders_submitted = 0
-        current_prices = {sym: sd.prices[-1][1] for sym, sd in market_data.items() if sd.prices}
-        for intent in allocation.intents:
-            price = current_prices.get(intent.symbol)
-            if price is None or price <= 0:
-                continue
-            notional = nav * intent.weight
-            qty = int(notional / float(price))
-            if qty <= 0:
-                continue
-            oid = self._engine.submit_order(
-                security_id=self._uuid_for(intent.symbol), side="buy",
-                quantity=Decimal(str(qty)), price=Decimal(str(round(float(price), 2))),
-                order_type="limit")
-            if oid is not None:
-                orders_submitted += 1
-                self._entry_prices[intent.symbol] = float(price)
-                self._tax_wire.on_buy_fill(intent.symbol, as_of, qty,
-                                           Decimal(str(round(float(price), 2))))
+        logger.warning(
+            "Legacy LiveTradingLoop is diagnostic-only; proposed bucket intents "
+            "are not tradable. Use quant_next.bot for the canonical paper flow."
+        )
 
         positions = self._build_position_view(current_prices)
         predictions = {}
@@ -267,9 +215,10 @@ class LiveTradingLoop:
                     logger.info("Day %d/%d (%s): NAV=%.2f, opps=%d, orders=%d",
                                 i+1, len(trading_dates), td, result.nav,
                                 result.n_opportunities, result.n_orders_submitted)
-            except Exception as e:
-                logger.warning("Day %s failed: %s", td, e)
-                continue
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Legacy diagnostic replay aborted on {td}; partial results are not valid"
+                ) from exc
 
         final_nav = daily_results[-1].nav if daily_results else initial_nav
         total_ret = (final_nav / initial_nav - 1.0) * 100 if initial_nav > 0 else 0.0
@@ -317,26 +266,8 @@ class LiveTradingLoop:
         return upgraded
 
     def _build_position_view(self, current_prices):
-        view = {}
-        for sym, entry in self._entry_prices.items():
-            view[sym] = {"entry_price": entry, "quantity": 1.0}
-        return view
-
-    def _submit_exit(self, symbol, as_of, current_prices):
-        price = current_prices.get(symbol)
-        if price is None or price <= 0:
-            return
-        entry = self._entry_prices.get(symbol)
-        if entry is None:
-            return
-        qty = 1
-        self._engine.submit_order(
-            security_id=self._uuid_for(symbol), side="sell",
-            quantity=Decimal(str(qty)), price=Decimal(str(round(float(price), 2))),
-            order_type="limit")
-        self._tax_wire.on_sell_fill(symbol, as_of, qty,
-                                    Decimal(str(round(float(price), 2))))
-        self._entry_prices.pop(symbol, None)
+        """No canonical holdings are owned by this quarantined diagnostic path."""
+        return {}
 
     @property
     def tax_summary(self):

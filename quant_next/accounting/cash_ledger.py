@@ -50,8 +50,51 @@ class CashTransaction:
     reference_id: Optional[str] = None
     running_balance: Decimal = Decimal('0')
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.transaction_id, UUID):
+            raise TypeError("transaction_id must be a UUID")
+        if not isinstance(self.transaction_type, CashTransactionType):
+            raise TypeError("transaction_type must be a CashTransactionType")
+        if not isinstance(self.amount, Decimal) or not self.amount.is_finite() or self.amount == 0:
+            raise ValueError("cash transaction amount must be a finite non-zero Decimal")
+        if type(self.transaction_date) is not date or type(self.settlement_date) is not date:
+            raise TypeError("cash transaction dates must be datetime.date values")
+        if self.settlement_date < self.transaction_date:
+            raise ValueError("settlement_date cannot precede transaction_date")
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise ValueError("cash transaction description must be non-empty")
+        if self.reference_id is not None and (
+            not isinstance(self.reference_id, str) or not self.reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
+        if not isinstance(self.running_balance, Decimal) or not self.running_balance.is_finite():
+            raise ValueError("running_balance must be a finite Decimal")
 
-@dataclass
+
+@dataclass(frozen=True)
+class CashRestrictionEvent:
+    """Point-in-time change to cash that is unavailable for trading.
+
+    Restrictions affect buying power, not NAV: restricted own cash remains an
+    asset. Events are effective-dated so historical NAV cannot inherit today's
+    margin/collateral restriction.
+    """
+    effective_date: date
+    restricted_cash: Decimal
+    reference_id: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if type(self.effective_date) is not date:
+            raise TypeError("effective_date must be a datetime.date")
+        if not isinstance(self.restricted_cash, Decimal) or not self.restricted_cash.is_finite() or self.restricted_cash < 0:
+            raise ValueError("restricted_cash must be a finite non-negative Decimal")
+        if self.reference_id is not None and (
+            not isinstance(self.reference_id, str) or not self.reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
+
+
+@dataclass(frozen=True)
 class CashPosition:
     """Current cash position snapshot.
     
@@ -67,7 +110,25 @@ class CashPosition:
     unsettled_payables: Decimal = Decimal('0')
     restricted_cash: Decimal = Decimal('0')
     last_updated: datetime = field(default_factory=datetime.utcnow)
-    
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("settled_cash", self.settled_cash),
+            ("unsettled_receivables", self.unsettled_receivables),
+            ("unsettled_payables", self.unsettled_payables),
+            ("restricted_cash", self.restricted_cash),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"{name} must be a finite Decimal")
+        if self.unsettled_receivables < 0:
+            raise ValueError("unsettled_receivables cannot be negative")
+        if self.unsettled_payables < 0:
+            raise ValueError("unsettled_payables cannot be negative")
+        if self.restricted_cash < 0:
+            raise ValueError("restricted_cash cannot be negative")
+        if not isinstance(self.last_updated, datetime):
+            raise TypeError("last_updated must be a datetime")
+
     @property
     def total_cash(self) -> Decimal:
         """Total cash including unsettled amounts."""
@@ -105,7 +166,12 @@ class CashLedger:
     
     def __init__(self, initial_balance: Decimal = Decimal('0'),
                  as_of: Optional[date] = None):
+        if not isinstance(initial_balance, Decimal) or not initial_balance.is_finite() or initial_balance < 0:
+            raise ValueError("initial_balance must be a finite non-negative Decimal")
+        if as_of is not None and type(as_of) is not date:
+            raise TypeError("as_of must be a datetime.date or None")
         self._transactions: List[CashTransaction] = []
+        self._restriction_events: List[CashRestrictionEvent] = []
         self._position = CashPosition()
         self._pending_settlements: Dict[date, Tuple[Decimal, Decimal]] = {}  # date -> (receivable, payable)
         self._as_of: Optional[date] = as_of
@@ -123,14 +189,89 @@ class CashLedger:
             )
             self._record_transaction(opening)
     
+    @property
+    def as_of(self) -> Optional[date]:
+        """Configured valuation date used to identify historical NAV requests."""
+        return self._as_of
+
     def set_as_of(self, as_of: date) -> None:
         """Set the persistent valuation date used for settlement calculations.
         
         Args:
             as_of: Date to treat as 'today' when no per-call date is supplied
         """
+        if type(as_of) is not date:
+            raise TypeError("as_of must be a datetime.date")
         self._as_of = as_of
     
+    def set_restricted_cash(
+        self,
+        amount: Decimal,
+        effective_date: date,
+        reference_id: Optional[str] = None,
+    ) -> CashRestrictionEvent:
+        """Record the total restricted-cash balance effective on a date.
+
+        The amount is a balance, not a delta. Updates must be chronological;
+        repeated updates on one date are allowed and the last one wins.
+        """
+        if type(effective_date) is not date:
+            raise TypeError("effective_date must be a datetime.date")
+        if not isinstance(amount, Decimal) or not amount.is_finite() or amount < 0:
+            raise ValueError("restricted cash must be a finite non-negative Decimal")
+        if reference_id is not None and (
+            not isinstance(reference_id, str) or not reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
+        if self._restriction_events and effective_date < self._restriction_events[-1].effective_date:
+            raise ValueError("cash restriction events must be recorded chronologically")
+
+        settled_as_of = sum(
+            (txn.amount for txn in self._transactions
+             if txn.transaction_date <= effective_date
+             and txn.settlement_date <= effective_date),
+            Decimal("0"),
+        )
+        if amount > settled_as_of:
+            raise ValueError(
+                f"restricted cash {amount} exceeds settled cash {settled_as_of} "
+                f"as of {effective_date}"
+            )
+
+        event = CashRestrictionEvent(
+            effective_date=effective_date,
+            restricted_cash=amount,
+            reference_id=reference_id,
+        )
+        self._restriction_events.append(event)
+        self._update_position()
+        return event
+
+    def get_restriction_events(self) -> List[CashRestrictionEvent]:
+        """Return an immutable-history copy of recorded restriction changes."""
+        return list(self._restriction_events)
+
+    def _restricted_cash_as_of(self, as_of: date) -> Decimal:
+        eligible = [
+            event for event in self._restriction_events
+            if event.effective_date <= as_of
+        ]
+        return eligible[-1].restricted_cash if eligible else Decimal("0")
+
+    @staticmethod
+    def _validate_positive_amount_and_dates(
+        amount: Decimal,
+        transaction_date: date,
+        settlement_date: date,
+        label: str,
+    ) -> None:
+        if not isinstance(amount, Decimal) or not amount.is_finite() or amount <= 0:
+            raise ValueError(f"{label} amount must be a positive finite Decimal")
+        if type(transaction_date) is not date or type(settlement_date) is not date:
+            raise TypeError("transaction and settlement dates must be datetime.date values")
+        if settlement_date < transaction_date:
+            raise ValueError("settlement_date cannot precede transaction_date")
+
     def deposit(self, amount: Decimal, transaction_date: date,
                settlement_date: date, description: str = "Deposit",
                reference_id: Optional[str] = None) -> CashTransaction:
@@ -146,8 +287,7 @@ class CashLedger:
         Returns:
             Created transaction record
         """
-        if amount <= 0:
-            raise ValueError(f"Deposit amount must be positive, got {amount}")
+        self._validate_positive_amount_and_dates(amount, transaction_date, settlement_date, "Deposit")
         
         transaction = CashTransaction(
             transaction_id=uuid4(),
@@ -179,9 +319,11 @@ class CashLedger:
         Raises:
             InsufficientFundsError: If insufficient settled cash
         """
-        if amount <= 0:
-            raise ValueError(f"Withdrawal amount must be positive, got {amount}")
-        
+        self._validate_positive_amount_and_dates(amount, transaction_date, settlement_date, "Withdrawal")
+
+        # Refresh against the persistent valuation clock immediately before
+        # checking buying power; the cached position may be from a prior day.
+        self._update_position()
         if amount > self._position.available_cash:
             raise InsufficientFundsError(
                 f"Insufficient cash for withdrawal: requested {amount}, "
@@ -215,8 +357,7 @@ class CashLedger:
         Returns:
             Created transaction record
         """
-        if amount <= 0:
-            raise ValueError(f"Purchase amount must be positive, got {amount}")
+        self._validate_positive_amount_and_dates(amount, transaction_date, settlement_date, "Purchase")
         
         transaction = CashTransaction(
             transaction_id=uuid4(),
@@ -245,8 +386,7 @@ class CashLedger:
         Returns:
             Created transaction record
         """
-        if amount <= 0:
-            raise ValueError(f"Sale proceeds must be positive, got {amount}")
+        self._validate_positive_amount_and_dates(amount, transaction_date, settlement_date, "Sale proceeds")
         
         transaction = CashTransaction(
             transaction_id=uuid4(),
@@ -274,8 +414,7 @@ class CashLedger:
         Returns:
             Created transaction record
         """
-        if amount <= 0:
-            raise ValueError(f"Fee amount must be positive, got {amount}")
+        self._validate_positive_amount_and_dates(amount, transaction_date, transaction_date, "Fee")
         
         transaction = CashTransaction(
             transaction_id=uuid4(),
@@ -303,8 +442,7 @@ class CashLedger:
         Returns:
             Created transaction record
         """
-        if amount <= 0:
-            raise ValueError(f"Tax payment must be positive, got {amount}")
+        self._validate_positive_amount_and_dates(amount, payment_date, payment_date, "Tax payment")
         
         transaction = CashTransaction(
             transaction_id=uuid4(),
@@ -321,6 +459,14 @@ class CashLedger:
     def _record_transaction(self, transaction: CashTransaction) -> CashTransaction:
         """Record a transaction, update position, and return the immutable
         transaction actually appended to history (with running balance)."""
+        if not isinstance(transaction.amount, Decimal) or not transaction.amount.is_finite():
+            raise ValueError("cash transaction amount must be a finite Decimal")
+        if transaction.amount == 0:
+            raise ValueError("cash transaction amount cannot be zero")
+        if type(transaction.transaction_date) is not date or type(transaction.settlement_date) is not date:
+            raise TypeError("cash transaction and settlement dates must be datetime.date values")
+        if transaction.settlement_date < transaction.transaction_date:
+            raise ValueError("settlement_date cannot precede transaction_date")
         # Calculate running balance
         if self._transactions:
             prev_balance = self._transactions[-1].running_balance
@@ -363,54 +509,52 @@ class CashLedger:
         
         return transaction_with_balance
     
-    def _update_position(self, as_of: Optional[date] = None) -> None:
-        """Update current cash position based on transactions.
-        
-        Date precedence: per-call ``as_of``, then the persistent configured
-        date (``set_as_of`` / constructor), then ``date.today()`` only when
-        neither is supplied. A per-call date does not change the persistent
-        clock.
-        """
-        settled = Decimal('0')
-        receivables = Decimal('0')
-        payables = Decimal('0')
-        
-        if as_of is not None:
-            today = as_of
-        elif self._as_of is not None:
-            today = self._as_of
-        else:
-            today = date.today()
-        
+    def _position_for_date(self, as_of: Optional[date] = None) -> CashPosition:
+        """Build a cash position for a date without mutating the current cache."""
+        if as_of is not None and type(as_of) is not date:
+            raise TypeError("as_of must be a datetime.date or None")
+        valuation_date = (
+            as_of if as_of is not None
+            else self._as_of if self._as_of is not None
+            else date.today()
+        )
+        settled = Decimal("0")
+        receivables = Decimal("0")
+        payables = Decimal("0")
         for txn in self._transactions:
-            if txn.settlement_date <= today:
+            # A transaction is invisible before its transaction date even if
+            # its settlement metadata is already present in the ledger.
+            if txn.transaction_date > valuation_date:
+                continue
+            if txn.settlement_date <= valuation_date:
                 settled += txn.amount
             elif txn.amount > 0:
                 receivables += txn.amount
             else:
                 payables += abs(txn.amount)
-        
-        self._position = CashPosition(
+        return CashPosition(
             settled_cash=settled,
             unsettled_receivables=receivables,
             unsettled_payables=payables,
-            restricted_cash=self._position.restricted_cash,
-            last_updated=datetime.utcnow()
+            restricted_cash=self._restricted_cash_as_of(valuation_date),
+            last_updated=datetime.utcnow(),
         )
-    
+
+    def _update_position(self, as_of: Optional[date] = None) -> None:
+        """Refresh the cached position using the persistent/current clock."""
+        self._position = self._position_for_date(as_of)
+
     def get_position(self, as_of: Optional[date] = None) -> CashPosition:
-        """Get current cash position.
-        
-        Args:
-            as_of: Optional valuation date for this call only; does not
-                change the persistent configured date.
-        
-        Returns:
-            Current cash position snapshot
+        """Get current cash or a historical/future point-in-time cash position.
+
+        A per-call date is a read-only projection and never overwrites the
+        cached current position used by transaction authorization methods.
         """
-        self._update_position(as_of=as_of)
-        return self._position
-    
+        if as_of is None:
+            self._update_position()
+            return self._position
+        return self._position_for_date(as_of)
+
     def get_buying_power(self, reserve_pct: Decimal = Decimal('0.01')) -> Decimal:
         """Calculate available buying power.
         
@@ -420,6 +564,12 @@ class CashLedger:
         Returns:
             Available buying power
         """
+        if (
+            not isinstance(reserve_pct, Decimal)
+            or not reserve_pct.is_finite()
+            or not Decimal("0") <= reserve_pct <= Decimal("1")
+        ):
+            raise ValueError("reserve_pct must be a finite Decimal in [0, 1]")
         position = self.get_position()
         available = position.available_cash
         
@@ -440,8 +590,16 @@ class CashLedger:
         Returns:
             List of matching transactions
         """
+        if start_date is not None and type(start_date) is not date:
+            raise TypeError("start_date must be a datetime.date or None")
+        if end_date is not None and type(end_date) is not date:
+            raise TypeError("end_date must be a datetime.date or None")
+        if start_date is not None and end_date is not None and end_date < start_date:
+            raise ValueError("end_date cannot precede start_date")
+        if transaction_type is not None and not isinstance(transaction_type, CashTransactionType):
+            raise TypeError("transaction_type must be a CashTransactionType or None")
         result = []
-        
+
         for txn in self._transactions:
             if start_date and txn.transaction_date < start_date:
                 continue
@@ -463,6 +621,11 @@ class CashLedger:
         Returns:
             True if reconciled, False otherwise
         """
+        if not isinstance(expected_balance, Decimal) or not expected_balance.is_finite():
+            raise ValueError("expected_balance must be a finite Decimal")
+        if type(as_of) is not date:
+            raise TypeError("as_of must be a datetime.date")
+
         # Calculate settled balance as of date
         settled = Decimal('0')
         for txn in self._transactions:

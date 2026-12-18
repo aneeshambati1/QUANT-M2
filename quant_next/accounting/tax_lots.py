@@ -39,6 +39,7 @@ from dataclasses import dataclass, field, replace
 import logging
 import threading
 import calendar
+import re
 
 from quant_next.core.enums import TaxLotMethod, HoldingPeriod
 from quant_next.core.exceptions import TaxLotError, InsufficientFundsError
@@ -103,6 +104,39 @@ class TaxLot:
     split_factor: Decimal = Decimal('1')
     is_bonus: bool = False
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.lot_id, UUID) or not isinstance(self.security_id, UUID):
+            raise TypeError("tax lot and security IDs must be UUIDs")
+        if type(self.acquisition_date) is not date:
+            raise TypeError("acquisition_date must be a datetime.date")
+        if not isinstance(self.fifo_rank, int) or isinstance(self.fifo_rank, bool) or self.fifo_rank < 1:
+            raise ValueError("fifo_rank must be a positive integer")
+        for name, value, allow_zero in (
+            ("acquisition_price", self.acquisition_price, True),
+            ("quantity", self.quantity, False),
+            ("remaining_quantity", self.remaining_quantity, True),
+            ("acquisition_costs", self.acquisition_costs, True),
+            ("disposed_cost_basis", self.disposed_cost_basis, True),
+            ("split_factor", self.split_factor, False),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"{name} must be a finite Decimal")
+            if value < 0 or (not allow_zero and value == 0):
+                qualifier = "non-negative" if allow_zero else "positive"
+                raise ValueError(f"{name} must be {qualifier}")
+        if self.remaining_quantity > self.quantity:
+            raise ValueError("remaining_quantity cannot exceed quantity")
+        if self.disposed_cost_basis > self.total_acquisition_cost:
+            raise ValueError("disposed_cost_basis cannot exceed total acquisition cost")
+        if not isinstance(self.stt_paid_on_acquisition, bool):
+            raise TypeError("stt_paid_on_acquisition must be a boolean")
+        if not isinstance(self.is_bonus, bool):
+            raise TypeError("is_bonus must be a boolean")
+        if self.reference_id is not None and (
+            not isinstance(self.reference_id, str) or not self.reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
+
     @property
     def total_acquisition_cost(self) -> Decimal:
         """Exact total acquisition cost. Unchanged by splits."""
@@ -110,11 +144,12 @@ class TaxLot:
 
     @property
     def cost_basis_per_unit(self) -> Decimal:
-        """Display-only rounded cost basis per unit (not used for disposals)."""
-        if self.quantity == 0:
+        """Display-only rounded cost basis per remaining unit."""
+        if self.remaining_quantity <= 0:
             return Decimal('0')
-        total_cost = (self.acquisition_price * self.quantity) + self.acquisition_costs
-        return (total_cost / self.quantity).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        return (self.total_cost_basis / self.remaining_quantity).quantize(
+            Decimal('0.01'), rounding=ROUND_HALF_UP
+        )
 
     @property
     def total_cost_basis(self) -> Decimal:
@@ -167,10 +202,33 @@ class Disposal:
     split_factor_at_disposal: Decimal = Decimal('1')
 
     def __post_init__(self):
+        if not isinstance(self.disposal_id, UUID) or not isinstance(self.lot_id, UUID):
+            raise TypeError("disposal and lot IDs must be UUIDs")
+        if type(self.disposal_date) is not date:
+            raise TypeError("disposal_date must be a datetime.date")
+        if not isinstance(self.holding_period, HoldingPeriod):
+            raise TypeError("holding_period must be a HoldingPeriod")
+        for name, value in (
+            ("quantity", self.quantity),
+            ("proceeds_per_unit", self.proceeds_per_unit),
+            ("disposal_costs", self.disposal_costs),
+            ("realized_gain_loss", self.realized_gain_loss),
+            ("split_factor_at_disposal", self.split_factor_at_disposal),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"{name} must be a finite Decimal")
+        if self.quantity <= 0:
+            raise ValueError("quantity must be positive")
+        if self.proceeds_per_unit < 0:
+            raise ValueError("proceeds_per_unit must be non-negative")
+        if self.disposal_costs < 0:
+            raise ValueError("disposal_costs must be non-negative")
         if self.split_factor_at_disposal <= 0:
-            raise ValueError(
-                f"split_factor_at_disposal must be positive, "
-                f"got {self.split_factor_at_disposal}")
+            raise ValueError("split_factor_at_disposal must be positive")
+        if self.reference_id is not None and (
+            not isinstance(self.reference_id, str) or not self.reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
 
     @property
     def total_proceeds(self) -> Decimal:
@@ -195,8 +253,9 @@ class TaxLotLedger:
     - Lots are never deleted, only marked fully disposed.
     - FIFO ordering strictly enforced by fifo_rank.
     - Every disposal creates an immutable Disposal record.
-    - Monetary amounts (acquisition_costs, disposed_cost_basis) are never
-      altered by corporate-action adjustments.
+    - Split adjustments preserve monetary cost basis. Explicit source-backed
+      demerger allocations may reallocate only the remaining cost basis between
+      parent and successor lots; prior disposal basis remains immutable.
     - Historical Disposal records are never mutated; basis reconciliation is
       computed from split_factor_at_disposal.
     - Stock splits apply to ALL lots of a security, including bonus lots.
@@ -212,6 +271,7 @@ class TaxLotLedger:
         self._disp_refs: Dict[str, Tuple[Tuple, List[UUID]]] = {}
         self._applied_ca_actions: Dict[str, Tuple[Tuple, int]] = {}
         self._bonus_refs: Dict[str, Tuple[Tuple, List[UUID]]] = {}
+        self._demerger_refs: Dict[str, Tuple[Tuple, List[UUID]]] = {}
         self._lots: Dict[UUID, TaxLot] = {}
         self._disposals: List[Disposal] = []
         self._fifo_counters: Dict[UUID, int] = {}
@@ -249,16 +309,49 @@ class TaxLotLedger:
         Must be called BEFORE replaying actions after a restart, otherwise
         previously applied splits would be applied again.
         """
-        restored = 0
+        if not isinstance(snapshot, dict):
+            raise TypeError("corporate-action snapshot must be a dictionary")
+        pending: Dict[str, Tuple[Tuple, int]] = {}
         with self._lock:
             for action_id, rec in snapshot.items():
-                payload = (UUID(rec["security_id"]),
-                           int(rec["ratio_numerator"]),
-                           int(rec["ratio_denominator"]))
-                self._applied_ca_actions[action_id] = (payload, int(rec["lots_adjusted"]))
-                restored += 1
+                if not isinstance(action_id, str) or not action_id.strip():
+                    raise TaxLotError("restored corporate-action ID must be non-empty")
+                if not isinstance(rec, dict):
+                    raise TaxLotError(f"corporate-action record {action_id!r} must be a dictionary")
+                if action_id in self._demerger_refs:
+                    raise TaxLotError(
+                        f"corporate-action ID {action_id!r} is already registered as a demerger"
+                    )
+                security_raw = rec.get("security_id")
+                if not isinstance(security_raw, str):
+                    raise TaxLotError("restored split security_id must be a UUID string")
+                try:
+                    security_id = UUID(security_raw)
+                except ValueError as exc:
+                    raise TaxLotError("restored split security_id is invalid") from exc
+                numerator, denominator, lots_adjusted = (
+                    rec.get("ratio_numerator"),
+                    rec.get("ratio_denominator"),
+                    rec.get("lots_adjusted"),
+                )
+                if any(
+                    isinstance(value, bool) or not isinstance(value, int)
+                    for value in (numerator, denominator, lots_adjusted)
+                ):
+                    raise TaxLotError("restored split ratios and lots_adjusted must be integers")
+                if numerator <= 0 or denominator <= 0 or lots_adjusted < 0:
+                    raise TaxLotError("restored split ratios must be positive and lot count non-negative")
+                payload = (security_id, numerator, denominator)
+                restored_record = (payload, lots_adjusted)
+                existing = self._applied_ca_actions.get(action_id)
+                if existing is not None and existing != restored_record:
+                    raise TaxLotError(f"conflicting restored split reference {action_id!r}")
+                if action_id in pending and pending[action_id] != restored_record:
+                    raise TaxLotError(f"conflicting duplicate split reference {action_id!r}")
+                pending[action_id] = restored_record
+            self._applied_ca_actions.update(pending)
             self._durable_dedup_acknowledged = True
-        return restored
+        return len(pending)
 
     def bonus_action_references(self) -> Dict[str, Dict[str, Any]]:
         """Serializable snapshot of bonus action references."""
@@ -282,20 +375,385 @@ class TaxLotLedger:
         Must be called BEFORE replaying bonus actions after restart.
         Prevents duplicate bonus lot creation on replay.
         """
-        restored = 0
+        if not isinstance(snapshot, dict):
+            raise TypeError("bonus-action snapshot must be a dictionary")
+        pending: Dict[str, Tuple[Tuple, List[UUID]]] = {}
         with self._lock:
             for ref, rec in snapshot.items():
+                if not isinstance(ref, str) or not ref.strip():
+                    raise TaxLotError("restored bonus reference must be non-empty")
+                if not isinstance(rec, dict):
+                    raise TaxLotError(f"bonus record {ref!r} must be a dictionary")
+                security_raw = rec.get("security_id")
+                allotment_raw = rec.get("allotment_date")
+                if not isinstance(security_raw, str) or not isinstance(allotment_raw, str):
+                    raise TaxLotError("restored bonus security and allotment date must be strings")
+                try:
+                    security_id = UUID(security_raw)
+                    allotment_date = date.fromisoformat(allotment_raw)
+                except ValueError as exc:
+                    raise TaxLotError("restored bonus security or date is invalid") from exc
+                numerator, denominator = rec.get("ratio_numerator"), rec.get("ratio_denominator")
+                if any(
+                    isinstance(value, bool) or not isinstance(value, int)
+                    or value <= 0
+                    for value in (numerator, denominator)
+                ):
+                    raise TaxLotError("restored bonus ratios must be positive integers")
+                face_raw = rec.get("face_value")
+                if not isinstance(face_raw, str):
+                    raise TaxLotError("restored bonus face_value must be a Decimal string")
+                try:
+                    face_value = Decimal(face_raw)
+                except Exception as exc:
+                    raise TaxLotError("restored bonus face_value is invalid") from exc
+                if not face_value.is_finite() or face_value < 0:
+                    raise TaxLotError("restored bonus face_value must be finite and non-negative")
+                raw_lot_ids = rec.get("lot_ids", [])
+                if not isinstance(raw_lot_ids, list) or any(not isinstance(item, str) for item in raw_lot_ids):
+                    raise TaxLotError("restored bonus lot_ids must be a list of UUID strings")
+                try:
+                    lot_ids = [UUID(item) for item in raw_lot_ids]
+                except ValueError as exc:
+                    raise TaxLotError("restored bonus lot_ids contain an invalid UUID") from exc
+                if len(set(lot_ids)) != len(lot_ids) or any(item not in self._lots for item in lot_ids):
+                    raise TaxLotError("restored bonus lot_ids must be unique existing tax lots")
+                payload = (security_id, allotment_date, numerator, denominator, face_value)
+                restored_record = (payload, lot_ids)
+                existing = self._bonus_refs.get(ref)
+                if existing is not None and existing != restored_record:
+                    raise TaxLotError(f"conflicting restored bonus reference {ref!r}")
+                pending[ref] = restored_record
+            self._bonus_refs.update(pending)
+        return len(pending)
+
+    def demerger_action_references(self) -> Dict[str, Dict[str, Any]]:
+        """Serializable dedup snapshot for source-attributed demerger actions."""
+        with self._lock:
+            out: Dict[str, Dict[str, Any]] = {}
+            for action_id, (payload, child_lot_ids) in self._demerger_refs.items():
+                (
+                    source_security_id, target_security_id, effective_date,
+                    ratio_numerator, ratio_denominator, allocation_pct,
+                    child_acquisition_date, child_stt_paid, eligible_lot_ids,
+                    source_id, source_sha256,
+                ) = payload
+                out[action_id] = {
+                    "source_security_id": str(source_security_id),
+                    "target_security_id": str(target_security_id),
+                    "effective_date": effective_date.isoformat(),
+                    "ratio_numerator": ratio_numerator,
+                    "ratio_denominator": ratio_denominator,
+                    "child_cost_allocation_pct": str(allocation_pct),
+                    "child_acquisition_date": child_acquisition_date.isoformat(),
+                    "child_stt_paid": child_stt_paid,
+                    "eligible_lot_ids": [str(value) for value in eligible_lot_ids],
+                    "source_id": source_id,
+                    "source_sha256": source_sha256,
+                    "child_lot_ids": [str(value) for value in child_lot_ids],
+                }
+            return out
+
+    def restore_demerger_action_references(
+        self, snapshot: Dict[str, Dict[str, Any]]
+    ) -> int:
+        """Restore caller-persisted demerger dedup state after lots are restored."""
+        if not isinstance(snapshot, dict):
+            raise TypeError("demerger-action snapshot must be a dictionary")
+        pending: Dict[str, Tuple[Tuple, List[UUID]]] = {}
+        with self._lock:
+            for action_id, record in snapshot.items():
+                if not isinstance(action_id, str) or not action_id.strip():
+                    raise TaxLotError("restored demerger action ID must be non-empty")
+                if not isinstance(record, dict):
+                    raise TaxLotError(f"demerger record {action_id!r} must be a dictionary")
+                if action_id in self._applied_ca_actions:
+                    raise TaxLotError(
+                        f"corporate-action ID {action_id!r} is already registered as a split"
+                    )
+
+                def required_uuid(name: str) -> UUID:
+                    raw = record.get(name)
+                    if not isinstance(raw, str):
+                        raise TaxLotError(f"restored demerger {name} must be a UUID string")
+                    try:
+                        return UUID(raw)
+                    except ValueError as exc:
+                        raise TaxLotError(f"restored demerger {name} is invalid") from exc
+
+                def required_date(name: str) -> date:
+                    raw = record.get(name)
+                    if not isinstance(raw, str):
+                        raise TaxLotError(f"restored demerger {name} must be an ISO date string")
+                    try:
+                        return date.fromisoformat(raw)
+                    except ValueError as exc:
+                        raise TaxLotError(f"restored demerger {name} is invalid") from exc
+
+                numerator = record.get("ratio_numerator")
+                denominator = record.get("ratio_denominator")
+                if any(
+                    isinstance(value, bool) or not isinstance(value, int) or value <= 0
+                    for value in (numerator, denominator)
+                ):
+                    raise TaxLotError("restored demerger ratios must be positive integers")
+                allocation_raw = record.get("child_cost_allocation_pct")
+                if not isinstance(allocation_raw, str):
+                    raise TaxLotError("restored demerger allocation percentage must be a Decimal string")
+                try:
+                    allocation_pct = Decimal(allocation_raw)
+                except Exception as exc:
+                    raise TaxLotError("restored demerger allocation percentage is invalid") from exc
+                if (
+                    not allocation_pct.is_finite()
+                    or not Decimal("0") <= allocation_pct <= Decimal("1")
+                ):
+                    raise TaxLotError("restored demerger allocation percentage must be finite and in [0, 1]")
+                child_stt_paid = record.get("child_stt_paid")
+                if not isinstance(child_stt_paid, bool):
+                    raise TaxLotError("restored demerger child_stt_paid must be a boolean")
+                source_id = record.get("source_id")
+                source_sha256 = record.get("source_sha256")
+                if not isinstance(source_id, str) or not source_id.strip():
+                    raise TaxLotError("restored demerger source_id must be non-empty")
+                if not isinstance(source_sha256, str) or not re.fullmatch(
+                    r"[0-9a-fA-F]{64}", source_sha256
+                ):
+                    raise TaxLotError("restored demerger source_sha256 must be a SHA-256 digest")
+                eligible_raw = record.get("eligible_lot_ids")
+                if not isinstance(eligible_raw, list) or any(not isinstance(item, str) for item in eligible_raw):
+                    raise TaxLotError("restored demerger eligible_lot_ids must be a list of UUID strings")
+                child_raw = record.get("child_lot_ids", [])
+                if not isinstance(child_raw, list) or any(not isinstance(item, str) for item in child_raw):
+                    raise TaxLotError("restored demerger child_lot_ids must be a list of UUID strings")
+                try:
+                    eligible_ids = tuple(UUID(value) for value in eligible_raw)
+                    child_lot_ids = [UUID(value) for value in child_raw]
+                except ValueError as exc:
+                    raise TaxLotError("restored demerger lot IDs contain an invalid UUID") from exc
+                if not eligible_ids or len(set(eligible_ids)) != len(eligible_ids):
+                    raise TaxLotError("restored demerger eligible lot IDs must be non-empty and unique")
+                if len(set(child_lot_ids)) != len(child_lot_ids):
+                    raise TaxLotError("restored demerger child lot IDs must be unique")
+                if any(value not in self._lots for value in eligible_ids + tuple(child_lot_ids)):
+                    raise TaxLotError(
+                        f"cannot restore demerger {action_id!r}; referenced lots are missing"
+                    )
                 payload = (
-                    UUID(rec["security_id"]),
-                    date.fromisoformat(rec["allotment_date"]),
-                    int(rec["ratio_numerator"]),
-                    int(rec["ratio_denominator"]),
-                    Decimal(rec["face_value"]),
+                    required_uuid("source_security_id"),
+                    required_uuid("target_security_id"),
+                    required_date("effective_date"),
+                    numerator,
+                    denominator,
+                    allocation_pct,
+                    required_date("child_acquisition_date"),
+                    child_stt_paid,
+                    eligible_ids,
+                    source_id,
+                    source_sha256.lower(),
                 )
-                lot_ids = [UUID(i) for i in rec.get("lot_ids", [])]
-                self._bonus_refs[ref] = (payload, lot_ids)
-                restored += 1
-        return restored
+                existing = self._demerger_refs.get(action_id)
+                if existing is not None and existing != (payload, child_lot_ids):
+                    raise TaxLotError(
+                        f"conflicting restored demerger reference {action_id!r}"
+                    )
+                pending[action_id] = (payload, child_lot_ids)
+            self._demerger_refs.update(pending)
+            self._durable_dedup_acknowledged = True
+        return len(pending)
+
+    def apply_demerger(
+        self,
+        *,
+        action_id: str,
+        source_security_id: UUID,
+        successor_security_id: UUID,
+        effective_date: date,
+        ratio_numerator: int,
+        ratio_denominator: int,
+        child_cost_allocation_pct: Decimal,
+        child_acquisition_date: date,
+        child_stt_paid: bool,
+        eligible_source_lot_ids: List[UUID],
+        source_id: str,
+        source_sha256: str,
+    ) -> List[TaxLot]:
+        """Apply an explicitly sourced demerger to eligible open tax lots.
+
+        The operator must supply the official child-cost allocation and the
+        tax treatment inputs (child acquisition date and STT status). No
+        statutory percentage, holding-period rule, or STT treatment is guessed.
+
+        Only un-disposed share quantity and its remaining basis are transformed.
+        Existing disposed_cost_basis and immutable Disposal events are retained.
+        The successor lot's basis is allocated from the source lot's remaining
+        basis; the parent keeps the complementary residual. Action retries are
+        idempotent within this ledger instance and can be snapshotted/restored
+        through demerger_action_references().
+        """
+        if not isinstance(action_id, str) or not action_id.strip():
+            raise TaxLotError("demerger action_id is required")
+        if not isinstance(source_id, str) or not source_id.strip():
+            raise TaxLotError("demerger source_id is required")
+        if not isinstance(source_sha256, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{64}", source_sha256
+        ):
+            raise TaxLotError("demerger source_sha256 must be a 64-character SHA-256 digest")
+        if not isinstance(source_security_id, UUID) or not isinstance(successor_security_id, UUID):
+            raise TypeError("demerger security IDs must be UUIDs")
+        if type(effective_date) is not date or type(child_acquisition_date) is not date:
+            raise TypeError("demerger dates must be datetime.date values")
+        if source_security_id == successor_security_id:
+            raise TaxLotError("demerger source and successor securities must differ")
+        if (
+            isinstance(ratio_numerator, bool) or not isinstance(ratio_numerator, int)
+            or isinstance(ratio_denominator, bool) or not isinstance(ratio_denominator, int)
+            or ratio_numerator <= 0 or ratio_denominator <= 0
+        ):
+            raise TaxLotError("demerger ratio numerator and denominator must be positive integers")
+        if not isinstance(child_cost_allocation_pct, Decimal) or not child_cost_allocation_pct.is_finite():
+            raise TaxLotError("child_cost_allocation_pct must be a finite Decimal")
+        allocation_pct = child_cost_allocation_pct
+        if not Decimal("0") <= allocation_pct <= Decimal("1"):
+            raise TaxLotError("child_cost_allocation_pct must be in [0, 1]")
+        if not isinstance(child_stt_paid, bool):
+            raise TaxLotError("child_stt_paid must be an explicit boolean")
+        if not isinstance(eligible_source_lot_ids, (list, tuple)) or not eligible_source_lot_ids:
+            raise TaxLotError("eligible_source_lot_ids must be explicitly supplied")
+        if any(not isinstance(lot_id, UUID) for lot_id in eligible_source_lot_ids):
+            raise TaxLotError("eligible_source_lot_ids must contain UUID values")
+        if len(set(eligible_source_lot_ids)) != len(eligible_source_lot_ids):
+            raise TaxLotError("duplicate eligible source lot IDs are not allowed")
+
+        payload = (
+            source_security_id,
+            successor_security_id,
+            effective_date,
+            int(ratio_numerator),
+            int(ratio_denominator),
+            allocation_pct,
+            child_acquisition_date,
+            child_stt_paid,
+            tuple(eligible_source_lot_ids),
+            source_id,
+            source_sha256.lower(),
+        )
+        with self._lock:
+            if action_id in self._applied_ca_actions:
+                raise TaxLotError(
+                    f"corporate-action ID {action_id!r} is already registered as a split"
+                )
+            existing = self._demerger_refs.get(action_id)
+            if existing is not None:
+                if existing[0] != payload:
+                    raise TaxLotError(
+                        f"demerger action {action_id!r} already recorded with a different payload"
+                    )
+                return [self._lots[lot_id] for lot_id in existing[1]]
+
+            source_lots = []
+            for lot_id in eligible_source_lot_ids:
+                lot = self._lots.get(lot_id)
+                if lot is None:
+                    raise TaxLotError(f"eligible source lot {lot_id} does not exist")
+                if lot.security_id != source_security_id:
+                    raise TaxLotError(
+                        f"eligible lot {lot_id} belongs to {lot.security_id}, "
+                        f"not source security {source_security_id}"
+                    )
+                if lot.acquisition_date >= effective_date:
+                    raise TaxLotError(
+                        f"eligible lot {lot_id} was not acquired before the demerger effective date"
+                    )
+                if lot.remaining_quantity <= 0:
+                    raise TaxLotError(f"eligible source lot {lot_id} has no remaining quantity")
+                if lot.total_cost_basis < 0:
+                    raise TaxLotError(f"eligible source lot {lot_id} has negative remaining cost basis")
+                source_lots.append(lot)
+
+            ratio = Decimal(ratio_numerator) / Decimal(ratio_denominator)
+            planned_parent_lots: Dict[UUID, TaxLot] = {}
+            planned_child_lots: List[TaxLot] = []
+            next_target_rank = self._fifo_counters.get(successor_security_id, 0)
+
+            for source_lot in source_lots:
+                remaining_basis = source_lot.total_cost_basis
+                child_quantity = source_lot.remaining_quantity * ratio
+                child_basis = remaining_basis * allocation_pct
+                parent_remaining_basis = remaining_basis - child_basis
+
+                # Preserve prior disposal basis exactly, while reallocating only
+                # the un-disposed source-lot basis. The parent lot's total
+                # acquisition cost includes both historical disposal basis and
+                # the new parent-side remaining basis.
+                parent_total_basis = source_lot.disposed_cost_basis + parent_remaining_basis
+                parent_unit_cost = parent_total_basis / source_lot.quantity
+                updated_parent = replace(
+                    source_lot,
+                    acquisition_price=parent_unit_cost,
+                    acquisition_costs=Decimal("0"),
+                )
+                if (
+                    updated_parent.total_acquisition_cost
+                    != source_lot.disposed_cost_basis + parent_remaining_basis
+                    or updated_parent.disposed_cost_basis != source_lot.disposed_cost_basis
+                ):
+                    raise TaxLotError(
+                        f"demerger parent cost allocation failed for lot {source_lot.lot_id}"
+                    )
+                planned_parent_lots[source_lot.lot_id] = updated_parent
+
+                if child_quantity > 0:
+                    next_target_rank += 1
+                    child_unit_cost = child_basis / child_quantity
+                    child_lot = TaxLot(
+                        lot_id=uuid4(),
+                        security_id=successor_security_id,
+                        acquisition_date=child_acquisition_date,
+                        acquisition_price=child_unit_cost,
+                        quantity=child_quantity,
+                        remaining_quantity=child_quantity,
+                        acquisition_costs=Decimal("0"),
+                        stt_paid_on_acquisition=child_stt_paid,
+                        fifo_rank=next_target_rank,
+                        reference_id=f"{action_id}:{source_lot.lot_id}",
+                        disposed_cost_basis=Decimal("0"),
+                        split_factor=Decimal("1"),
+                        is_bonus=False,
+                    )
+                    if child_lot.total_cost_basis != child_basis:
+                        raise TaxLotError(
+                            f"demerger successor cost allocation failed for lot {source_lot.lot_id}"
+                        )
+                    planned_child_lots.append(child_lot)
+
+            # All lots and costs are checked before the first mutation.
+            for lot_id, updated_parent in planned_parent_lots.items():
+                self._lots[lot_id] = updated_parent
+            for child_lot in planned_child_lots:
+                self._lots[child_lot.lot_id] = child_lot
+                self._acquisition_history.append(child_lot)
+            if planned_child_lots:
+                self._fifo_counters[successor_security_id] = next_target_rank
+
+            child_ids = [lot.lot_id for lot in planned_child_lots]
+            self._demerger_refs[action_id] = (payload, child_ids)
+            if not self._durable_dedup_acknowledged:
+                logger.warning(
+                    "Demerger action %s recorded in-memory only. Persist "
+                    "demerger_action_references() and restore before replay.",
+                    action_id,
+                )
+            logger.info(
+                "Demerger %s allocated %.4f%% of remaining basis from %s to %s "
+                "across %d source lots",
+                action_id,
+                float(allocation_pct * Decimal("100")),
+                source_security_id,
+                successor_security_id,
+                len(planned_child_lots),
+            )
+            return list(planned_child_lots)
 
     # ------------------------------------------------------------------
     # Acquisitions
@@ -306,12 +764,29 @@ class TaxLotLedger:
                 stt_paid: bool = True,
                 reference_id: Optional[str] = None) -> TaxLot:
         """Record acquisition of securities."""
+        if not isinstance(security_id, UUID):
+            raise TypeError("security_id must be a UUID")
+        if type(acquisition_date) is not date:
+            raise TypeError("acquisition_date must be a datetime.date")
+        for name, value in (
+            ("price", price),
+            ("quantity", quantity),
+            ("acquisition_costs", acquisition_costs),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise TaxLotError(f"{name} must be a finite Decimal")
         if quantity <= 0:
             raise TaxLotError(f"Quantity must be positive, got {quantity}")
         if price < 0:
             raise TaxLotError(f"Price cannot be negative, got {price}")
         if acquisition_costs < 0:
             raise TaxLotError(f"Acquisition costs cannot be negative, got {acquisition_costs}")
+        if not isinstance(stt_paid, bool):
+            raise TypeError("stt_paid must be a boolean")
+        if reference_id is not None and (
+            not isinstance(reference_id, str) or not reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
 
         payload = (security_id, acquisition_date, price, quantity,
                    acquisition_costs, stt_paid)
@@ -366,10 +841,27 @@ class TaxLotLedger:
 
         All source_lot_ids are validated before any state is mutated.
         """
-        if bonus_ratio_denominator <= 0 or bonus_ratio_numerator <= 0:
-            raise TaxLotError("Bonus ratio numerator and denominator must be positive")
-        if face_value < 0:
-            raise TaxLotError(f"Face value cannot be negative, got {face_value}")
+        if not isinstance(security_id, UUID):
+            raise TypeError("security_id must be a UUID")
+        if type(allotment_date) is not date:
+            raise TypeError("allotment_date must be a datetime.date")
+        for name, value in (
+            ("bonus_ratio_numerator", bonus_ratio_numerator),
+            ("bonus_ratio_denominator", bonus_ratio_denominator),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise TaxLotError(f"{name} must be a positive integer")
+        if not isinstance(face_value, Decimal) or not face_value.is_finite() or face_value < 0:
+            raise TaxLotError("face_value must be a finite non-negative Decimal")
+        if source_lot_ids is not None:
+            if not isinstance(source_lot_ids, (list, tuple)):
+                raise TypeError("source_lot_ids must be a list or tuple of UUIDs")
+            if any(not isinstance(lot_id, UUID) for lot_id in source_lot_ids):
+                raise TypeError("source_lot_ids must contain UUID values")
+        if reference_id is not None and (
+            not isinstance(reference_id, str) or not reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
 
         payload = (security_id, allotment_date, bonus_ratio_numerator,
                    bonus_ratio_denominator, face_value)
@@ -403,39 +895,52 @@ class TaxLotLedger:
                 source_lots = [l for l in self._lots.values()
                                if l.security_id == security_id and not l.is_fully_disposed()]
 
-            bonus_lots: List[TaxLot] = []
-            for src in sorted(source_lots, key=lambda l: l.fifo_rank):
+            source_lots.sort(key=lambda lot: (lot.fifo_rank, lot.lot_id.hex))
+            planned_bonus_lots: List[TaxLot] = []
+            next_fifo_rank = self._fifo_counters.get(security_id, 0)
+            for src in source_lots:
                 bonus_qty = src.remaining_quantity * multiplier
+                if not bonus_qty.is_finite():
+                    raise TaxLotError(
+                        f"bonus ratio produced a non-finite quantity for source lot {src.lot_id}"
+                    )
                 if bonus_qty <= 0:
                     continue
 
-                if security_id not in self._fifo_counters:
-                    self._fifo_counters[security_id] = 0
-                self._fifo_counters[security_id] += 1
+                next_fifo_rank += 1
+                try:
+                    bonus_lot = TaxLot(
+                        lot_id=uuid4(), security_id=security_id,
+                        acquisition_date=allotment_date,
+                        acquisition_price=face_value,
+                        quantity=bonus_qty, remaining_quantity=bonus_qty,
+                        acquisition_costs=Decimal('0'),
+                        stt_paid_on_acquisition=False,
+                        fifo_rank=next_fifo_rank,
+                        reference_id=f"{reference_id}_bonus_{src.lot_id}" if reference_id else None,
+                        is_bonus=True,
+                    )
+                except (ArithmeticError, ValueError, TypeError) as exc:
+                    raise TaxLotError(
+                        f"bonus lot construction failed for source lot {src.lot_id}: {exc}"
+                    ) from exc
+                planned_bonus_lots.append(bonus_lot)
 
-                bonus_lot = TaxLot(
-                    lot_id=uuid4(), security_id=security_id,
-                    acquisition_date=allotment_date,
-                    acquisition_price=face_value,
-                    quantity=bonus_qty, remaining_quantity=bonus_qty,
-                    acquisition_costs=Decimal('0'),
-                    stt_paid_on_acquisition=False,
-                    fifo_rank=self._fifo_counters[security_id],
-                    reference_id=f"{reference_id}_bonus_{src.lot_id}" if reference_id else None,
-                    is_bonus=True)
-
+            # Commit only after every generated lot has passed its invariants.
+            for bonus_lot in planned_bonus_lots:
                 self._lots[bonus_lot.lot_id] = bonus_lot
                 self._acquisition_history.append(bonus_lot)
-                bonus_lots.append(bonus_lot)
+            if planned_bonus_lots:
+                self._fifo_counters[security_id] = next_fifo_rank
 
             # Record reference even when zero lots were produced.
             if reference_id is not None:
                 self._bonus_refs[reference_id] = (
-                    payload, [b.lot_id for b in bonus_lots])
+                    payload, [bonus_lot.lot_id for bonus_lot in planned_bonus_lots])
 
-        logger.info(f"Created {len(bonus_lots)} bonus lots for {security_id} "
+        logger.info(f"Created {len(planned_bonus_lots)} bonus lots for {security_id} "
                     f"({bonus_ratio_numerator}:{bonus_ratio_denominator})")
-        return bonus_lots
+        return planned_bonus_lots
 
     # ------------------------------------------------------------------
     # Disposals
@@ -445,10 +950,27 @@ class TaxLotLedger:
                 disposal_costs: Decimal = Decimal('0'),
                 reference_id: Optional[str] = None) -> List[Disposal]:
         """Dispose of securities following FIFO ordering."""
+        if not isinstance(security_id, UUID):
+            raise TypeError("security_id must be a UUID")
+        if type(disposal_date) is not date:
+            raise TypeError("disposal_date must be a datetime.date")
+        for name, value in (
+            ("quantity", quantity),
+            ("proceeds_per_unit", proceeds_per_unit),
+            ("disposal_costs", disposal_costs),
+        ):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise TaxLotError(f"{name} must be a finite Decimal")
         if quantity <= 0:
             raise TaxLotError(f"Disposal quantity must be positive, got {quantity}")
         if proceeds_per_unit < 0:
             raise TaxLotError(f"Proceeds cannot be negative, got {proceeds_per_unit}")
+        if disposal_costs < 0:
+            raise TaxLotError(f"disposal_costs cannot be negative, got {disposal_costs}")
+        if reference_id is not None and (
+            not isinstance(reference_id, str) or not reference_id.strip()
+        ):
+            raise ValueError("reference_id must be a non-empty string or None")
 
         payload = (security_id, disposal_date, quantity,
                    proceeds_per_unit, disposal_costs)
@@ -499,11 +1021,15 @@ class TaxLotLedger:
                     ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
                     allocated_costs += lot_disposal_costs
 
-                exact_unit_cost = lot.total_acquisition_cost / lot.quantity
                 if dispose_from_lot == lot.remaining_quantity:
                     cost_basis = lot.total_cost_basis
                 else:
-                    cost_basis = (exact_unit_cost * dispose_from_lot).quantize(
+                    # Use the remaining lot basis, not the original blended
+                    # acquisition unit cost. This matters after an explicit
+                    # corporate-action allocation reassigns basis while keeping
+                    # historical disposal basis immutable.
+                    remaining_unit_cost = lot.total_cost_basis / lot.remaining_quantity
+                    cost_basis = (remaining_unit_cost * dispose_from_lot).quantize(
                         Decimal('0.01'), rounding=ROUND_HALF_UP)
 
                 proceeds = proceeds_per_unit * dispose_from_lot
@@ -555,12 +1081,15 @@ class TaxLotLedger:
 
         Dedup state is in-memory; see module PERSISTENCE documentation.
         """
-        if action_id is None or not str(action_id).strip():
+        if not isinstance(action_id, str) or not action_id.strip():
             raise TaxLotError(
-                "action_id is required for adjust_for_split(). Use "
-                "adjust_for_split_unchecked() only for deliberate low-level replay.")
-        return self._apply_split(security_id, ratio_numerator, ratio_denominator,
-                                 action_id=str(action_id))
+                "action_id must be a non-empty string for adjust_for_split(). Use "
+                "adjust_for_split_unchecked() only for deliberate low-level replay."
+            )
+        return self._apply_split(
+            security_id, ratio_numerator, ratio_denominator,
+            action_id=action_id.strip(),
+        )
 
     def adjust_for_split_unchecked(self, security_id: UUID,
                                    ratio_numerator: int,
@@ -574,18 +1103,32 @@ class TaxLotLedger:
         logger.warning(
             "adjust_for_split_unchecked() applied %s:%s to %s WITHOUT idempotency "
             "protection; caller must guarantee exactly-once application",
-            ratio_numerator, ratio_denominator, security_id)
+            ratio_numerator, ratio_denominator, security_id,
+        )
         return self._apply_split(security_id, ratio_numerator, ratio_denominator, None)
 
     def _apply_split(self, security_id: UUID, ratio_numerator: int,
                      ratio_denominator: int, action_id: Optional[str]) -> int:
         """Internal split implementation. Applies to ALL lots including bonus."""
-        if ratio_denominator <= 0 or ratio_numerator <= 0:
-            raise TaxLotError("Split ratio numerator and denominator must be positive")
+        if not isinstance(security_id, UUID):
+            raise TypeError("security_id must be a UUID")
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value <= 0
+            for value in (ratio_numerator, ratio_denominator)
+        ):
+            raise TaxLotError("Split ratio numerator and denominator must be positive integers")
+        if action_id is not None and (
+            not isinstance(action_id, str) or not action_id.strip()
+        ):
+            raise TaxLotError("action_id must be a non-empty string or None")
 
         payload = (security_id, ratio_numerator, ratio_denominator)
 
         with self._lock:
+            if action_id is not None and action_id in self._demerger_refs:
+                raise TaxLotError(
+                    f"corporate-action ID {action_id!r} is already registered as a demerger"
+                )
             if action_id is not None and action_id in self._applied_ca_actions:
                 prev_payload, prev_count = self._applied_ca_actions[action_id]
                 if prev_payload == payload:
@@ -604,8 +1147,10 @@ class TaxLotLedger:
                     action_id)
 
             multiplier = Decimal(ratio_numerator) / Decimal(ratio_denominator)
-            adjusted = 0
+            planned_updates = []
 
+            # Validate every transformed lot before mutating the ledger. A
+            # failure in any later lot must not leave earlier lots split.
             for lot_id, lot in self._lots.items():
                 if lot.security_id != security_id:
                     continue
@@ -615,17 +1160,28 @@ class TaxLotLedger:
                 new_price = lot.acquisition_price / multiplier
                 new_split_factor = lot.split_factor * multiplier
 
-                updated = replace(
-                    lot, quantity=new_qty, remaining_quantity=new_remaining,
-                    acquisition_price=new_price, split_factor=new_split_factor)
+                try:
+                    updated = replace(
+                        lot,
+                        quantity=new_qty,
+                        remaining_quantity=new_remaining,
+                        acquisition_price=new_price,
+                        split_factor=new_split_factor,
+                    )
+                except (ArithmeticError, ValueError) as exc:
+                    raise TaxLotError(
+                        f"Split produced invalid financial state for lot {lot_id}: {exc}"
+                    ) from exc
 
                 if updated.total_acquisition_cost != lot.total_acquisition_cost:
                     raise TaxLotError(f"Split broke cost invariant for lot {lot_id}")
                 if updated.disposed_cost_basis != lot.disposed_cost_basis:
                     raise TaxLotError(f"Split changed disposed_cost_basis for lot {lot_id}")
+                planned_updates.append((lot_id, updated))
 
+            for lot_id, updated in planned_updates:
                 self._lots[lot_id] = updated
-                adjusted += 1
+            adjusted = len(planned_updates)
 
             if action_id is not None:
                 self._applied_ca_actions[action_id] = (payload, adjusted)
@@ -671,7 +1227,7 @@ class TaxLotLedger:
 
     def has_corporate_action(self, action_id: str) -> bool:
         with self._lock:
-            return action_id in self._applied_ca_actions
+            return action_id in self._applied_ca_actions or action_id in self._demerger_refs
 
     def get_disposals_by_reference(self, reference_id: str) -> List[Disposal]:
         with self._lock:
@@ -714,6 +1270,14 @@ class TaxLotLedger:
         disposals = [d for d in self._disposals if d.lot_id in lot_ids]
         disposals.sort(key=lambda d: d.disposal_date)
         return disposals
+
+    def get_disposals(self) -> List[Disposal]:
+        """Return a chronological copy of the immutable disposal history."""
+        with self._lock:
+            return sorted(
+                list(self._disposals),
+                key=lambda item: (item.disposal_date, item.disposal_id.hex),
+            )
 
     def disposals_in_current_basis(self, security_id: UUID) -> List[Dict[str, Any]]:
         """Audit view: each historical disposal reconciled into current share units.

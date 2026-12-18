@@ -1,6 +1,6 @@
 """Individual risk check implementations."""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN
 from typing import Optional, Dict, Tuple, List
 from uuid import UUID
 from dataclasses import dataclass
@@ -32,6 +32,9 @@ class CheckResult:
     threshold: Decimal
     breach_amount: Decimal
     message: str
+    # Highest whole-share quantity that remains strictly below the limit.
+    # None means this check does not provide a quantity-clipping recommendation.
+    max_approved_quantity: Optional[Decimal] = None
 
 
 class RiskChecker:
@@ -47,6 +50,23 @@ class RiskChecker:
         self.cash = cash_ledger
         self.nav_calc = nav_calculator
     
+    @staticmethod
+    def _max_quantity_below_limit(nav: Decimal, threshold: Decimal,
+                                  price: Decimal, current_qty: Decimal,
+                                  pending_qty: Decimal = Decimal('0')) -> Decimal:
+        """Return the largest whole-share addition strictly below a value limit."""
+        if nav <= 0 or threshold <= 0 or price <= 0:
+            return Decimal('0')
+        remaining = (nav * threshold / price) - current_qty - pending_qty
+        if remaining <= 0:
+            return Decimal('0')
+        quantity = remaining.to_integral_value(rounding=ROUND_DOWN)
+        # Limits use strict inequality. A quantity exactly on the boundary is
+        # not safe, so step down by one whole share when required.
+        while quantity > 0 and (current_qty + pending_qty + quantity) * price >= nav * threshold:
+            quantity -= Decimal('1')
+        return max(Decimal('0'), quantity)
+
     def check_position_size(self, security_id: UUID, 
                            proposed_quantity: Decimal,
                            proposed_price: Decimal,
@@ -64,7 +84,8 @@ class RiskChecker:
                 current_value=Decimal('0'),
                 threshold=limit.threshold,
                 breach_amount=Decimal('0'),
-                message="Cannot check position size: NAV is zero or negative"
+                message="Cannot check position size: NAV is zero or negative",
+                max_approved_quantity=Decimal('0')
             )
         
         current_qty = self.tax_lots.get_total_position(security_id)
@@ -81,7 +102,10 @@ class RiskChecker:
             current_value=position_pct,
             threshold=limit.threshold,
             breach_amount=breach,
-            message=f"Position {position_pct:.2%} vs limit {limit.threshold:.2%}"
+            message=f"Position {position_pct:.2%} vs limit {limit.threshold:.2%}",
+            max_approved_quantity=self._max_quantity_below_limit(
+                nav, limit.threshold, proposed_price, current_qty
+            )
         )
     
     def check_cash_reserve(self, limit: RiskLimit, nav: Decimal) -> CheckResult:
@@ -156,7 +180,8 @@ class RiskChecker:
                 passed=False, limit=limit,
                 current_value=Decimal('0'), threshold=limit.threshold,
                 breach_amount=Decimal('0'),
-                message="Cannot check exposure: NAV is zero or negative"
+                message="Cannot check exposure: NAV is zero or negative",
+                max_approved_quantity=Decimal('0')
             )
         
         current_qty = self.tax_lots.get_total_position(security_id)
@@ -177,6 +202,9 @@ class RiskChecker:
                 f"Total exposure {exposure_pct:.2%} "
                 f"(current={current_qty}, pending={pending_buy_qty}, "
                 f"proposed={proposed_additional_qty}) vs limit {limit.threshold:.2%}"
+            ),
+            max_approved_quantity=self._max_quantity_below_limit(
+                nav, limit.threshold, price, current_qty, pending_buy_qty
             )
         )
     

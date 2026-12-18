@@ -81,7 +81,7 @@ class TestCorporateActions:
         split = CorporateActionEvent(
             exchange=ExchangeCode.NSE, symbol="SPL", isin=None,
             action_type="SPLIT", ex_date=date(2024, 1, 8), record_date=None,
-            announcement_date=date(2024, 1, 1), ratio_numerator=1, ratio_denominator=2,
+            announcement_date=date(2024, 1, 1), ratio_numerator=2, ratio_denominator=1,
         )
 
         pipe = HistoricalIngestionPipeline(universe_builder=_lenient_builder())
@@ -121,8 +121,15 @@ class TestDelistingAndPIT:
         pipe = HistoricalIngestionPipeline(universe_builder=_lenient_builder())
         pipe.ingest_directory(tmp_path, date(2024, 1, 1), date(2024, 1, 12), ExchangeCode.NSE)
 
-        # Query as_of Jan 8 but request window through Jan 12
-        prices = pipe.get_adjusted_prices(date(2024, 1, 8), date(2024, 1, 1), date(2024, 1, 12))
+        # A query window extending beyond its knowledge cutoff is rejected.
+        with pytest.raises(ValueError, match="end_date cannot be after"):
+            pipe.get_adjusted_prices(
+                date(2024, 1, 8), date(2024, 1, 1), date(2024, 1, 12)
+            )
+        # A valid window ending at the cutoff returns no future prices.
+        prices = pipe.get_adjusted_prices(
+            date(2024, 1, 8), date(2024, 1, 1), date(2024, 1, 8)
+        )
         assert all(d <= date(2024, 1, 8) for d, _ in prices["AAA"])
         assert prices["AAA"][-1][0] == date(2024, 1, 8)
 

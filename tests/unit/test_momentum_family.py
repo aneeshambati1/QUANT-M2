@@ -3,15 +3,26 @@
 import pytest
 from datetime import date, timedelta
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from quant_next.discovery.momentum_family import MomentumFamily
 from quant_next.discovery.base import SignalStrength
 from quant_next.research.mechanism_spec import MechanismHorizon
 
 
-AS_OF_DATE = date(2024, 12, 31)
+TEST_INSTRUMENT_NAMESPACE = UUID("6f1c2a4e-9b7d-4e3a-8c5f-2d9a1b0c7e42")
 
+
+def _with_test_instrument_ids(market_data):
+    """Attach explicitly synthetic IDs to isolated algorithm fixtures."""
+    market_data["instrument_ids"] = {
+        symbol: uuid5(TEST_INSTRUMENT_NAMESPACE, f"synthetic:{symbol}")
+        for symbol in market_data.get("universe", set())
+    }
+    return market_data
+
+
+AS_OF_DATE = date(2024, 12, 31)
 
 def _synth_prices_dense(end_date: date, trend_up=True, seed_offset=0):
     """Generate price series using CONSECUTIVE CALENDAR DAYS.
@@ -43,6 +54,17 @@ def _synth_prices_dense(end_date: date, trend_up=True, seed_offset=0):
 
 
 class TestMomentumSignalGeneration:
+    def test_candidate_without_canonical_instrument_id_is_skipped(self):
+        market_data = {
+            "adjusted_prices": {
+                "WINNER": _synth_prices_dense(self.as_of, trend_up=True),
+                "LOSER": _synth_prices_dense(self.as_of, trend_up=False, seed_offset=50),
+            },
+            "universe": {"WINNER", "LOSER"},
+        }
+        assert self.family.scan(market_data, {}, self.as_of) == []
+
+
     def setup_method(self):
         self.family = MomentumFamily()
         self.as_of = AS_OF_DATE
@@ -55,7 +77,7 @@ class TestMomentumSignalGeneration:
             "adjusted_prices": {"WINNER": winners, "LOSER": losers},
             "universe": {"WINNER", "LOSER"},
         }
-        signals = self.family.scan(market_data, {}, self.as_of)
+        signals = self.family.scan(_with_test_instrument_ids(market_data), {}, self.as_of)
         
         assert len(signals) >= 1, (
             f"Expected >=1 signal, got {len(signals)}. "
@@ -70,7 +92,7 @@ class TestMomentumSignalGeneration:
         flat_const = [(d, Decimal("100")) for d, _ in flat_raw]
         
         market_data = {"adjusted_prices": {"FLAT": flat_const}, "universe": {"FLAT"}}
-        signals = self.family.scan(market_data, {}, self.as_of)
+        signals = self.family.scan(_with_test_instrument_ids(market_data), {}, self.as_of)
         
         for sig in signals:
             assert abs(sig.raw_features["momentum_score"]) < 0.01
@@ -78,7 +100,7 @@ class TestMomentumSignalGeneration:
     def test_insufficient_history_filtered(self):
         short = _synth_prices_dense(self.as_of, trend_up=True)[:50]
         market_data = {"adjusted_prices": {"SHORT": short}, "universe": {"SHORT"}}
-        signals = self.family.scan(market_data, {}, self.as_of)
+        signals = self.family.scan(_with_test_instrument_ids(market_data), {}, self.as_of)
         assert len(signals) == 0
 
     def test_skip_period_respected(self):
@@ -92,7 +114,7 @@ class TestMomentumSignalGeneration:
         full_series = rising + [(dt, Decimal("50")) for dt in crash_dates]
         
         market_data = {"adjusted_prices": {"CRASHER": full_series}, "universe": {"CRASHER"}}
-        signals = self.family.scan(market_data, {}, self.as_of)
+        signals = self.family.scan(_with_test_instrument_ids(market_data), {}, self.as_of)
         
         if signals:
             assert signals[0].raw_features["momentum_score"] > 0
@@ -126,7 +148,7 @@ class TestSignalStructure:
         family = MomentumFamily()
         prices = _synth_prices_dense(self.AS_OF, trend_up=True)
         md = {"adjusted_prices": {"X": prices}, "universe": {"X"}}
-        sigs = family.scan(md, {}, self.AS_OF)
+        sigs = family.scan(_with_test_instrument_ids(md), {}, self.AS_OF)
         
         assert len(sigs) >= 1, f"No signals generated. Series len={len(prices)}"
         s = sigs[0]
@@ -134,8 +156,8 @@ class TestSignalStructure:
         assert s.thesis != ""
         assert s.bear_case != ""
         assert s.expected_horizon in (MechanismHorizon.SHORT_TERM, MechanismHorizon.MEDIUM_TERM)
-        assert isinstance(s.confidence_score, float)
-        assert 0.59 <= s.confidence_score <= 1.01
+        assert s.confidence_score is None  # rank percentile is not a probability
+        assert 0.0 <= s.raw_features["percentile"] <= 1.0
 
     def test_percentile_boundaries(self):
         n = 100
@@ -152,9 +174,27 @@ class TestSignalStructure:
             spreads[f"S{i:03d}"] = scaled_series
             
         md = {"adjusted_prices": spreads, "universe": set(spreads.keys())}
-        sigs = MomentumFamily().scan(md, {}, self.AS_OF)
+        sigs = MomentumFamily().scan(_with_test_instrument_ids(md), {}, self.AS_OF)
         
         strengths = [s.signal_strength for s in sigs]
         assert len(sigs) > 0, f"No signals at all! Spread count={len(spreads)}"
         assert SignalStrength.STRONG in strengths or SignalStrength.MODERATE in strengths
-        assert all(0.59 <= s.confidence_score <= 1.01 for s in sigs)
+        assert all(0.0 <= s.raw_features["percentile"] <= 1.0 for s in sigs)
+
+
+    def test_signal_identity_is_stable_across_repeated_scans(self):
+        family = MomentumFamily()
+        as_of = AS_OF_DATE
+        prices = _synth_prices_dense(as_of, trend_up=True)
+        md = _with_test_instrument_ids({
+            "adjusted_prices": {"X": prices},
+            "universe": {"X"},
+        })
+        first = family.scan(md, {}, as_of)
+        second = family.scan(md, {}, as_of)
+        assert first
+        assert [signal.signal_id for signal in first] == [
+            signal.signal_id for signal in second
+        ]
+        assert all(signal.estimated_edge is None for signal in first)
+        assert all(signal.confidence_score is None for signal in first)

@@ -16,7 +16,8 @@ from uuid import UUID, uuid4
 import logging
 
 from quant_next.discovery.base import (
-    DiscoveryFamily, DiscoverySignal, SignalStrength,
+    DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid,
+    deterministic_signal_id,
 )
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismStatus, MechanismHorizon,
@@ -70,6 +71,8 @@ class MomentumFamily(DiscoveryFamily):
             sizing_approach="Equal-weight within signal-strength tier",
             execution_requirements="Next-day open entry; limit orders preferred",
             validation_plan="Walk-forward vs ZCB across multiple regimes",
+            baseline_comparison=("Equal-weight eligible-universe buy-and-hold, cash, "
+                                 "and sector-adjusted momentum baselines."),
         )
 
     def scan(self, market_data: Dict[str, Any],
@@ -119,6 +122,11 @@ class MomentumFamily(DiscoveryFamily):
             pctile = 1.0 - rank_idx / max(n, 1)
             if pctile < 0.60:
                 continue
+            instrument_uuid = resolve_instrument_uuid(market_data, sym)
+            if instrument_uuid is None:
+                logger.warning("Skipping %s momentum signal: no canonical PIT instrument ID", sym)
+                continue
+
             if pctile >= 0.80:
                 strength = SignalStrength.STRONG
                 horizon = MechanismHorizon.SHORT_TERM
@@ -127,8 +135,8 @@ class MomentumFamily(DiscoveryFamily):
                 horizon = MechanismHorizon.MEDIUM_TERM
 
             signals.append(DiscoverySignal(
-                signal_id=uuid4(),
-                security_id=UUID(int=hash(sym) % (2**128)),  # placeholder; resolved by SecurityMaster
+                signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, "momentum_12_1"),
+                security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
                 signal_strength=strength,
@@ -136,8 +144,8 @@ class MomentumFamily(DiscoveryFamily):
                 supporting_evidence=[f"return={score:.4f}", f"consistency={pctile:.0%}"],
                 contradicting_evidence=[],
                 bear_case="Momentum reversal risk in regime change",
-                estimated_edge=Decimal(str(round(score, 6))),
-                confidence_score=pctile,
+                estimated_edge=None,
+                confidence_score=None,
                 expected_horizon=horizon,
                 causal_source_type=CausalSourceType.PRICE_PATTERN,
                 causal_entity_id=sym,

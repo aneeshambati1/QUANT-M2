@@ -11,7 +11,7 @@ import pytest
 import random
 from datetime import date, timedelta
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from quant_next.integration.simulation import SimulationHarness, SimulationReport
 from quant_next.integration.orchestrator import TradingOrchestrator, OrchestratorConfig
@@ -21,6 +21,8 @@ from quant_next.discovery.rotation_family import RotationFamily
 from quant_next.discovery.volatility_timing_family import VolatilityTimingFamily
 from quant_next.paper.trading_engine import PaperTradingEngine
 from quant_next.persistence.health_monitor import HealthMonitor, HealthStatus
+from quant_next.risk.authority import RiskAuthority
+from quant_next.risk.limits import DefaultLimits
 
 
 AS_OF = date(2024, 12, 31)
@@ -62,11 +64,47 @@ def _synthetic_universe():
     return prices, set(prices.keys()), sectors
 
 
+TEST_INSTRUMENT_NAMESPACE = UUID("6f1c2a4e-9b7d-4e3a-8c5f-2d9a1b0c7e42")
+
+
+def _run_synthetic(harness, prices, universe):
+    """Supply explicit synthetic IDs and synthetic-market liquidity assumptions."""
+    instrument_ids = {
+        symbol: uuid5(TEST_INSTRUMENT_NAMESPACE, f"synthetic:{symbol}")
+        for symbol in universe
+    }
+    return harness.run(
+        _sim_dates(), prices, universe,
+        volumes={symbol: 1_000_000 for symbol in universe},
+        volatilities={symbol: Decimal("0.02") for symbol in universe},
+        instrument_ids=instrument_ids,
+    )
+
+
 def _build_simulation():
     prices, universe, sectors = _synthetic_universe()
     engine = PaperTradingEngine(initial_cash=Decimal("1000000"))
+    # This is a synthetic structural test that deliberately exercises the
+    # order/fill path. Use an explicitly test-only 10% per-name limit so the
+    # legacy research allocator's proposals can reach the paper broker.
+    # Production DefaultLimits remain unchanged at the conservative 5%.
+    synthetic_limits = DefaultLimits(
+        max_position_pct=Decimal("0.10")
+    ).to_risk_limits(approved_by="synthetic-structural-test")
+    synthetic_risk = RiskAuthority(
+        engine.portfolio.tax_lots,
+        engine.portfolio.cash_ledger,
+        engine.portfolio.nav_calculator,
+        initial_limits=synthetic_limits,
+    )
+    synthetic_risk.order_manager = engine.portfolio.order_manager
+    engine.portfolio.risk_authority = synthetic_risk
+
     config = OrchestratorConfig(
-        enable_market_state=True, enable_adaptive_exits=True, record_outcomes=True,
+        enable_market_state=True,
+        enable_adaptive_exits=True,
+        record_outcomes=True,
+        allow_legacy_heuristic_execution=True,  # synthetic structural test only
     )
     orchestrator = TradingOrchestrator(
         config,
@@ -84,7 +122,7 @@ def _sim_dates():
 class TestEndToEndSimulation:
     def test_simulation_completes_with_nav_series(self):
         harness, engine, prices, universe = _build_simulation()
-        report = harness.run(_sim_dates(), prices, universe)
+        report = _run_synthetic(harness, prices, universe)
 
         assert isinstance(report, SimulationReport)
         assert report.n_days == SIM_DAYS
@@ -95,7 +133,7 @@ class TestEndToEndSimulation:
 
     def test_signals_and_orders_flow_through_system(self):
         harness, engine, prices, universe = _build_simulation()
-        report = harness.run(_sim_dates(), prices, universe)
+        report = _run_synthetic(harness, prices, universe)
 
         # With mixed synthetic regimes, discovery MUST produce signals
         assert report.total_signals > 0, "Discovery produced no signals across the simulation"
@@ -106,7 +144,7 @@ class TestEndToEndSimulation:
 
     def test_positions_created_and_portfolio_intact(self):
         harness, engine, prices, universe = _build_simulation()
-        report = harness.run(_sim_dates(), prices, universe)
+        report = _run_synthetic(harness, prices, universe)
 
         state = engine.get_portfolio_state()
         assert "positions" in state
@@ -118,7 +156,7 @@ class TestEndToEndSimulation:
 
     def test_max_drawdown_is_finite_and_bounded(self):
         harness, engine, prices, universe = _build_simulation()
-        report = harness.run(_sim_dates(), prices, universe)
+        report = _run_synthetic(harness, prices, universe)
 
         assert 0 <= report.max_drawdown_pct <= 100
         # Synthetic data with 5%+ cash reserve: catastrophic loss is impossible
@@ -126,7 +164,7 @@ class TestEndToEndSimulation:
 
     def test_health_monitor_after_simulation(self):
         harness, engine, prices, universe = _build_simulation()
-        report = harness.run(_sim_dates(), prices, universe)
+        report = _run_synthetic(harness, prices, universe)
 
         hm = HealthMonitor()
         hm.check_accounting_integrity(report.validation_issues)
@@ -140,7 +178,7 @@ class TestEndToEndSimulation:
 
     def test_report_disclaimer_present(self):
         harness, engine, prices, universe = _build_simulation()
-        report = harness.run(_sim_dates(), prices, universe)
+        report = _run_synthetic(harness, prices, universe)
         assert report.data_type == "synthetic"
         assert "not_a_profitability_claim" in report.disclaimer
 

@@ -128,9 +128,9 @@ class ExperimentManifest:
     def verify_integrity(self) -> bool:
         """Verify manifest hasn't been tampered with."""
         expected_hash = self.config_hash
-        if not expected_hash:
-            logger.warning("No config_hash to verify against")
-            return True
+        if not isinstance(expected_hash, str) or not expected_hash:
+            logger.error("Manifest integrity check failed: config_hash is missing")
+            return False
         
         computed_hash = self.compute_hash()
         if computed_hash != expected_hash:

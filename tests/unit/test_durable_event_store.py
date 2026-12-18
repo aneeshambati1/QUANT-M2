@@ -29,21 +29,26 @@ class TestAppendAndRecovery:
             assert store2.get_event_count() == 5
             assert store2.is_recovered
 
-    def test_recovery_with_snapshot_skips_old_entries(self):
+    def test_recovery_ignores_opaque_snapshot_and_replays_every_event(self):
         with tempfile.TemporaryDirectory() as td:
             jp = Path(td) / "test.journal"
             sd = Path(td) / "snaps"
             store = DurableEventStore(jp, sd)
             store.append_event("EVT_0", {"i": 0})
             store.append_event("EVT_1", {"i": 1})
-            store._take_snapshot()
+            # This is only a diagnostic snapshot; the generic event store
+            # cannot prove that it contains restorable portfolio state.
+            store._snapshots.capture(
+                Decimal("0"), {}, Decimal("0"), 2, extra={"placeholder": True}
+            )
             store.append_event("EVT_2", {"i": 2})
             store.append_event("EVT_3", {"i": 3})
             store2 = DurableEventStore(jp, sd)
             stats = store2.recover()
-            assert stats["snapshot_loaded"] is True
-            assert stats["entries_replayed"] == 2
+            assert stats["snapshot_loaded"] is False
+            assert stats["entries_replayed"] == 4
             assert store2.get_event_count() == 4
+            assert [event["sequence"] for event in store2.get_events()] == [1, 2, 3, 4]
 
     def test_empty_journal_recovery(self):
         with tempfile.TemporaryDirectory() as td:
@@ -86,11 +91,24 @@ class TestStatistics:
             assert stats["recovered"] is False
             assert "snapshots_available" in stats
 
-    def test_auto_snapshot_at_interval(self):
+    def test_generic_store_never_creates_placeholder_snapshots(self):
         with tempfile.TemporaryDirectory() as td:
             store = DurableEventStore(Path(td) / "test.journal", Path(td) / "snaps")
-            store.SNAPSHOT_INTERVAL = 3
             for i in range(6):
                 store.append_event(f"EVT_{i}", {"i": i})
             stats = store.statistics()
-            assert stats["snapshots_available"] >= 2
+            assert stats["snapshots_available"] == 0
+            assert stats["snapshot_restoration"] == "disabled_without_domain_reducer"
+
+
+    def test_recovery_fails_without_publishing_partial_history_when_journal_corrupt(self):
+        from quant_next.persistence.event_journal import JournalIntegrityError
+
+        with tempfile.TemporaryDirectory() as td:
+            jp = Path(td) / "broken.journal"
+            store = DurableEventStore(jp, Path(td) / "snaps")
+            store.append_event("GOOD", {"value": 1})
+            with open(jp, "a", encoding="utf-8") as handle:
+                handle.write("{invalid-json}\\n")
+            with pytest.raises(JournalIntegrityError):
+                DurableEventStore(jp, Path(td) / "snaps")

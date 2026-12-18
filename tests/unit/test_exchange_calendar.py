@@ -1,0 +1,59 @@
+"""Tests for the provenance-graded exchange session calendar."""
+from datetime import date
+
+import pytest
+
+from quant_next.truth.exchange_calendar import CalendarGrade, ExchangeCalendar
+
+
+def test_default_calendar_is_explicitly_weekend_only():
+    cal = ExchangeCalendar("NSE")
+    assert cal.grade is CalendarGrade.WEEKEND_ONLY
+    assert cal.is_trading_day(date(2024, 1, 26))  # not known without a source file
+    assert not cal.is_trading_day(date(2024, 1, 27))  # Saturday
+
+
+def test_injected_holiday_file_changes_sessions_and_grade():
+    cal = ExchangeCalendar("NSE")
+    cal.add_holidays(
+        [date(2024, 1, 26), date(2024, 3, 25)],
+        source_id="NSE-2024-holiday-file-sha256:abc123",
+        grade=CalendarGrade.VERIFIED_OFFICIAL,
+        note="Fixture only; production source hash must be the actual file hash.",
+    )
+    assert cal.grade is CalendarGrade.VERIFIED_OFFICIAL
+    assert not cal.is_trading_day(date(2024, 1, 26))
+    assert cal.coverage.holiday_count == 2
+    assert cal.coverage.source_ids == ("NSE-2024-holiday-file-sha256:abc123",)
+
+
+def test_trading_day_windows_exclude_weekends_and_injected_holidays():
+    cal = ExchangeCalendar(
+        "NSE",
+        holidays=[date(2024, 1, 26)],
+        source_id="fixture",
+        grade=CalendarGrade.RECONSTRUCTED,
+    )
+    assert cal.last_n_trading_days(date(2024, 1, 29), 3) == [
+        date(2024, 1, 24),
+        date(2024, 1, 25),
+        date(2024, 1, 29),
+    ]
+
+
+def test_shift_and_session_distance():
+    cal = ExchangeCalendar("NSE", holidays=[date(2024, 1, 26)], source_id="fixture")
+    assert cal.shift_trading_days(date(2024, 1, 25), 1) == date(2024, 1, 29)
+    assert cal.shift_trading_days(date(2024, 1, 29), -1) == date(2024, 1, 25)
+    assert cal.session_distance(date(2024, 1, 25), date(2024, 1, 29)) == 1
+    assert cal.shift_trading_days(date(2024, 1, 27), 0) == date(2024, 1, 25)
+
+
+def test_invalid_calendar_requests_fail_clearly():
+    cal = ExchangeCalendar("NSE")
+    with pytest.raises(ValueError):
+        cal.trading_days(date(2024, 2, 2), date(2024, 2, 1))
+    with pytest.raises(ValueError):
+        cal.last_n_trading_days(date(2024, 1, 1), -1)
+    with pytest.raises(ValueError):
+        cal.add_holidays([date(2024, 1, 1)], source_id="")

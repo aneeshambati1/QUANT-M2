@@ -44,26 +44,19 @@ class TestCorporateActionFactor:
     def test_split_factor(self):
         ca = CorporateActionEvent(
             exchange=ExchangeCode.NSE, symbol="INFY", isin="INE009A01021",
-            action_type="SPLIT", ex_date=date(2024, 3, 1), record_date=date(2024, 2, 28),
-            announcement_date=date(2024, 1, 15), ratio_numerator=1, ratio_denominator=2,
+            action_type="SPLIT", ex_date=date(2024, 3, 1), record_date=date(2024, 3, 2),
+            announcement_date=date(2024, 1, 15), ratio_numerator=2, ratio_denominator=1,
         )
         assert ca.price_adjustment_factor == Decimal("0.5")
 
-    def test_bonus_factor_matches_production_convention(self):
-        """Production uses num/den for both SPLIT and BONUS.
-        
-        KNOWN LIMITATION: For a 1:1 bonus, economically the factor should be 2
-        (shares double, price halves). Current implementation returns 1. This is
-        documented in PriceAdjuster docstring and flagged for Batch 2C refinement.
-        The test asserts ACTUAL production behaviour, not ideal economics.
-        """
+    def test_bonus_factor_uses_post_bonus_share_count(self):
+        """A 1:1 bonus doubles shares, so historical prices are halved."""
         ca = CorporateActionEvent(
             exchange=ExchangeCode.NSE, symbol="HDFCBANK", isin="INE040A01034",
-            action_type="BONUS", ex_date=date(2023, 11, 1), record_date=date(2023, 10, 31),
+            action_type="BONUS", ex_date=date(2023, 11, 1), record_date=date(2023, 11, 2),
             announcement_date=date(2023, 9, 1), ratio_numerator=1, ratio_denominator=1,
         )
-        # Matches production: num/den = 1/1 = 1
-        assert ca.price_adjustment_factor == Decimal("1")
+        assert ca.price_adjustment_factor == Decimal("0.5")
 
     def test_dividend_no_price_factor(self):
         ca = CorporateActionEvent(

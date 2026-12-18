@@ -125,6 +125,65 @@ class TestFillProcessor:
         assert settled_pos.settled_cash == initial_cash + expected_increase
         assert settled_pos.unsettled_receivables == Decimal('0')
     
+    def test_reconcile_accepts_itemized_fee_metadata_when_it_matches_fill(self):
+        order_id = self.manager.create_order(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("100"),
+            price=Decimal("50"),
+        )
+        self.manager.submit_order(order_id)
+        metadata = {
+            "fee_model": "effective_dated_schedule",
+            "fee_breakdown": {
+                "schedule_id": "broker-reconciled-fixture",
+                "schedule_grade": "broker_reconciled",
+                "exchange": "NSE",
+                "trade_date": datetime.utcnow().date().isoformat(),
+                "total": "5.00",
+                "lines": [
+                    {"code": "brokerage", "amount": "2.00"},
+                    {"code": "stt", "amount": "3.00"},
+                ],
+            },
+        }
+        self.manager.record_fill(
+            order_id, Decimal("100"), Decimal("50"), Decimal("5.00"),
+            metadata=metadata,
+        )
+        assert self.processor.reconcile() == []
+
+    def test_reconcile_detects_itemized_fee_lines_not_equal_to_fill_fees(self):
+        order_id = self.manager.create_order(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("100"),
+            price=Decimal("50"),
+        )
+        self.manager.submit_order(order_id)
+        metadata = {
+            "fee_model": "effective_dated_schedule",
+            "fee_breakdown": {
+                "schedule_id": "broker-reconciled-fixture",
+                "schedule_grade": "broker_reconciled",
+                "exchange": "NSE",
+                "trade_date": datetime.utcnow().date().isoformat(),
+                "total": "5.00",
+                "lines": [
+                    {"code": "brokerage", "amount": "2.00"},
+                    {"code": "stt", "amount": "2.00"},
+                ],
+            },
+        }
+        self.manager.record_fill(
+            order_id, Decimal("100"), Decimal("50"), Decimal("5.00"),
+            metadata=metadata,
+        )
+        problems = self.processor.reconcile()
+        assert any("fee line sum 4.00 != breakdown total 5.00" in item for item in problems)
+
     def test_idempotent_fill_processing(self):
         """Test that processing same fill twice is idempotent."""
         order_id = self.manager.create_order(

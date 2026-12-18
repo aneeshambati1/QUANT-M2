@@ -12,6 +12,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from dataclasses import dataclass
+from uuid import uuid4
 import logging
 from quant_next.truth.providers.base import RawObservation, ExchangeCode, ParseErrorRecord
 from quant_next.truth.providers.nse_bhav import NSEBhavcopyProvider, NSEBhavcopyFormat
@@ -102,29 +103,59 @@ class NSEIngestionEngine:
             for o in result.observations:
                 res = resolve_identity(o.exchange.value, o.isin, o.symbol)
                 self.identity_resolver.register(res, o.trade_date, source_file_hash=file_hash)
-                if self.pit_store.insert_eod(self._eod_row(o, res, file_hash, now)): rows_persisted += 1
+                if self.pit_store.insert_eod(self._eod_row(o, res, file_hash, now, source_id)): rows_persisted += 1
         return IngestResult(file_hash=file_hash, requested_date=requested_date, internal_date=internal_date,
             observations=len(result.observations), parse_errors=len(result.parse_errors),
             skipped_duplicate=False, date_mismatch=date_mismatch, error_details=[e.detail for e in result.parse_errors],
             rows_persisted=rows_persisted, quarantined=date_mismatch, identity_unresolved=unresolved)
     @staticmethod
-    def _eod_row(o, res, file_hash, now):
+    def _eod_row(o, res, file_hash, now, source_id):
         return {"instrument_id": res.instrument_id, "issuer_id": res.issuer_id, "isin": res.isin,
             "exchange": o.exchange.value, "symbol": o.symbol, "trade_date": o.trade_date, "series": o.series,
             "prev_close": o.prev_close, "open": o.open, "high": o.high, "low": o.low, "close": o.close,
             "last_price": o.last, "volume": o.volume, "turnover": o.turnover, "num_trades": o.trades,
             "deliverable_qty": o.delivery_qty, "delivery_pct": o.delivery_pct, "trading_status": None,
-            "identity_resolved": res.identity_resolved, "source_file_hash": file_hash, "parser_version": PARSER_VERSION,
+            "identity_resolved": res.identity_resolved, "source_file_hash": file_hash, "source_id": source_id, "parser_version": PARSER_VERSION,
             "public_available_at": o.provenance.available_at if o.provenance else None, "system_ingested_at": now}
     def ingest_directory(self, directory, start_date, end_date, source_id="nse_bhavcopy"):
         results = []
-        for f in sorted(directory.glob("*.csv")):
-            d = self._parse_date_from_filename(f.stem)
-            if d is None or d < start_date or d > end_date: continue
-            results.append(self.ingest_file(f, d, source_id=source_id))
-        logger.info("Ingested %d files from %s (%d ok, %d errors, %d duplicates)", len(results), directory,
-            sum(1 for r in results if r.observations > 0 and not r.skipped_duplicate),
-            sum(1 for r in results if r.parse_errors > 0 or r.date_mismatch),
+        run_id = uuid4().hex
+        started_at = datetime.now(timezone.utc)
+        if self.pit_store is not None:
+            self.pit_store.record_ingestion_run(
+                run_id=run_id, source_id=source_id, started_at=started_at,
+                parser_version=PARSER_VERSION, notes=f"Started directory ingestion: {directory}",
+            )
+        run_error = None
+        try:
+            for f in sorted(directory.glob("*.csv")):
+                d = self._parse_date_from_filename(f.stem)
+                if d is None or d < start_date or d > end_date:
+                    continue
+                results.append(self.ingest_file(f, d, source_id=source_id))
+        except Exception as exc:
+            run_error = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            if self.pit_store is not None:
+                self.pit_store.record_ingestion_run(
+                    run_id=run_id,
+                    source_id=source_id,
+                    started_at=started_at,
+                    finished_at=datetime.now(timezone.utc),
+                    parser_version=PARSER_VERSION,
+                    files_seen=len(results),
+                    rows_ok=sum(r.rows_persisted for r in results),
+                    rows_error=sum(r.parse_errors for r in results) +
+                               sum(1 for r in results if r.date_mismatch),
+                    notes=run_error or (
+                        f"directory={directory}; duplicate_files="
+                        f"{sum(1 for r in results if r.skipped_duplicate)}"
+                    ),
+                )
+        logger.info("Ingested %d files from %s (%d rows persisted, %d errors, %d duplicates)",
+            len(results), directory, sum(r.rows_persisted for r in results),
+            sum(r.parse_errors for r in results) + sum(1 for r in results if r.date_mismatch),
             sum(1 for r in results if r.skipped_duplicate))
         return results
     @staticmethod

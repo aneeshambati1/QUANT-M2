@@ -14,6 +14,7 @@ When run on real historical data, the disclaimer changes to
 """
 
 from datetime import date, timedelta
+from uuid import UUID, uuid5
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple, Set
 from dataclasses import dataclass, field
@@ -24,6 +25,8 @@ from quant_next.discovery.base import DiscoveryFamily
 from quant_next.integration.orchestrator import TradingOrchestrator, OrchestratorConfig
 from quant_next.integration.simulation import SimulationHarness
 from quant_next.paper.trading_engine import PaperTradingEngine
+
+_SYNTHETIC_ID_NAMESPACE = UUID("6f1c2a4e-9b7d-4e3a-8c5f-2d9a1b0c7e42")
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +71,25 @@ class MultiFamilyWalkForwardValidator:
                  step_days: int = 63,
                  sector_map: Optional[Dict[str, str]] = None,
                  config: Optional[OrchestratorConfig] = None):
-        self.families = families
+        if not isinstance(families, (list, tuple)) or not families:
+            raise ValueError("families must be a non-empty sequence")
+        if any(not isinstance(family, DiscoveryFamily) for family in families):
+            raise TypeError("families must contain DiscoveryFamily instances")
+        family_names = [family.family_name for family in families]
+        if any(not isinstance(name, str) or not name.strip() for name in family_names):
+            raise ValueError("every discovery family must have a non-empty family_name")
+        if len(set(family_names)) != len(family_names):
+            raise ValueError("discovery family names must be unique")
+        for name, value in (
+            ("train_days", train_days),
+            ("test_days", test_days),
+            ("step_days", step_days),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if config is not None and not isinstance(config, OrchestratorConfig):
+            raise TypeError("config must be an OrchestratorConfig or None")
+        self.families = list(families)
         self.train_days = train_days
         self.test_days = test_days
         self.step_days = step_days
@@ -79,7 +100,41 @@ class MultiFamilyWalkForwardValidator:
             universe: set, all_dates: List[date],
             initial_cash: Decimal = Decimal("1000000"),
             data_type: str = "synthetic",
+            instrument_ids: Optional[Dict[str, UUID]] = None,
+            volumes: Optional[Dict[str, int]] = None,
+            volatilities: Optional[Dict[str, Decimal]] = None,
             ) -> MultiFamilyWFReport:
+        if data_type not in {"synthetic", "real"}:
+            raise ValueError("data_type must be exactly 'synthetic' or 'real'")
+        if not isinstance(universe, (set, frozenset)) or not universe:
+            raise ValueError("universe must be a non-empty set of symbols")
+        if any(not isinstance(symbol, str) or not symbol.strip() for symbol in universe):
+            raise TypeError("universe symbols must be non-empty strings")
+        if not isinstance(all_dates, (list, tuple)) or not all_dates:
+            raise ValueError("all_dates must be a non-empty ordered exchange-session sequence")
+        if any(type(day) is not date for day in all_dates):
+            raise TypeError("all_dates must contain datetime.date values")
+        if any(current <= previous for previous, current in zip(all_dates, all_dates[1:])):
+            raise ValueError("all_dates must be strictly increasing and unique")
+
+        if instrument_ids is None:
+            if data_type != "synthetic":
+                raise ValueError("real-data validation requires canonical PIT instrument_ids")
+            instrument_ids = {
+                symbol: uuid5(_SYNTHETIC_ID_NAMESPACE, f"synthetic:{symbol}")
+                for symbol in universe
+            }
+        missing_ids = set(universe) - set(instrument_ids)
+        if missing_ids:
+            raise ValueError(f"missing canonical instrument IDs for {len(missing_ids)} symbols")
+
+        if data_type == "synthetic":
+            # Explicit assumptions for synthetic-only structural tests.
+            volumes = volumes or {symbol: 1_000_000 for symbol in universe}
+            volatilities = volatilities or {symbol: Decimal("0.02") for symbol in universe}
+        elif volumes is None or volatilities is None:
+            raise ValueError("real-data validation requires observed volume and volatility inputs")
+
         splits = self._generate_splits(all_dates)
         if not splits:
             raise ValueError(
@@ -94,7 +149,8 @@ class MultiFamilyWalkForwardValidator:
             for i, (train_start, train_end, test_start, test_end) in enumerate(splits):
                 result = self._run_split(
                     [family], adjusted_prices, universe,
-                    test_start, test_end, initial_cash)
+                    test_start, test_end, initial_cash, instrument_ids, volumes, volatilities,
+                    all_dates)
                 family_results.append(WFSplitResult(
                     split_id=i, train_start=train_start, train_end=train_end,
                     test_start=test_start, test_end=test_end, **result))
@@ -106,7 +162,8 @@ class MultiFamilyWalkForwardValidator:
         for i, (train_start, train_end, test_start, test_end) in enumerate(splits):
             result = self._run_split(
                 self.families, adjusted_prices, universe,
-                test_start, test_end, initial_cash)
+                test_start, test_end, initial_cash, instrument_ids, volumes, volatilities,
+                all_dates)
             combined_results.append(WFSplitResult(
                 split_id=i, train_start=train_start, train_end=train_end,
                 test_start=test_start, test_end=test_end, **result))
@@ -144,9 +201,12 @@ class MultiFamilyWalkForwardValidator:
         return splits
 
     def _run_split(self, families, adjusted_prices, universe,
-                   test_start, test_end, initial_cash):
-        test_dates = [d for d in self._all_dates_between(test_start, test_end)
-                      if test_start <= d <= test_end]
+                   test_start, test_end, initial_cash, instrument_ids, volumes, volatilities,
+                   all_dates):
+        # Use the caller's authoritative exchange-session calendar. Generating
+        # calendar days here would simulate weekends and holidays as if they
+        # were trading sessions, distorting order counts and daily risk metrics.
+        test_dates = [d for d in all_dates if test_start <= d <= test_end]
         if not test_dates:
             return self._empty_result()
 
@@ -155,10 +215,23 @@ class MultiFamilyWalkForwardValidator:
         harness = SimulationHarness(engine, orchestrator)
 
         try:
-            sim = harness.run(test_dates, adjusted_prices, universe)
-        except Exception as e:
-            logger.error("Split simulation failed: %s", e)
-            return self._empty_result()
+            sim = harness.run(
+                test_dates, adjusted_prices, universe,
+                volumes=volumes, volatilities=volatilities,
+                instrument_ids=instrument_ids,
+            )
+        except Exception as exc:
+            logger.exception(
+                "Walk-forward split simulation failed for %s through %s",
+                test_start,
+                test_end,
+            )
+            # A failed split is missing evidence, not a zero-return observation.
+            # Propagate the failure so the caller cannot accidentally include a
+            # fabricated performance row in the aggregate report.
+            raise RuntimeError(
+                f"walk-forward split simulation failed for {test_start} through {test_end}"
+            ) from exc
 
         navs = [nav for _, nav in sim.nav_series]
         daily_rets = [(navs[i] - navs[i-1]) / navs[i-1]

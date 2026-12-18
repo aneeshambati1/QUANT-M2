@@ -1,74 +1,141 @@
-# QUANT-M2
+# QUANT-M2 — Indian Equities Trading Bot
 
-Point-in-time aware, tax-accurate, event-sourced quantitative research
-framework for Indian equity markets (NSE/BSE).
+QUANT-M2 is an adaptive Indian-equities portfolio trading system with a
+risk-controlled **paper-trading runtime**. It accepts point-in-time forecasts,
+allocates one shared capital pool across holdings and cash, submits
+risk-authorised paper orders, and reconciles fills and accounting.
 
-> **Project name:** QUANT-M2  
-> **Python package:** `quant_next` (intentionally distinct from the project name)
+> **Execution mode: PAPER ONLY.** There is no live broker adapter or real-money
+> order route in this repository.
 
-## Overview
+## What the bot does
 
-QUANT-M2 is a research-first framework designed for rigorous backtesting
-and validation of trading strategies with:
+A paper decision cycle validates fresh two-sided quotes, calibrated forecasts
+and an aligned PIT return panel; generates joint scenarios; optimizes the
+whole target portfolio; converts target weights into whole-share limit
+orders; and submits those orders through the independent RiskAuthority and
+paper broker. Earlier-session orders are filled only on a later supplied
+exchange session.
 
-- **Point-in-time integrity** — no look-ahead bias, ever
-- **Pathwise tax evaluation** — lot-level FIFO tracking for dematerialised securities
-- **Event-sourced execution** — idempotent order and fill processing
-- **Independent risk authority** — cannot be bypassed by any component
-- **Shared capital allocation** — no fixed strategy sleeves
+The bot stops on stale or incomplete inputs, uncalibrated/out-of-distribution
+forecasts, missing incumbent tax-on-sale estimates, duplicate sessions or
+accounting reconciliation failures. Active orders are not duplicated.
 
-## Installation
+The paper cycle now conditions historical joint scenario ranks on supplied
+calibrated forecast quantiles and expected-shortfall tails. This is a
+rank-copula approximation: it preserves empirical ordering/dependence but is
+not a fitted multivariate model, and currently produces terminal scenarios
+rather than pathwise risk scenarios. Optional PIT market-state axes can add a
+bounded conservative cash/risk-aversion adjustment; independent RiskAuthority
+limits remain the only hard exposure boundaries.
 
-```bash
-cd QUANT-M2
-pip install -e .
-```
+A callable PITDistributionalForecaster provides a research baseline with
+separate matured training, residual-calibration and later evaluation windows.
+It produces distributional forecasts and saves/reloads a versioned JSON model
+artifact with an integrity checksum (not a digital signature). Forecasts
+remain allocation-ineligible until a reviewer attests to the exact frozen
+evaluation report. It is not an automatic vendor-data training service and is
+not yet invoked by the paper CLI.
 
-For development (includes pytest and python-dotenv):
+## Install
 
-```bash
-pip install -e ".[dev]"
-```
+~~~bash
+python -m pip install -e ".[dev]"
+python -m quant_next.bot --help
+quant-m2-data --help
+~~~
 
-## Usage
+## Run it as an operator
 
-```python
-from quant_next.core import Security, PITTimestamp, QuantNextConfig
-from quant_next.truth import BiTemporalStore, SecurityMaster
-from quant_next.accounting import TaxLotLedger, CashLedger
-from quant_next.execution import EventStore, OrderManager
-from quant_next.risk import RiskAuthority
-from quant_next.evaluation import WalkForwardValidator, PerformanceMetrics
-from quant_next.paper import PaperTradingEngine
-from quant_next.research import MechanismRegistry
-from quant_next.discovery import DisclosureFlowFamily
+Prepare a JSON bundle from your licensed market-data provider and calibrated
+forecast service, plus the official exchange holiday CSV:
 
-# Load configuration (reads .env only when python-dotenv is installed)
-config = QuantNextConfig.from_env()
+~~~bash
+python -m quant_next.bot run \
+  --bundle data/paper-cycle.json \
+  --calendar-csv data/nse-holidays.csv \
+  --calendar-date-column date \
+  --attest-official-calendar \
+  --config configs/paper_bot.yaml \
+  --initial-cash 1000000 \
+  --state-dir state/paper \
+  --report-dir reports/paper
+~~~
 
-# Initialise core components
-store = BiTemporalStore()
-master = SecurityMaster(store)
-ledger = TaxLotLedger()
-cash = CashLedger(initial_balance=Decimal('1000000'))
-```
+The explicit calendar flag is an operator attestation: use it only after verifying that the CSV is the complete official NSE/BSE holiday list for the entire supplied history and decision date. The runner records the file hash and the attestation; it cannot independently authenticate a local CSV. The runner validates exchange sessions and input provenance, writes an
+append-only SQLite execution journal, recovers pending orders and accounting
+after restart, and creates a structured report at
+`reports/paper/paper-session-YYYY-MM-DD.json`.
 
-## Testing
+Inspect the account with:
 
-```bash
-pytest
-```
+~~~bash
+python -m quant_next.bot status --state-dir state/paper --initial-cash 1000000
+~~~
 
-Run with verbose output:
+The input contract, data preparation requirements and operator workflow are
+documented in [the paper-bot runbook](docs/operations/paper-bot-runbook.md).
 
-```bash
-pytest -v
-```
+## GitHub Actions API-backed paper runs
 
-## Architecture
+The repository includes a manual-only workflow at `.github/workflows/paper-trading.yml`.
+Configure these GitHub repository settings:
 
-See `docs/architecture/` for the complete system design.
+- **Secret:** `QUANT_MARKET_DATA_API_KEY` — market-data key, sent only in an HTTP header.
+- **Variable:** `QUANT_MARKET_DATA_BUNDLE_URL` — HTTPS GET endpoint returning the QUANT-M2 `schema_version: 1` JSON bundle.
+- **Variable:** `QUANT_EXCHANGE_HOLIDAY_CSV_URL` — HTTPS URL for the complete official exchange holiday CSV.
+- Optional variables: `QUANT_MARKET_DATA_AUTH_HEADER` (default `Authorization`) and `QUANT_MARKET_DATA_AUTH_SCHEME` (default `Bearer`).
 
-## License
+The endpoint must already normalize licensed quotes, calibrated forecasts, PIT return history, sectors and incumbent tax-on-sale estimates into the QUANT-M2 v1 contract. Vendor-specific response formats need a provider normalizer; the API key alone cannot infer the provider schema.
 
-Proprietary. See LICENSE (when added).
+Run **Actions → QUANT-M2 Paper Trading → Run workflow**. Initialize the account only on the first run and attest to the holiday file on every run. The workflow restores and persists the SQLite journal and manifest as a private GitHub Actions artifact. Artifacts expire after 90 days; the workflow fails closed if prior state is missing rather than silently resetting the account.
+
+The input contract, data preparation requirements and operator workflow are
+documented in [the paper-bot runbook](docs/operations/paper-bot-runbook.md).
+For importing locally supplied NSE/BSE EOD CSVs into the canonical PIT store,
+see [the local EOD ingestion runbook](docs/operations/eod-data-ingestion.md).
+This import tool does not download data or promote source grades. Sample
+risk/operating parameters are in `configs/paper_bot.yaml`.
+
+## What remains external
+
+The runner does not fabricate data or forecasts. The operator must provide
+licensed NSE/BSE quotes, a complete survivorship-safe PIT return panel,
+reviewed distributional forecasts, sector classifications and tax-on-sale
+estimates for incumbents. The repository contains a callable research
+forecaster, but it does not ingest vendor data or produce session forecasts
+automatically in this CLI. Licensed live exchange market-data connectivity is
+also external.
+
+The default paper broker uses a simplified, unverified fee estimate unless
+a reconciled effective-dated fee schedule is configured. Daily-bar paper fills
+are execution proxies, not exchange fills or evidence of real-world slippage.
+
+## System boundaries
+
+- `quant_next/bot`: operational decision cycle, JSON bundle loader and CLI.
+- `quant_next/market_data`: feed interfaces and feed-reliability adapters.
+- `quant_next/truth`: point-in-time security identity, prices, corporate
+  actions, session calendars and historical data contracts.
+- `quant_next/discovery` and `quant_next/portfolio`: forecasts, scenarios,
+  target portfolio optimization and shared-capital competition.
+- `quant_next/risk`: independent order authorization and halt controls.
+- `quant_next/execution` and `quant_next/paper`: order lifecycle, paper
+  fills, event journal and accounting delivery.
+- `quant_next/accounting`: cash, NAV, tax lots, fees and policy-aware tax.
+
+Run the full regression suite with:
+
+~~~bash
+python -m pytest -q
+~~~
+
+## Live deployment status
+
+**Not approved for live trading.** Before live broker integration, the
+project still needs an approved broker adapter, licensed live market data,
+independently reviewed forecast calibration, broker order/fill reconciliation,
+professionally verified statutory charges and tax policies, corporate-action
+reconciliation, production monitoring and a prospective paper/shadow record.
+Live routing must be a separately reviewed component, never a mode switch in
+the paper bot.

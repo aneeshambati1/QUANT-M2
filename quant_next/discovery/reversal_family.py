@@ -18,7 +18,8 @@ from uuid import UUID, uuid4
 import logging
 
 from quant_next.discovery.base import (
-    DiscoveryFamily, DiscoverySignal, SignalStrength,
+    DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid,
+    deterministic_signal_id,
 )
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismStatus, MechanismHorizon,
@@ -72,6 +73,8 @@ class ReversalFamily(DiscoveryFamily):
             sizing_approach="Equal-weight within signal-strength tier; tighter than momentum",
             execution_requirements="Next-day open; limit orders essential due to illiquidity",
             validation_plan="Walk-forward vs ZCB; compare against T2 momentum complementarity",
+            baseline_comparison=("Cash, broad/sector beta-matched exposure, and "
+                                 "simple 20-session reversal baselines."),
         )
 
     def scan(self, market_data: Dict[str, Any],
@@ -112,9 +115,13 @@ class ReversalFamily(DiscoveryFamily):
             else:
                 strength = SignalStrength.MODERATE
 
+            instrument_uuid = resolve_instrument_uuid(market_data, sym)
+            if instrument_uuid is None:
+                logger.warning("Skipping %s reversal signal: no canonical PIT instrument ID", sym)
+                continue
             signals.append(DiscoverySignal(
-                signal_id=uuid4(),
-                security_id=UUID(int=hash(sym) % (2**128)),
+                signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, "reversal_20d"),
+                security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
                 signal_strength=strength,
@@ -122,8 +129,8 @@ class ReversalFamily(DiscoveryFamily):
                 supporting_evidence=[f"20d_return={score:.4f}", f"rank_pctile={pctile:.2f}"],
                 contradicting_evidence=[],
                 bear_case="Structural decline may continue; not all drops are overreactions",
-                estimated_edge=Decimal(str(round(abs(score), 6))),
-                confidence_score=1.0 - pctile,
+                estimated_edge=None,
+                confidence_score=None,
                 expected_horizon=MechanismHorizon.SHORT_TERM,
                 causal_source_type=CausalSourceType.PRICE_PATTERN,
                 causal_entity_id=sym,

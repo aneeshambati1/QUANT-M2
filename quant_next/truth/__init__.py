@@ -5,6 +5,17 @@ from .security_master import SecurityMaster
 from .corporate_actions import CorporateAction, CorporateActionProcessor
 from .market_data import MarketDataStore, MarketDataProvider
 from .data_quality import DataQualityMonitor, QualityCheckType
+from .pit_feature_store import (
+    PITFeatureSnapshot, PITFeatureValue, PITFeatureStore, MissingPITFeature,
+)
+from .source_registry import (
+    SourcePermissionStatus, SourceUse, SourceRegistration,
+    SourceAuthorization, SourceRegistryError, SourceRegistry,
+)
+from .feature_engineering import (
+    PITAdjustedBar, PITFeatureEngineeringConfig, PITFeatureEngineeringPipeline,
+    InsufficientPITHistory,
+)
 
 __all__ = [
     'BiTemporalStore',
@@ -15,5 +26,15 @@ __all__ = [
     'MarketDataStore',
     'MarketDataProvider',
     'DataQualityMonitor',
-    'QualityCheckType'
+    'QualityCheckType',
+    'PITFeatureSnapshot',
+    'PITFeatureValue',
+    'PITFeatureStore',
+    'MissingPITFeature',
+    'PITAdjustedBar',
+    'PITFeatureEngineeringConfig',
+    'PITFeatureEngineeringPipeline',
+    'InsufficientPITHistory',
+    'SourcePermissionStatus', 'SourceUse', 'SourceRegistration',
+    'SourceAuthorization', 'SourceRegistryError', 'SourceRegistry'
 ]

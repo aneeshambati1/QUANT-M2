@@ -42,27 +42,27 @@ class TestD1HistoricalNAV:
         self.tax.dispose(self.sec, date(2020, 1, 10), Decimal('100'), Decimal('80'))
 
     def test_future_sale_not_leaked_into_historical_cash(self):
-        snap = self.nav.calculate_nav(date(2020, 1, 2), {}, allow_incomplete=True)
+        snap = self.nav.calculate_nav(date(2020, 1, 2), {}, allow_incomplete=True, position_quantities={self.sec: Decimal("100")})
         assert snap.settled_cash == Decimal('100000')
         assert snap.unsettled_payables == Decimal('5000')
         assert snap.unsettled_receivables == Decimal('0')
 
     def test_sale_visible_as_receivable_only_from_its_trade_date(self):
-        snap = self.nav.calculate_nav(date(2020, 1, 10), {}, allow_incomplete=True)
+        snap = self.nav.calculate_nav(date(2020, 1, 10), {}, allow_incomplete=True, position_quantities={})
         assert snap.unsettled_receivables == Decimal('8000')
         assert snap.settled_cash == Decimal('95000')
-        later = self.nav.calculate_nav(date(2020, 1, 13), {}, allow_incomplete=True)
+        later = self.nav.calculate_nav(date(2020, 1, 13), {}, allow_incomplete=True, position_quantities={})
         assert later.settled_cash == Decimal('103000')
         assert later.unsettled_receivables == Decimal('0')
 
     def test_settlement_boundary(self):
-        snap = self.nav.calculate_nav(date(2020, 1, 3), {}, allow_incomplete=True)
+        snap = self.nav.calculate_nav(date(2020, 1, 3), {}, allow_incomplete=True, position_quantities={self.sec: Decimal("100")})
         assert snap.settled_cash == Decimal('95000')
         assert snap.unsettled_payables == Decimal('0')
         assert snap.unsettled_receivables == Decimal('0')
 
     def test_per_call_date_does_not_mutate_ledger_clock(self):
-        self.nav.calculate_nav(date(2020, 1, 2), {}, allow_incomplete=True)
+        self.nav.calculate_nav(date(2020, 1, 2), {}, allow_incomplete=True, position_quantities={self.sec: Decimal("100")})
         assert self.cash._as_of is None
 
 
@@ -75,20 +75,20 @@ class TestD2NAVIdentity:
         self.nav = NAVCalculator(self.cash, self.tax)
 
     def test_restricted_cash_counted_once_as_asset(self):
-        self.cash._position.restricted_cash = Decimal('20000')
-        snap = self.nav.calculate_nav(date(2026, 1, 1), {})
+        self.cash.set_restricted_cash(Decimal("20000"), date(2026, 1, 1), "test-margin-restriction")
+        snap = self.nav.calculate_nav(date(2026, 1, 1), {}, position_quantities={})
         assert snap.nav == Decimal('100000')
         assert snap.available_cash == Decimal('80000')
         assert self.nav.validate_nav_components(snap) == []
 
     def test_full_identity_numerical_example(self):
-        self.cash._position.restricted_cash = Decimal('20000')
+        self.cash.set_restricted_cash(Decimal("20000"), date(2026, 1, 1), "test-margin-restriction")
         self.cash.record_sale_proceeds(Decimal('45000'), date(2026, 1, 1), date(2026, 1, 5))
         self.cash.record_purchase(Decimal('40000'), date(2026, 1, 1), date(2026, 1, 5))
         sec = uuid4()
         self.tax.acquire(sec, date(2026, 1, 1), Decimal('55'), Decimal('1000'))
-        self.nav.update_accruals(Decimal('500'), Decimal('1500'))
-        snap = self.nav.calculate_nav(date(2026, 1, 2), {sec: Decimal('55')})
+        self.nav.update_accruals(Decimal('500'), Decimal('1500'), effective_date=date(2026, 1, 1))
+        snap = self.nav.calculate_nav(date(2026, 1, 2), {sec: Decimal('55')}, position_quantities={sec: Decimal("1000")})
         assert snap.nav == Decimal('158000')
         assert self.nav.validate_nav_components(snap) == []
 
@@ -105,10 +105,10 @@ class TestD2NAVIdentity:
                   date(2020, 1, 2): Decimal('55'),
                   date(2020, 1, 3): Decimal('60')}
         for d, exp in expected.items():
-            snap = self.nav.calculate_nav(d, {sec: prices[d]})
+            snap = self.nav.calculate_nav(d, {sec: prices[d]}, position_quantities={sec: Decimal("100")})
             assert snap.nav == exp
-        s2 = self.nav.calculate_nav(date(2020, 1, 2), {sec: Decimal('60')})
-        s3 = self.nav.calculate_nav(date(2020, 1, 3), {sec: Decimal('60')})
+        s2 = self.nav.calculate_nav(date(2020, 1, 2), {sec: Decimal('60')}, position_quantities={sec: Decimal("100")})
+        s3 = self.nav.calculate_nav(date(2020, 1, 3), {sec: Decimal('60')}, position_quantities={sec: Decimal("100")})
         assert s2.nav == s3.nav
 
     def test_sell_side_settlement_conservation(self):
@@ -118,30 +118,32 @@ class TestD2NAVIdentity:
         self.cash.record_fees(Decimal('6'), date(2020, 1, 10))
         self.tax.dispose(sec, date(2020, 1, 10), Decimal('100'), Decimal('60'),
                          disposal_costs=Decimal('6'))
-        s_trade = self.nav.calculate_nav(date(2020, 1, 10), {})
-        s_settle = self.nav.calculate_nav(date(2020, 1, 13), {})
+        s_trade = self.nav.calculate_nav(date(2020, 1, 10), {}, position_quantities={})
+        s_settle = self.nav.calculate_nav(date(2020, 1, 13), {}, position_quantities={})
         assert s_trade.nav == s_settle.nav == Decimal('105994')
 
     def test_accrual_creation_and_payment_no_double_count(self):
-        self.nav.update_accruals(Decimal('0'), Decimal('1000'))
-        s1 = self.nav.calculate_nav(date(2026, 1, 1), {})
+        self.nav.update_accruals(Decimal('0'), Decimal('1000'), effective_date=date(2026, 1, 1))
+        s1 = self.nav.calculate_nav(date(2026, 1, 1), {}, position_quantities={})
         assert s1.nav == Decimal('99000')
         self.cash.record_tax_payment(Decimal('1000'), date(2026, 1, 2))
-        self.nav.update_accruals(Decimal('0'), Decimal('0'))
-        s2 = self.nav.calculate_nav(date(2026, 1, 2), {})
+        self.nav.update_accruals(Decimal('0'), Decimal('0'), effective_date=date(2026, 1, 2))
+        s2 = self.nav.calculate_nav(date(2026, 1, 2), {}, position_quantities={})
         assert s2.nav == Decimal('99000')
 
     def test_missing_price_raises_by_default(self):
         sec = uuid4()
         self.tax.acquire(sec, date(2026, 1, 1), Decimal('50'), Decimal('10'))
         with pytest.raises(IncompleteValuationError) as ei:
-            self.nav.calculate_nav(date(2026, 1, 1), {})
+            self.nav.calculate_nav(
+                date(2026, 1, 1), {}, position_quantities={sec: Decimal("10")}
+            )
         assert sec in ei.value.missing_securities
 
     def test_optional_incomplete_flagged(self):
         sec = uuid4()
         self.tax.acquire(sec, date(2026, 1, 1), Decimal('50'), Decimal('10'))
-        snap = self.nav.calculate_nav(date(2026, 1, 1), {}, allow_incomplete=True)
+        snap = self.nav.calculate_nav(date(2026, 1, 1), {}, allow_incomplete=True, position_quantities={sec: Decimal("10")})
         assert snap.valuation_complete is False
         assert sec in snap.missing_price_securities
         errors = self.nav.validate_nav_components(snap)
@@ -637,6 +639,13 @@ class TestD6DailyMTM:
         r2 = self.mtm.calculate_daily_mtm(date(2020, 1, 2), {})
         assert r2.daily_return == 0.0
         assert len(self.mtm._mtm_history) == 2
+
+    def test_daily_mtm_rejects_duplicate_and_backdated_sessions(self):
+        self.mtm.calculate_daily_mtm(date(2020, 1, 1), {})
+        with pytest.raises(ValueError, match="strictly increasing and unique"):
+            self.mtm.calculate_daily_mtm(date(2020, 1, 1), {})
+        with pytest.raises(ValueError, match="strictly increasing and unique"):
+            self.mtm.calculate_daily_mtm(date(2019, 12, 31), {})
 
     def test_return_arithmetic_unchanged(self):
         self.mtm.calculate_daily_mtm(date(2020, 1, 1), {})

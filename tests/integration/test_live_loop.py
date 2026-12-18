@@ -3,6 +3,7 @@
 SYNTHETIC DATA. Structural validation only. No profitability claims.
 """
 import pytest
+from uuid import uuid4
 import random
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -106,3 +107,26 @@ class TestLiveLoopBasics:
         result = loop.run_day(AS_OF, _market(), regime="bear")
         assert result.regime == "bear"
         assert result.nav > 0
+
+    def test_legacy_order_switch_is_rejected(self):
+        with pytest.raises(ValueError, match="legacy bucket execution is quarantined"):
+            LiveTradingLoop(enable_legacy_bucket_execution=True)
+
+    def test_diagnostic_loop_never_submits_orders(self):
+        loop = LiveTradingLoop(
+            initial_cash=Decimal("1000000"),
+            instrument_ids={"S0": uuid4()},
+        )
+        result = loop.run_day(AS_OF, _market(), regime="bull")
+        assert result.n_orders_submitted == 0
+        assert loop.engine.portfolio.risk_authority.get_active_limits()
+
+    def test_replay_aborts_instead_of_returning_partial_results(self):
+        class BrokenSnapshotAdapter:
+            _pipeline = type("Pipeline", (), {"_obs_by_symbol": {"S0": {AS_OF: 1}}})()
+            def build_snapshot(self, *args, **kwargs):
+                raise ValueError("broken snapshot")
+
+        loop = LiveTradingLoop(initial_cash=Decimal("1000000"))
+        with pytest.raises(RuntimeError, match="partial results are not valid"):
+            loop.run_range(BrokenSnapshotAdapter(), AS_OF, AS_OF)

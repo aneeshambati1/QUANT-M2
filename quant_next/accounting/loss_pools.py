@@ -2,9 +2,9 @@
 
 from datetime import date
 from decimal import Decimal
-from typing import List, Dict, Optional, Set
+from typing import List, Dict, Optional, Set, Tuple
 from uuid import UUID, uuid4
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import logging
 
 from quant_next.core.enums import HoldingPeriod
@@ -41,7 +41,43 @@ class LossPoolEntry:
     utilized_amount: Decimal = Decimal('0')
     expiry_year: int = 0
     filing_eligible: bool = True
-    source_disposal_ids: List[UUID] = field(default_factory=list)
+    source_disposal_ids: Tuple[UUID, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.entry_id, UUID):
+            raise TypeError("loss pool entry_id must be a UUID")
+        if (
+            isinstance(self.originating_year, bool)
+            or not isinstance(self.originating_year, int)
+            or self.originating_year < 1
+        ):
+            raise ValueError("originating_year must be a positive integer")
+        if (
+            isinstance(self.expiry_year, bool)
+            or not isinstance(self.expiry_year, int)
+            or self.expiry_year < self.originating_year
+        ):
+            raise ValueError("expiry_year must be an integer no earlier than originating_year")
+        if not isinstance(self.loss_character, HoldingPeriod):
+            raise TypeError("loss_character must be a HoldingPeriod")
+        for name, amount in (
+            ("original_amount", self.original_amount),
+            ("utilized_amount", self.utilized_amount),
+        ):
+            if not isinstance(amount, Decimal) or not amount.is_finite() or amount < 0:
+                raise ValueError(f"{name} must be a finite non-negative Decimal")
+        if self.utilized_amount > self.original_amount:
+            raise ValueError("utilized_amount cannot exceed original_amount")
+        if not isinstance(self.filing_eligible, bool):
+            raise TypeError("filing_eligible must be a boolean")
+        if not isinstance(self.source_disposal_ids, tuple):
+            raise TypeError("source_disposal_ids must be an immutable tuple")
+        if not self.source_disposal_ids or any(
+            not isinstance(item, UUID) for item in self.source_disposal_ids
+        ):
+            raise ValueError("source_disposal_ids must contain disposal UUIDs")
+        if len(set(self.source_disposal_ids)) != len(self.source_disposal_ids):
+            raise ValueError("source_disposal_ids must be unique")
     
     @property
     def remaining_amount(self) -> Decimal:
@@ -96,7 +132,8 @@ class LossPoolManager:
         }
     
     def add_loss(self, disposal: Disposal, assessment_year: int,
-                filing_eligible: bool = True) -> Optional[UUID]:
+                filing_eligible: bool = True,
+                carry_forward_years: int = LOSS_CARRY_FORWARD_YEARS) -> Optional[UUID]:
         """Add a loss from a disposal to the appropriate pool.
         
         Args:
@@ -107,10 +144,32 @@ class LossPoolManager:
         Returns:
             Entry ID if loss was added, None if not a loss
         """
-        # Only add if it's actually a loss
+        if not isinstance(disposal, Disposal):
+            raise TypeError("disposal must be a Disposal")
+        if (
+            not isinstance(disposal.realized_gain_loss, Decimal)
+            or not disposal.realized_gain_loss.is_finite()
+        ):
+            raise ValueError("disposal realized_gain_loss must be a finite Decimal")
+        if (
+            isinstance(assessment_year, bool)
+            or not isinstance(assessment_year, int)
+            or assessment_year < 1
+        ):
+            raise ValueError("assessment_year must be a positive integer")
+        if not isinstance(filing_eligible, bool):
+            raise TypeError("filing_eligible must be a boolean")
+        if (
+            isinstance(carry_forward_years, bool)
+            or not isinstance(carry_forward_years, int)
+            or carry_forward_years < 0
+        ):
+            raise ValueError("carry_forward_years must be a non-negative integer")
+
+        # Only add if it's actually a loss.
         if disposal.realized_gain_loss >= 0:
             return None
-        
+
         if not filing_eligible:
             logger.warning(
                 f"Loss from disposal {disposal.disposal_id} not eligible for "
@@ -119,8 +178,15 @@ class LossPoolManager:
             return None
         
         loss_amount = abs(disposal.realized_gain_loss)
-        expiry_year = assessment_year + LOSS_CARRY_FORWARD_YEARS
-        
+        if any(
+            disposal.disposal_id in entry.source_disposal_ids
+            for entry in self._pools.values()
+        ):
+            raise ValueError(
+                f"disposal {disposal.disposal_id} has already been registered in a loss pool"
+            )
+        expiry_year = assessment_year + carry_forward_years
+
         entry = LossPoolEntry(
             entry_id=uuid4(),
             originating_year=assessment_year,
@@ -129,7 +195,7 @@ class LossPoolManager:
             utilized_amount=Decimal('0'),
             expiry_year=expiry_year,
             filing_eligible=filing_eligible,
-            source_disposal_ids=[disposal.disposal_id]
+            source_disposal_ids=(disposal.disposal_id,)
         )
         
         self._pools[entry.entry_id] = entry
@@ -163,13 +229,23 @@ class LossPoolManager:
         Returns:
             Dictionary with 'utilized_stcl', 'utilized_ltcl', 'remaining_gain'
         """
-        if gain_amount <= 0:
+        if not isinstance(gain_amount, Decimal) or not gain_amount.is_finite() or gain_amount < 0:
+            raise ValueError("gain_amount must be a finite non-negative Decimal")
+        if not isinstance(gain_character, HoldingPeriod):
+            raise TypeError("gain_character must be a HoldingPeriod")
+        if (
+            isinstance(current_assessment_year, bool)
+            or not isinstance(current_assessment_year, int)
+            or current_assessment_year < 1
+        ):
+            raise ValueError("current_assessment_year must be a positive integer")
+        if gain_amount == 0:
             return {
                 'utilized_stcl': Decimal('0'),
                 'utilized_ltcl': Decimal('0'),
-                'remaining_gain': gain_amount
+                'remaining_gain': Decimal('0')
             }
-        
+
         remaining_gain = gain_amount
         utilized_stcl = Decimal('0')
         utilized_ltcl = Decimal('0')
@@ -230,15 +306,23 @@ class LossPoolManager:
         Returns entries sorted by originating year (FIFO), excluding
         expired and exhausted entries.
         """
+        if not isinstance(gain_character, HoldingPeriod):
+            raise TypeError("gain_character must be a HoldingPeriod")
+        if (
+            isinstance(current_assessment_year, bool)
+            or not isinstance(current_assessment_year, int)
+            or current_assessment_year < 1
+        ):
+            raise ValueError("current_assessment_year must be a positive integer")
         eligible = []
-        
+
         for entry in self._pools.values():
             # Skip exhausted entries
             if entry.is_exhausted:
                 continue
             
             # Skip expired entries
-            if entry.originating_year + LOSS_CARRY_FORWARD_YEARS < current_assessment_year:
+            if entry.expiry_year < current_assessment_year:
                 continue
             
             # Check if this loss can offset the gain character
@@ -261,6 +345,12 @@ class LossPoolManager:
         Returns:
             Dictionary with pool summaries
         """
+        if (
+            isinstance(current_assessment_year, bool)
+            or not isinstance(current_assessment_year, int)
+            or current_assessment_year < 1
+        ):
+            raise ValueError("current_assessment_year must be a positive integer")
         summary = {
             'stcl_original': Decimal('0'),
             'stcl_utilized': Decimal('0'),
@@ -273,9 +363,7 @@ class LossPoolManager:
         }
         
         for entry in self._pools.values():
-            is_expired = (
-                entry.originating_year + LOSS_CARRY_FORWARD_YEARS < current_assessment_year
-            )
+            is_expired = entry.expiry_year < current_assessment_year
             
             if entry.loss_character == HoldingPeriod.SHORT_TERM:
                 summary['stcl_original'] += entry.original_amount
@@ -305,6 +393,8 @@ class LossPoolManager:
         Returns:
             List of entries for that year
         """
+        if isinstance(assessment_year, bool) or not isinstance(assessment_year, int) or assessment_year < 1:
+            raise ValueError("assessment_year must be a positive integer")
         entry_ids = self._by_year.get(assessment_year, [])
         return [self._pools[eid] for eid in entry_ids]
     
