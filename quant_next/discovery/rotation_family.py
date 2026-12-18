@@ -43,10 +43,10 @@ class RotationFamily(DiscoveryFamily):
 
     def get_mechanism_spec(self) -> MechanismSpec:
         return MechanismSpec(
-            name="Sector Relative-Strength Rotation (60d)",
+            name="Sector Relative-Strength Rotation (60 sessions)",
             family="rotation",
             hypothesis=(
-                "Sectors with improving 60-day relative strength attract "
+                "Sectors with improving 60-session relative strength attract "
                 "institutional flows that persist due to mandate constraints "
                 "and benchmark-aware rebalancing."
             ),
@@ -64,7 +64,7 @@ class RotationFamily(DiscoveryFamily):
             ],
             entry_logic_description="Buy top-ranked stocks within strongest sectors",
             exit_logic_description="Hold until sector rank deteriorates or 120 days",
-            sizing_approach="Equal-weight within sector; cap sector at 30%",
+            sizing_approach="Equal-weight within sector; proposal cap 25%, subject to RiskAuthority",
             execution_requirements="Next-day open; stagger entries across sector",
             validation_plan="Walk-forward vs ZCB; compare against T2 momentum complementarity",
             baseline_comparison=("Equal-weight broad-market and equal-weight sector "
