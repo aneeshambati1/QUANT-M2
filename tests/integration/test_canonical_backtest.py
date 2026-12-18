@@ -457,6 +457,20 @@ def test_canonical_session_rejects_stale_strategy_signal():
         )
 
 
+def test_canonical_session_rejects_market_state_with_previous_day_knowledge_cutoff():
+    day = date(2025, 1, 10)
+    security_id = UUID(int=1207)
+    session = _runner_session(day, security_id)
+    with pytest.raises(CanonicalBacktestRejected, match="exact as_of session"):
+        replace(
+            session,
+            aggregate_market_state=_aggregate_state(day, MarketRegime.TRENDING_UP),
+            aggregate_market_state_knowledge_cutoff=session.return_panel.cutoff_at - timedelta(days=1),
+            aggregate_market_state_source_ref="fixture:aggregate-market-state",
+            aggregate_market_state_source_sha256="a" * 64,
+        )
+
+
 def test_canonical_session_rejects_market_state_known_after_pit_panel_cutoff():
     day = date(2025, 1, 10)
     security_id = UUID(int=1205)
