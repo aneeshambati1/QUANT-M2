@@ -39,6 +39,7 @@ def _samples(session_count=6, cross_section=20, *, ties=False, sector_offset=Fal
                 decision_session=decision,
                 label_start_session=target_start,
                 label_end_session=target_end,
+                horizon_sessions=21,
                 factor_score=score,
                 realized_return=return_value,
                 benchmark_return=Decimal("0.01"),
@@ -67,7 +68,7 @@ def test_monotonic_factor_has_positive_rank_ic_and_top_bucket_spread():
     assert result.report.positive_rank_ic_fraction == Decimal("1")
     assert result.report.mean_long_short_spread > 0
     assert result.report.mean_top_bucket_active_return > 0
-    assert result.report.mean_top_bucket_turnover == 0
+    assert result.report.mean_top_bucket_jaccard_churn == 0
     assert result.report.allocation_eligible is False
     assert result.report.profitability_validated is False
 
@@ -105,7 +106,7 @@ def test_label_window_must_follow_decision_and_revision_provenance_is_required()
     with pytest.raises(ValueError, match="begin after"):
         PITFactorEvaluationSample(
             sample.instrument_id, sample.decision_session,
-            sample.decision_session, sample.label_end_session,
+            sample.decision_session, sample.label_end_session, 21,
             sample.factor_score, sample.realized_return,
             sample.benchmark_return, sample.sector,
             SNAPSHOT, (REVISION,),
@@ -113,11 +114,25 @@ def test_label_window_must_follow_decision_and_revision_provenance_is_required()
     with pytest.raises(ValueError, match="source_revision_ids"):
         PITFactorEvaluationSample(
             sample.instrument_id, sample.decision_session,
-            sample.label_start_session, sample.label_end_session,
+            sample.label_start_session, sample.label_end_session, 21,
             sample.factor_score, sample.realized_return,
             sample.benchmark_return, sample.sector,
             SNAPSHOT, (),
         )
+
+
+def test_multiple_forward_return_horizons_cannot_be_mixed():
+    rows = _samples(session_count=3, cross_section=10)
+    rows[0] = replace(rows[0], horizon_sessions=63)
+    with pytest.raises(PITFactorDiagnosticsRejected, match="single forward-return horizon"):
+        PITFactorDiagnosticsEvaluator(_config()).evaluate(rows)
+
+
+def test_cross_section_cannot_mix_pit_input_snapshot_digests():
+    rows = _samples(session_count=3, cross_section=10)
+    rows[0] = replace(rows[0], input_snapshot_sha256="c" * 64)
+    with pytest.raises(PITFactorDiagnosticsRejected, match="mixes PIT cross-sectional input snapshots"):
+        PITFactorDiagnosticsEvaluator(_config()).evaluate(rows)
 
 
 def test_small_or_insufficient_sessions_fail_closed():
