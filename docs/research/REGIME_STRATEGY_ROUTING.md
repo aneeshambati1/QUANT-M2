@@ -39,6 +39,22 @@ positions remain subject to explicit exit logic, the portfolio optimizer and
 the independent RiskAuthority; a hold-only route is not an instruction to
 ignore risk exits or to bypass mandatory portfolio controls.
 
+## Allocation controls applied after routing
+
+The routed research allocator now applies the inherited per-name and sector
+weight limits (5% and 25% by default), including already-marked incumbent
+sector exposure. It rejects missing/invalid incumbent marks instead of
+pretending their exposure is zero. New notional is bounded by both actual
+available cash after the regime reserve and remaining portfolio capacity;
+estimated transaction costs are included in the affordability check. A
+proposed exit does not release spendable cash until settlement is confirmed.
+Regime-specific maximum-position settings are local to each optimization call
+and cannot leak into later calls.
+
+These are proposal controls in the research allocator. The operational paper
+bot still derives its constraints from independent hard RiskAuthority limits,
+which remain the final order veto.
+
 ## Fail-closed and point-in-time guarantees
 
 - The market-state date must equal the optimizer's decision date.
