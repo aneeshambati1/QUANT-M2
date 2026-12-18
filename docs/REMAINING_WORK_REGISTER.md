@@ -16,11 +16,25 @@ This register separates code that exists from evidence that has actually been co
 
 ## Current verified baseline
 
-The current PR #6 head `239a73ff43e6d404e932424b041f71d3bc186374` passed [GitHub Actions 50325737844](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50325737844) on 18 December 2026: **2,095 full-suite tests and 95 critical risk/execution tests passed**. Both jobs completed successfully on the exact PR-head commit. This evidence supersedes the earlier 2,071-test result at `52595a01015c236148a3174dc7d6bfa25d6ca0ec`.
+The PR #7 follow-up branch head `d0ba3ac3047a0d0183a3c3be56f1de90028378c3` passed [GitHub Actions run 50342459937](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50342459937) on 18 December 2026. The exact pushed branch head completed:
+- Full regression suite: **2,099 passed on each of Python 3.10, 3.11, 3.12 and 3.13**.
+- Critical risk/execution suite: **95 passed**.
+- No failed or skipped tests were reported in these five jobs.
 
-The PR #6 development stack adds independent risk-boundary checks for gross/sector exposure, pending buy commitments, cash and buying power; BSE UDiFF parsing/downloading; permission-gated PIT security-master ingestion and universe export; source-attributed PIT market inputs; multi-horizon validation orchestration; and checksummed paper-state backup/restore. These are engineering capabilities with tests. They do not mean that licensed data has been acquired, the forecasts are empirically calibrated, or any strategy is profitable.
+This CI evidence covers the PR #6 application code at base commit `239a73ff43e6d404e932424b041f71d3bc186374` plus PR #7's CI changes. The Python support matrix matches `requires-python = ">=3.10"`. Test success is engineering evidence only; it does not establish real-data coverage, forecast quality, profitability or live readiness.
 
-Repository state at this review: PR #6 remains open and draft, based on `build/historical-simulation-readiness`; its head is `build/quant-m2-completion-engineering-2026-12-18`. The default branch `main` is still unchanged. A follow-up branch `build/quant-m2-ci-compat-dependabot-2026-12-18` is being used for repository CI/dependency-maintenance improvements. The existing CI previously tested the full suite only on Python 3.11 even though `pyproject.toml` declares Python `>=3.10`; the follow-up adds a 3.10–3.13 compatibility matrix and compile-all check. Its results must be read from its own exact-head Actions run when available.
+PR #7 also upgrades the repository's GitHub Actions to current Node 24-compatible major releases: checkout v7, setup-python v7, github-script v9, download-artifact v8 and upload-artifact v7. The exact-head run above validates the updated CI workflow and all four Python versions. The previously observed Node 20 deprecation warning no longer appeared in the completed jobs.
+
+The paper workflow now has a fail-closed prerequisite: it exits before checkout unless the GitHub repository is private. This is necessary because the workflow uploads the SQLite execution journal, runtime manifest and reports as Actions artifacts; GitHub documents that repository readers can download artifacts. The same requirement is documented in `docs/operations/paper-bot-runbook.md`. The repository is still **public**; no visibility change was made. The available workflow-dispatch history contained no prior paper-account run, so there was no state artifact to migrate or remove.
+
+## Repository state at this review
+
+- PR #6 remains open and draft, based on `build/historical-simulation-readiness`; its head is `build/quant-m2-completion-engineering-2026-12-18`.
+- PR #7 remains open and draft, based on the PR #6 completion-engineering branch; it has not been merged.
+- The default branch `main` is unchanged.
+- The compatibility/dependency follow-up branch is `build/quant-m2-ci-compat-dependabot-2026-12-18`.
+- No PR in the current seven-PR stack has been merged; keep the dependency sequence intact until the full stack receives code review and integration validation.
+- Dependabot weekly updates are configured for Python dependencies and GitHub Actions. These are automated proposals, not automatic dependency approval or deployment.
 
 ## Workstream register
 
@@ -39,6 +53,7 @@ Repository state at this review: PR #6 remains open and draft, based on `build/h
 | W10 | Strategy research and promotion | Partial | Family-by-family pre-registered experiments, baselines/ablations/placebos, net returns, capacity, DSR/PBO/SPA, sealed holdout and independent review. |
 | W11 | Operational reliability | Partial | `quant-m2-state-backup create/verify/restore` provides SHA-256 inventory, SQLite-consistent backup, archive verification and restore to a new directory only. It is not encryption or broker reconciliation. Still requires encrypted off-host storage, scheduled backups, a tested restore/reconciliation drill, feed monitoring, incident runbooks and prospective paper evidence. |
 | W12 | Bounded AI research | Partial | Filing/news archive with clocks and source spans, issuer/entity resolution, conflict handling, prompt/model provenance and verified advisory-only influence. |
+| W13 | Repository CI and paper artifact privacy | Implemented / operator gate | Python 3.10–3.13 full-suite matrix and critical risk/execution workflow pass on the current PR #7 head; weekly Dependabot is configured. Node 24-compatible Actions are pinned by major version. Paper workflow now refuses public repositories before checkout because it stores SQLite state and reports as Actions artifacts. Operator must change repository visibility to private before paper execution; no visibility change or paper dispatch was performed here. |
 
 The security-master intake path now includes a permission-checked local CSV importer, full-batch transactional persistence and an as-of-date PIT universe export. These commands enforce structural/source-registry gates but do not make an operator-supplied file complete, legally usable, or independently verified. See `docs/operations/eod-data-ingestion.md` for schema and command examples.\n\nThe PIT market-input chain now also has permission-gated imports for timestamped historical quotes (including optional bid/ask sizes and separately permitted ADV), instrument/session execution restrictions, effective-dated issuer-sector history, a complete aligned asset-return/cash-return panel with a `VERIFIED_OFFICIAL` exchange calendar, and separate NIFTY 500 TRI/investable-universe benchmark return series. `enrich-pit-market-input` joins the applicable PIT quote, restriction, issuer-sector and benchmark revisions at the exact decision cutoff and optionally attaches the return panel. All outputs preserve source/permission/revision provenance and reject incomplete session coverage rather than fabricating missing observations. These are ingestion contracts only: no vendor files, licences or completeness certifications have yet been supplied.
 
@@ -147,6 +162,7 @@ These are not coding tasks. They need an authorized person or provider:
 - Written confirmation of tax, statutory charge and corporate-action treatment from qualified sources.
 - Human review of source authenticity, dataset coverage, sealed-holdout access and model calibration.
 - The user's acceptance of risk thresholds and the independent final readiness decision.
+- Repository visibility approval: the operator must decide whether to make the currently public repository private before using the paper workflow; the workflow guard now enforces this.
 
 ## Definition of done
 
