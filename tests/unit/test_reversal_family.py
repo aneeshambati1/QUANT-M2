@@ -81,6 +81,21 @@ class TestReversalSignalGeneration:
         assert all(s.raw_features["reversal_score"] < 0 for s in sigs)
 
 
+    def test_unsorted_prices_match_sorted_prices_and_future_rows_are_ignored(self):
+        from datetime import timedelta
+        import uuid
+
+        prices = _calendar_series(self.as_of, 30, trend="down")
+        instrument = uuid.uuid4()
+        base = {"adjusted_prices": {"X": prices}, "universe": {"X"}, "instrument_ids": {"X": instrument}}
+        later = list(reversed(prices)) + [(self.as_of + timedelta(days=1), Decimal("1"))]
+        changed = {"adjusted_prices": {"X": later}, "universe": {"X"}, "instrument_ids": {"X": instrument}}
+        expected = self.family.scan(base, {}, self.as_of)
+        actual = self.family.scan(changed, {}, self.as_of)
+        assert [item.signal_id for item in expected] == [item.signal_id for item in actual]
+        assert expected[0].raw_features == actual[0].raw_features
+
+
 class TestReversalMechanismSpec:
     def test_spec_valid(self):
         spec = ReversalFamily().get_mechanism_spec()
