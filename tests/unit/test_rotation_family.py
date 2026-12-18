@@ -56,9 +56,18 @@ class TestRotationSignals:
         assert RotationFamily().scan(_with_test_instrument_ids(md), {}, AS_OF) == []
 
     def test_sector_rotation_requires_60_exchange_sessions(self):
-        prices_short = {f"S{i}": _series(AS_OF, 60, "up") for i in range(3)}
-        prices_full = {f"S{i}": _series(AS_OF, 61, "up") for i in range(3)}
-        sector_map = {f"S{i}": "TECH" for i in range(3)}
+        prices_short = {
+            **{f"T{i}": _series(AS_OF, 60, "up") for i in range(3)},
+            **{f"E{i}": _series(AS_OF, 60, "down") for i in range(3)},
+        }
+        prices_full = {
+            **{f"T{i}": _series(AS_OF, 61, "up") for i in range(3)},
+            **{f"E{i}": _series(AS_OF, 61, "down") for i in range(3)},
+        }
+        sector_map = {
+            **{f"T{i}": "TECH" for i in range(3)},
+            **{f"E{i}": "ENERGY" for i in range(3)},
+        }
         short = {
             "adjusted_prices": prices_short, "universe": set(prices_short),
             "sector_map": sector_map,
@@ -69,6 +78,21 @@ class TestRotationSignals:
         }
         assert RotationFamily().scan(_with_test_instrument_ids(short), {}, AS_OF) == []
         assert RotationFamily().scan(_with_test_instrument_ids(full), {}, AS_OF)
+
+    def test_rotation_does_not_buy_sectors_when_all_absolute_returns_are_negative(self):
+        prices = {
+            **{f"A{i}": _series(AS_OF, 90, "down") for i in range(3)},
+            **{f"B{i}": _series(AS_OF, 90, "down") for i in range(3)},
+        }
+        sectors = {
+            **{f"A{i}": "SECTOR_A" for i in range(3)},
+            **{f"B{i}": "SECTOR_B" for i in range(3)},
+        }
+        market = {
+            "adjusted_prices": prices, "universe": set(prices),
+            "sector_map": sectors,
+        }
+        assert RotationFamily().scan(_with_test_instrument_ids(market), {}, AS_OF) == []
 
     def test_insufficient_history_filtered(self):
         prices = {"A": _series(AS_OF, 10)}
