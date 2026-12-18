@@ -348,9 +348,28 @@ class PITCrossSectionalFactorRanker:
 
         ordered = sorted(scored, key=lambda item: (-item[1], item[0].instrument_id.hex))
         count = len(ordered)
+        # Give equal composite scores the same mid-rank percentile. The
+        # instrument ID remains a deterministic output-order tie-breaker only;
+        # it must not manufacture a stronger signal for one tied security.
+        percentiles: dict[UUID, Decimal] = {}
+        cursor = 0
+        while cursor < count:
+            end = cursor + 1
+            while end < count and ordered[end][1] == ordered[cursor][1]:
+                end += 1
+            average_zero_based_rank = Decimal(cursor + end - 1) / Decimal("2")
+            percentile = (
+                (_ONE * Decimal(count - 1) - average_zero_based_rank)
+                / Decimal(count - 1)
+                if count > 1 else Decimal("0.5")
+            )
+            for tied_row, _, _ in ordered[cursor:end]:
+                percentiles[tied_row.instrument_id] = percentile
+            cursor = end
+
         output: list[PITFactorScore] = []
         for index, (row, composite, group_values) in enumerate(ordered, start=1):
-            percentile = Decimal(count - index) / Decimal(count - 1) if count > 1 else _ONE
+            percentile = percentiles[row.instrument_id]
             group_spec_by_name = {group.name: group for group in self.config.groups}
             used_feature_names = tuple(sorted({
                 feature.name
