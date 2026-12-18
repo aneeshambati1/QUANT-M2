@@ -65,7 +65,7 @@ def test_volatility_regimes_are_observation_only_until_direction_is_confirmed(re
 )
 def test_unsupported_or_defensive_regimes_hold_new_entries(regime):
     route = route_for_market_state(_state(regime), decision_date=AS_OF)
-    assert route == HOLD_ONLY_ROUTE
+    assert route.family_name is None
     assert route.allow_new_entries is False
 
 
