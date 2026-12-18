@@ -47,6 +47,19 @@ class TestRegimeWeighting:
         assert {a.family_name for a in result.allocations} == {"momentum_cross_sectional"}
         assert any(a.action == "BUY" and a.symbol == "M" for a in result.allocations)
 
+    def test_mean_reverting_routes_only_reversal_family(self):
+        mom = _sig("M", family="momentum_cross_sectional", edge="0.05")
+        rev = _sig("R", family="reversal_cross_sectional", edge="0.05")
+        alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
+        result = alloc.optimize(
+            [mom, rev], [], _ms(MarketRegime.MEAN_REVERTING),
+            prices={"M": Decimal("100"), "R": Decimal("100")},
+        )
+        assert result.optimization_diagnostics["selected_strategy_family"] == "reversal_cross_sectional"
+        assert result.optimization_diagnostics["n_signals_after_route"] == 1
+        assert {item.family_name for item in result.allocations} == {"reversal_cross_sectional"}
+        assert any(item.action == "BUY" and item.symbol == "R" for item in result.allocations)
+
     def test_trending_down_holds_new_entries_in_long_only_policy(self):
         mom = _sig("M", family="momentum_cross_sectional", edge="0.05")
         rev = _sig("R", family="reversal_cross_sectional", edge="0.05")
@@ -219,6 +232,31 @@ class TestDiagnostics:
         assert result.optimization_diagnostics["strategy_route_action"] == "hold_only"
         assert result.optimization_diagnostics["n_signals_after_route"] == 0
         assert not any(a.action == "BUY" for a in result.allocations)
+
+
+class TestRegimeConfigValidation:
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"base_position_scale": float("nan")},
+            {"base_position_scale": -0.1},
+            {"base_position_scale": 2.1},
+            {"cash_reserve_override": float("inf")},
+            {"cash_reserve_override": 1.0},
+            {"max_positions_override": 0},
+            {"family_weight_multiplier": {"momentum_cross_sectional": -1.0}},
+        ],
+    )
+    def test_invalid_regime_parameters_are_rejected(self, kwargs):
+        params = {
+            "family_weight_multiplier": {"momentum_cross_sectional": 1.0},
+            "base_position_scale": 1.0,
+            "cash_reserve_override": None,
+            "max_positions_override": None,
+        }
+        params.update(kwargs)
+        with pytest.raises(ValueError):
+            RegimeAllocationConfig(**params)
 
 
 class TestCustomRegimeConfig:
