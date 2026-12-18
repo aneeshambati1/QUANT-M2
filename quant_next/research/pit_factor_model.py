@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -23,7 +24,7 @@ _ONE = Decimal("1")
 _ROBUST_NORMAL_SCALE = Decimal("0.6744897501960817")
 _DEFAULT_CLIP = Decimal("3")
 _SHA256_LENGTH = 64
-_FEATURE_NAME_RE = __import__("re").compile(r"^[a-z][a-z0-9_]{0,127}$")
+_FEATURE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,99}$")
 
 
 def _aware(name: str, value: datetime) -> None:
