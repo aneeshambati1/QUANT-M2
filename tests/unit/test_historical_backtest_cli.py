@@ -682,6 +682,8 @@ def test_historical_bundle_rejects_invalid_discovery_source_provenance(
         date(2025, 1, 10), "trending_up", ("momentum_cross_sectional",)
     )
     routing[field] = value
+    if field == "discovery_source_sha256":
+        routing["discovery_source_ref"] = "pit-discovery-scan://sha256/" + "f" * 64
     data["sessions"][0]["backtest_metadata"]["strategy_routing"] = routing
     path = tmp_path / "bundle.json"
     path.write_text(json.dumps(data), encoding="utf-8")
