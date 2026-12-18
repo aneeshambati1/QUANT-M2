@@ -1,6 +1,6 @@
 # NSE Data for Research request pack
 
-**Purpose:** apply for NSE data access for a strictly academic and non-commercial research project. This is an application template, not approval or a licence. Do not claim access until NSE has accepted the request and provided the applicable written terms/undertaking.
+**Purpose:** prepare an application for NSE's strictly academic and non-commercial Data for Research programme. This is an application template, not approval or a licence.\n\n**Important use boundary:** this programme is not a shortcut to a commercial data licence. Do not submit this route or describe the study as exclusively non-commercial if the requested data, derived features, models or outputs are intended to support a paid service, client portfolio management, a commercial trading product or redistribution. In that case, disclose the complete intended use to NSE Data & Analytics and request a commercial agreement that explicitly covers automated ingestion, internal research/backtesting, derived-model use and any service to third parties. An academic research agreement must not be assumed to permit later commercial reuse.
 
 ## Official submission route
 
@@ -37,11 +37,11 @@ The study needs reproducible historical records to construct point-in-time featu
 
 **Period of data (DD/MM/YY)**
 
-Suggested initial five-year window:
-- From: **01/12/21**
+The preferred 31-year study period is:
+- From: **01/12/95**
 - To: **30/11/26**
 
-NSE should confirm the actual available period and whether this range is covered by the request. Reduce the date window if the institution/supervisor prefers a pilot.
+Ask NSE to state the earliest complete date available for each requested field and whether any part of the span is chargeable because of archive volume. Also request a separately priced five-year sample/pilot from 01/12/21 to 30/11/26 if the full archive cannot be supplied in one approved basket. Do not treat a recent-year sample as representative of full-history universe, corporate-action or liquidity coverage.
 
 ## Suggested email to accompany the form
 
@@ -78,4 +78,4 @@ Regards,
 4. Archive the original files and source manifest, then run `audit-coverage` before feature materialization.
 5. Leave all intake readiness gates false until the underlying dataset and coverage audit are complete.
 
-The official NSE initiative may provide some requested data free or at cost, but the exact response and approval are determined by NSE. No access or price is guaranteed by this template.
+The official NSE initiative may provide some requested data free or at cost, but the exact response and approval are determined by NSE. No access or price is guaranteed by this template. Any future commercial/client use, even where the product exposes derived forecasts rather than raw market files, requires separate written confirmation and the appropriate commercial licence before that use begins.
