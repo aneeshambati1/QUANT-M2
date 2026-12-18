@@ -143,6 +143,8 @@ are execution proxies, not exchange fills or evidence of real-world slippage.
   [REGIME_STRATEGY_ROUTING.md](docs/research/REGIME_STRATEGY_ROUTING.md).
   PIT price-based discovery is wired through
   [PIT_DISCOVERY_PIPELINE.md](docs/research/PIT_DISCOVERY_PIPELINE.md).
+
+  Independent family/router validation gates are set out in [INDEPENDENT_STRATEGY_VALIDATION_PROTOCOL.md](docs/research/INDEPENDENT_STRATEGY_VALIDATION_PROTOCOL.md).
 - `quant_next/evaluation`: chronological validation, factor diagnostics,
   trial accounting, backtesting and promotion evidence.
 - `quant_next/risk`: independent order authorization and halt controls.
