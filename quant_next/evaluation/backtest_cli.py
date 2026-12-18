@@ -275,7 +275,7 @@ def _parse_strategy_routing(raw: Any, label: str) -> dict:
     source_digest = _str(
         _req(obj, "source_sha256", f"{label}.strategy_routing"),
         f"{label}.strategy_routing.source_sha256",
-    ).lower()
+    )
     if not re.fullmatch(r"[0-9a-f]{64}", source_digest):
         raise HistoricalBacktestBundleError(
             f"{label}.strategy_routing.source_sha256 must be lowercase SHA-256"
