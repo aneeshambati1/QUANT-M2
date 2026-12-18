@@ -63,6 +63,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - name: Require a private repository for paper-state persistence
+        if: ${{ github.event.repository.private != true }}
+        run: |
+          echo "::error::Paper sessions persist the execution journal and reports as Actions artifacts. Anyone with repository read access can download them. Make this repository private before running paper sessions."
+          exit 1
+
       - name: Check out selected branch
         uses: actions/checkout@v7
 
