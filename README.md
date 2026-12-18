@@ -44,6 +44,7 @@ python -m pip install -e ".[dev]"
 python -m quant_next.bot --help
 quant-m2-data --help
 quant-m2-backtest --help
+quant-m2-factor-diagnostics --help
 ~~~
 
 ## Run it as an operator
@@ -136,6 +137,10 @@ are execution proxies, not exchange fills or evidence of real-world slippage.
   actions, session calendars and historical data contracts.
 - `quant_next/discovery` and `quant_next/portfolio`: forecasts, scenarios,
   target portfolio optimization and shared-capital competition.
+- `quant_next/research`: PIT-aware factor construction, sector-neutral
+  diagnostics and source-revision provenance.
+- `quant_next/evaluation`: chronological validation, factor diagnostics,
+  trial accounting, backtesting and promotion evidence.
 - `quant_next/risk`: independent order authorization and halt controls.
 - `quant_next/execution` and `quant_next/paper`: order lifecycle, paper
   fills, event journal and accounting delivery.
