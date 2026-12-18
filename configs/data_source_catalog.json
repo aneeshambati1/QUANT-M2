@@ -60,7 +60,8 @@
         "taxes": "excluded"
       },
       "status": "eligibility_and_specification_unconfirmed",
-      "notes": "Lower-cost student/researcher price line is for Historical Trade Data; it is not assumed to include all EOD OHLCV, historical best bid/offer, full order book, or every paper-backtest input."
+      "notes": "The linked technical specification describes six directories: Bhav Copy, Index, Masters, Snapshots, Trades and Circulars; snapshots are discrete pictures of the limit order book at selected times, which can support spread/market-impact analysis. Confirm whether the current student/research tariff includes these folders, the available dates, snapshot cadence/depth and permitted academic use in the written quote; do not assume continuous best-bid/offer data.",
+      "technical_specification_url": "https://nsearchives.nseindia.com/web/sites/default/files/inline-files/Data_details_CM_1.pdf"
     },
     {
       "source_id": "nse:cm:historical_order_trade",
@@ -138,6 +139,50 @@
       "access_class": "official_source_directory",
       "status": "available_for_discovery_only",
       "notes": "Directory links to exchange daily transaction data, price/volume and delivery position sources; it is not itself a licence or complete PIT dataset."
+    },
+    {
+      "source_id": "nse:research:approved_academic_request",
+      "provider": "National Stock Exchange of India - Economic Policy Research",
+      "data_types": [
+        "daily_eod_ohlcv",
+        "turnover",
+        "security_availability",
+        "historical_reports",
+        "corporate_actions_if_approved",
+        "historical_universe_metadata_if_approved"
+      ],
+      "route": "https://www.nseindia.in/static/research/initiatives-data-for-research",
+      "application_route": "https://www.nseindia.in/research/data-seeking-form",
+      "contact": "nseri@nse.co.in",
+      "access_class": "academic_noncommercial_research_request",
+      "permission_gate": "NSE says research data is strictly limited to academic and non-commercial use; application, data selection and written approval/undertaking are required. The first-basket list includes daily OHLC/turnover and historical reports, free or at cost for voluminous datasets; restricted datasets are not public.",
+      "status": "application_not_submitted",
+      "notes": "Best first route for a student/non-commercial study. Request the exact fields, date range, permissions, retention and whether the PIT universe/corporate-action/restriction data is eligible. Approval and terms must be recorded in SourceRegistry before ingest."
+    },
+    {
+      "source_id": "nse:mcp:cm:bhavcopy:informational_only",
+      "provider": "National Stock Exchange of India",
+      "data_types": [
+        "daily_ohlcv",
+        "volume",
+        "corporate_action_lookup",
+        "market_breadth"
+      ],
+      "route": "https://www.nse.in/nse-mcp",
+      "mcp_endpoints": [
+        "https://mcp.nseindia.in/bhavcopy/cm/mcp",
+        "https://mcp.nseindia.in/cmmkt/mcp"
+      ],
+      "access_class": "free_information_and_learning",
+      "status": "documentation_only_not_for_backtest",
+      "permission_gate": "NSE describes this feed as informational/learning, non-commercial, and not meant for simulation; linked website terms prohibit use of content for virtual trading/simulation and systematic automated collection. Do not use it in the QUANT-M2 backtest without separate written permission.",
+      "coverage": "NSE states 5 years of EOD history for approximately 3,500+ listed equities; get_stock_history returns up to 3 months per call.",
+      "limitations": [
+        "No tick-by-tick or order-book data",
+        "Historical prices are not adjusted automatically for splits or bonus issues",
+        "The endpoint's output and completeness are not independently authenticated by QUANT-M2"
+      ],
+      "notes": "Useful to inspect the official schema or learn the API, but it must remain outside the historical simulation dataset unless NSE grants explicit written permission."
     }
   ],
   "required_but_not_yet_sourced": [
@@ -149,6 +194,8 @@
     "point_in_time_sector_classifications",
     "investable_universe_total_return_benchmark",
     "effective_dated_broker_and_exchange_fees",
-    "effective_dated_tax_and_stamp_duty_evidence"
+    "effective_dated_tax_and_stamp_duty_evidence",
+    "NSE written approval/data-for-research response and exact allowed data-basket list",
+    "current delivery specification and coverage proof for any order-book snapshot product"
   ]
 }

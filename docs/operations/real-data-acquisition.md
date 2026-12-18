@@ -19,6 +19,41 @@
 
 The canonical backtest bundle is intentionally strict. It will reject missing restrictions, missing tax inputs, incomplete ADV, unverified forecast eligibility and return panels with unknown availability.
 
+## Lowest-cost academic route: NSE Data for Research
+
+NSE's current Data for Research initiative says access is strictly for academic
+and non-commercial use. Applicants complete the official Data Seeking Request
+Form and send the request to `nseri@nse.co.in`. The form asks for institution,
+project title, objective/relevance, data types, justification and period.
+The NSE research-data list separates a first basket (free or at cost for
+voluminous datasets) from restricted data. Its first-basket CM examples include
+daily OHLC/turnover data, securities available for trading, Bhavcopy archives
+and historical index data. This is not a blanket grant: the exact dataset,
+delivery format, terms, retention and cost must be approved in writing.
+
+**Use the request template:** [NSE Data for Research application pack](nse-data-for-research-request.md).
+
+The initial request should seek daily reports, monthly reports and the
+first-basket OHLC/turnover/security-availability history for an academic
+non-commercial study. Ask NSE to confirm whether point-in-time security
+masters, delisted names, corporate-action history, suspension/price-band
+records and benchmark TRI can be supplied under the same approval. Ask about
+order-book snapshots separately; the current research list says restricted
+datasets are not public, so do not presume snapshots are eligible.
+
+### Do not use the free NSE MCP as a backtest source
+
+NSE's public MCP page states that the `nse-bhavcopy` service has five years of
+EOD data for about 3,500+ listed equities, with daily OHLCV and up to three
+months returned per history call. It also states that this feed has no
+tick-by-tick or order-book data and that prices are not automatically adjusted
+for splits/bonuses. More importantly, NSE describes this MCP as informational
+and educational, not for commercial use, and its linked website Terms prohibit
+using the content for virtual trading or simulation and prohibit systematic
+automated collection. Consequently it is a learning/API-inspection route, not
+a QUANT-M2 historical backtest feed, unless NSE provides separate written
+permission for that intended use.
+
 ## Verified official acquisition routes
 
 ### NSE cash-market daily reports
