@@ -172,6 +172,7 @@ def test_split_windows_must_be_chronological_and_non_overlapping(tmp_path, capsy
     manifest = _manifest(tmp_path)
     split_path = tmp_path / "splits" / "horizon-21.json"
     splits = _splits()
+    splits[1]["training_cutoff"] = "2020-03-29"
     splits[1]["evaluation_start"] = "2020-03-30"
     _write_json(split_path, splits)
     output_dir = tmp_path / "rejected"
