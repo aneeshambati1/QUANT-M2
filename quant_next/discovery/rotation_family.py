@@ -28,8 +28,8 @@ logger = logging.getLogger(__name__)
 
 
 class RotationFamily(DiscoveryFamily):
-    LOOKBACK_DAYS = 60
-    MIN_VALID_OBS = 40
+    LOOKBACK_SESSIONS = 60
+    MIN_VALID_OBS = LOOKBACK_SESSIONS + 1
     TOP_SECTOR_PCTILE = 0.30
     STRONG_THRESHOLD = 0.15
     MIN_SECTOR_CONSTITUENTS = 3
@@ -85,11 +85,10 @@ class RotationFamily(DiscoveryFamily):
         stock_returns: Dict[str, float] = {}
         for sym in sorted(universe):
             series = adj_prices.get(sym, [])
-            cutoff_start = as_of - timedelta(days=self.LOOKBACK_DAYS + 10)
-            window = ordered_asof_prices(series, as_of=as_of, start=cutoff_start, end=as_of)
+            window = ordered_asof_prices(series, as_of=as_of)
             if len(window) < self.MIN_VALID_OBS:
                 continue
-            ret = float((window[-1][1] - window[0][1]) / window[0][1])
+            ret = float((window[-1][1] - window[-self.LOOKBACK_SESSIONS - 1][1]) / window[-self.LOOKBACK_SESSIONS - 1][1])
             stock_returns[sym] = ret
 
         if not stock_returns:
