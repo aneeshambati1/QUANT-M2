@@ -9,6 +9,7 @@ from uuid import UUID
 
 from quant_next.truth.cli import main
 from quant_next.truth.pit_store import PersistentPITStore
+from quant_next.truth.pit_security_master import PITSecurityMaster
 from quant_next.truth.source_registry import (
     SourcePermissionStatus,
     SourceRegistration,
