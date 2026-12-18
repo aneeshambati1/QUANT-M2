@@ -10,6 +10,8 @@ from quant_next.discovery.pit_pipeline import (
     PITDiscoveryScanRejected,
 )
 from quant_next.discovery.volatility_timing_family import VolatilityTimingFamily
+from quant_next.discovery.rotation_family import RotationFamily
+from quant_next.research.pit_factor_model import PITSectorClassification
 from quant_next.truth.feature_engineering import PITAdjustedBar
 from quant_next.truth.pit_model import TemporalMode
 
@@ -55,7 +57,7 @@ def _price_history(*, missing_index=None, uncertain_index=None):
     return start, rows
 
 
-def _scan(rows, *, mode=TemporalMode.HISTORICAL_PUBLIC, family=None):
+def _scan(rows, *, mode=TemporalMode.HISTORICAL_PUBLIC, family=None, sector_classifications=None):
     start = rows[0].session_date.astimezone(IST).date()
     end = date(2025, 1, 1) + timedelta(days=129)
     sessions = tuple(start + timedelta(days=index) for index in range((end - start).days + 1))
@@ -67,6 +69,7 @@ def _scan(rows, *, mode=TemporalMode.HISTORICAL_PUBLIC, family=None):
         as_of=end,
         knowledge_cutoff=datetime.combine(end, CUTOFF_TIME, tzinfo=IST),
         mode=mode,
+        sector_classifications=sector_classifications,
     )
 
 
@@ -206,3 +209,82 @@ def test_source_reported_turnover_is_part_of_the_pit_discovery_input_hash():
     changed = _scan(changed_turnover)
 
     assert changed.report.input_sha256 != original.report.input_sha256
+
+
+
+def _sector_classification(*, public_available_at=None, system_ingested_at=None, sector="Industrials", source_hash=None):
+    end = date(2025, 1, 1) + timedelta(days=129)
+    effective_at = datetime.combine(end, time(15, 30), tzinfo=IST)
+    return PITSectorClassification(
+        sector=sector,
+        effective_at=effective_at,
+        public_available_at=public_available_at or effective_at + timedelta(minutes=20),
+        system_ingested_at=system_ingested_at or effective_at + timedelta(days=365),
+        source_id="fixture:pit-sector",
+        source_hash=source_hash or "c" * 64,
+        revision_id="d" * 32,
+        availability_uncertain=False,
+    )
+
+
+def test_rotation_family_receives_effective_dated_pit_sector_map():
+    captured = {}
+    family = RotationFamily()
+    family.scan = lambda market_data, _fundamentals, _as_of: (
+        captured.update(market_data) or []
+    )
+    _, rows = _price_history()
+    classification = _sector_classification()
+    result = _scan(
+        rows,
+        family=family,
+        sector_classifications={SECURITY: classification},
+    )
+
+    assert result.signals == ()
+    assert captured["sector_map"] == {"TEST": "Industrials"}
+
+
+def test_rotation_family_refuses_missing_sector_evidence():
+    family = RotationFamily()
+    _, rows = _price_history()
+
+    with pytest.raises(PITDiscoveryScanRejected, match="requires source-attributed"):
+        _scan(rows, family=family)
+
+
+def test_sector_classification_must_be_public_by_historical_knowledge_cutoff():
+    family = RotationFamily()
+    _, rows = _price_history()
+    end = date(2025, 1, 1) + timedelta(days=129)
+    cutoff = datetime.combine(end, CUTOFF_TIME, tzinfo=IST)
+    classification = _sector_classification(
+        public_available_at=cutoff + timedelta(seconds=1)
+    )
+
+    with pytest.raises(PITDiscoveryScanRejected, match="was not public"):
+        _scan(
+            rows,
+            family=family,
+            sector_classifications={SECURITY: classification},
+        )
+
+
+def test_sector_classification_provenance_changes_pit_discovery_hash():
+    _, rows = _price_history()
+    family_a = RotationFamily()
+    family_a.scan = lambda _market_data, _fundamentals, _as_of: []
+    family_b = RotationFamily()
+    family_b.scan = lambda _market_data, _fundamentals, _as_of: []
+    first = _scan(
+        rows,
+        family=family_a,
+        sector_classifications={SECURITY: _sector_classification(source_hash="c" * 64)},
+    )
+    second = _scan(
+        rows,
+        family=family_b,
+        sector_classifications={SECURITY: _sector_classification(source_hash="e" * 64)},
+    )
+
+    assert first.report.input_sha256 != second.report.input_sha256

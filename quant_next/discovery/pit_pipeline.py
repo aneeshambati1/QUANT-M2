@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal
 from quant_next.market_state.aggregate import AggregateMarketState, compute_aggregate_state
+from quant_next.research.pit_factor_model import PITSectorClassification
 from quant_next.truth.feature_engineering import PITAdjustedBar
 from quant_next.truth.pit_model import TemporalMode
 
@@ -152,6 +153,7 @@ class PITDiscoveryPipeline:
         as_of: date,
         knowledge_cutoff: datetime,
         mode: TemporalMode,
+        sector_classifications: Mapping[UUID, PITSectorClassification] | None = None,
     ) -> PITDiscoveryScanResult:
         if type(as_of) is not date:
             raise TypeError("as_of must be datetime.date")
@@ -167,6 +169,14 @@ class PITDiscoveryPipeline:
             )
         if not isinstance(mode, TemporalMode):
             raise TypeError("mode must be an explicit TemporalMode")
+        if sector_classifications is not None:
+            if not isinstance(sector_classifications, Mapping):
+                raise TypeError("sector_classifications must map PIT security UUIDs to PITSectorClassification values")
+            for security_id, classification in sector_classifications.items():
+                if not isinstance(security_id, UUID):
+                    raise TypeError("sector classification keys must be canonical security UUIDs")
+                if not isinstance(classification, PITSectorClassification):
+                    raise TypeError("sector classification values must be PITSectorClassification records")
 
         universe = tuple(universe_ids)
         if not universe or any(not isinstance(item, UUID) for item in universe):
@@ -301,6 +311,70 @@ class PITDiscoveryPipeline:
                 "no universe instruments have a complete PIT bar sequence through as_of"
             )
 
+        rotation_requested = any(
+            family.family_name == "sector_rotation" for family in self._families
+        )
+        if rotation_requested and sector_classifications is None:
+            raise PITDiscoveryScanRejected(
+                "sector_rotation requires source-attributed, effective-dated PIT sector_classifications"
+            )
+        if sector_classifications is not None:
+            unknown_sector_ids = set(sector_classifications) - set(universe)
+            if unknown_sector_ids:
+                raise PITDiscoveryScanRejected(
+                    "sector classifications contain security IDs outside the supplied PIT universe"
+                )
+
+        sector_map: dict[str, str] = {}
+        sector_payload: list[dict[str, str | bool]] = []
+        for security_id in sorted(eligible_security_ids, key=lambda value: value.hex):
+            classification = (
+                sector_classifications.get(security_id)
+                if sector_classifications is not None else None
+            )
+            if classification is None:
+                if rotation_requested:
+                    raise PITDiscoveryScanRejected(
+                        f"sector_rotation lacks a PIT sector classification for {security_id}"
+                    )
+                continue
+            if classification.effective_at > knowledge_cutoff:
+                raise PITDiscoveryScanRejected(
+                    f"sector classification for {security_id} is effective after the decision cutoff"
+                )
+            if classification.availability_uncertain:
+                raise PITDiscoveryScanRejected(
+                    f"sector classification for {security_id} has uncertain availability"
+                )
+            if mode is TemporalMode.HISTORICAL_PUBLIC:
+                if (
+                    classification.public_available_at is None
+                    or classification.public_available_at > knowledge_cutoff
+                ):
+                    raise PITDiscoveryScanRejected(
+                        f"sector classification for {security_id} was not public by the knowledge cutoff"
+                    )
+                availability_clock = classification.public_available_at.isoformat()
+            else:
+                if classification.system_ingested_at > knowledge_cutoff:
+                    raise PITDiscoveryScanRejected(
+                        f"sector classification for {security_id} was not ingested by the system cutoff"
+                    )
+                availability_clock = classification.system_ingested_at.isoformat()
+
+            if classification.sector.strip().upper() != "UNCLASSIFIED":
+                sector_map[symbol_by_security[security_id]] = classification.sector.strip()
+            sector_payload.append({
+                "instrument_id": str(security_id),
+                "sector": classification.sector.strip(),
+                "effective_at": classification.effective_at.isoformat(),
+                "availability_clock": availability_clock,
+                "source_id": classification.source_id,
+                "source_hash": classification.source_hash,
+                "revision_id": classification.revision_id,
+                "availability_uncertain": classification.availability_uncertain,
+            })
+
         try:
             aggregate_market_state = compute_aggregate_state(
                 complete_prices,
@@ -321,6 +395,10 @@ class PITDiscoveryPipeline:
             # are not treated as liquid by momentum or reversal.
             "average_daily_turnover_20": average_daily_turnover_20,
         }
+        if sector_classifications is not None:
+            # "UNCLASSIFIED" is explicit PIT evidence but cannot become a
+            # synthetic sector cohort for the rotation family.
+            market_data["sector_map"] = sector_map
 
         all_signals: list[DiscoverySignal] = []
         seen_signal_ids: set[UUID] = set()
@@ -384,6 +462,7 @@ class PITDiscoveryPipeline:
                 f"{type(item).__module__}.{type(item).__qualname__}:{item.family_name}"
                 for item in self._families
             ],
+            "sector_classifications": sector_payload,
             "bars": [
                 {
                     "instrument_id": str(row.instrument_id),
