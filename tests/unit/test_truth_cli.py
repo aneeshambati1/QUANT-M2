@@ -1,6 +1,7 @@
 """Operator data CLI tests: local-only imports, attestation and coverage."""
 import csv
 import json
+import pytest
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -460,10 +461,10 @@ def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys)
     store.close()
 
     sessions_file = tmp_path / "sessions.csv"
-    sessions_file.write_text(
-        "session_date\n" + "".join(f"{day.isoformat()}\n" for day in sessions),
-        encoding="utf-8",
-    )
+    with sessions_file.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["session_date"])
+        writer.writerows([[day.isoformat()] for day in sessions])
     as_of = sessions[-1]
     rc = main([
         "materialize-features",
@@ -633,7 +634,10 @@ def test_export_pit_universe_verified_grade_requires_operator_attestation(tmp_pa
     store = PersistentPITStore(store_dir)
     store.close()
     sessions_file = tmp_path / "sessions.csv"
-    sessions_file.write_text("session_date\n2025-01-10\n", encoding="utf-8")
+    with sessions_file.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["session_date"])
+        writer.writerow(["2025-01-10"])
     with pytest.raises(ValueError, match="requires --confirm-verified-exchange-universe"):
         main([
             "export-pit-universe",
