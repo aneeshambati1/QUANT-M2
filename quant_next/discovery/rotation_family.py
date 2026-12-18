@@ -100,15 +100,25 @@ class RotationFamily(DiscoveryFamily):
             if sec:
                 sector_rets.setdefault(sec, []).append(ret)
 
+        # Use the universe's equal-stock median as a robust market reference.
+        # A sector must have positive absolute return AND positive excess
+        # return; ranking the least-bad sector in a market selloff is not a
+        # valid long-only rotation entry.
+        market_median_return = median(stock_returns.values())
         sector_avg = {
             sector: median(returns)
             for sector, returns in sector_rets.items()
             if len(returns) >= self.MIN_SECTOR_CONSTITUENTS
         }
-        if not sector_avg:
+        sector_excess = {
+            sector: sector_return - market_median_return
+            for sector, sector_return in sector_avg.items()
+            if sector_return > 0 and sector_return > market_median_return
+        }
+        if not sector_excess:
             return []
 
-        ranked_sectors = sorted(sector_avg.items(), key=lambda x: x[1], reverse=True)
+        ranked_sectors = sorted(sector_excess.items(), key=lambda x: x[1], reverse=True)
         sector_rank = {sector: index for index, (sector, _) in enumerate(ranked_sectors)}
         n_sec = len(ranked_sectors)
         top_n = max(int(n_sec * self.TOP_SECTOR_PCTILE), 1)
@@ -126,14 +136,22 @@ class RotationFamily(DiscoveryFamily):
             if instrument_uuid is None:
                 logger.warning("Skipping %s rotation signal: no canonical PIT instrument ID", sym)
                 continue
+            sector_absolute_return = sector_avg[sec]
+            sector_excess_return = sector_excess[sec]
             signals.append(DiscoverySignal(
                 signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, f"sector_rotation:{sec}"),
                 security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
                 signal_strength=strength,
-                thesis=f"Sector {sec} in top {self.TOP_SECTOR_PCTILE:.0%}; stock 60d ret={ret:.4f}",
-                supporting_evidence=[f"sector={sec}", f"stock_ret={ret:.4f}"],
+                thesis=(f"Sector {sec} has positive 60-session return "
+                        f"{sector_absolute_return:.4f} and excess vs cross-sectional median "
+                        f"{sector_excess_return:.4f}; stock ret={ret:.4f}"),
+                supporting_evidence=[
+                    f"sector={sec}", f"stock_ret={ret:.4f}",
+                    f"sector_return_60d={sector_absolute_return:.4f}",
+                    f"sector_excess_60d={sector_excess_return:.4f}",
+                ],
                 contradicting_evidence=[],
                 bear_case="Sector rotation may reverse on macro regime change",
                 estimated_edge=None,
@@ -141,7 +159,14 @@ class RotationFamily(DiscoveryFamily):
                 expected_horizon=MechanismHorizon.MEDIUM_TERM,
                 causal_source_type=CausalSourceType.PRICE_PATTERN,
                 causal_entity_id=sym,
-                raw_features={"sector": sec, "stock_return_60d": ret, "sector_rank_pctile": sec_rank_pctile},
+                raw_features={
+                    "sector": sec,
+                    "stock_return_60d": ret,
+                    "sector_return_60d": sector_absolute_return,
+                    "sector_excess_return_60d": sector_excess_return,
+                    "market_median_return_60d": market_median_return,
+                    "sector_rank_pctile": sec_rank_pctile,
+                },
             ))
 
         return signals
