@@ -2856,6 +2856,10 @@ def main(argv: list[str] | None = None) -> int:
             return _ingest_security_master(args)
         if args.command == "ingest-corporate-actions":
             return _ingest_corporate_actions(args)
+        if args.command == "ingest-market-restrictions":
+            return _ingest_market_restrictions(args)
+        if args.command == "ingest-sector-classifications":
+            return _ingest_sector_classifications(args)
         if args.command == "run-pit-discovery":
             result = run_pit_discovery(args)
             print(json.dumps(result, indent=2, sort_keys=True))
