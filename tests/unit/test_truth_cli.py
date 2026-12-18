@@ -2072,3 +2072,158 @@ def test_ingest_benchmark_returns_rejects_missing_exchange_session(tmp_path):
         assert store.con.execute("SELECT COUNT(*) FROM fact_source_files").fetchone()[0] == 0
     finally:
         store.close()
+
+
+def test_enrich_pit_market_input_attaches_return_panel_and_both_benchmarks_with_provenance(tmp_path):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    instrument_id, decision_time, _, _, _ = _prepare_market_input_enrichment_store(store_dir)
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:enrich-return-panel", "historical_return_panel")
+    _register_backtest_source(store, "fixture:enrich-cash-rate", "cash_rate")
+    _register_backtest_source(store, "fixture:enrich-calendar", "exchange_calendar")
+    _register_backtest_source(store, "fixture:enrich-nifty-tri", "benchmark_tri")
+    _register_backtest_source(store, "fixture:enrich-investable-benchmark", "universe_benchmark")
+    store.close()
+
+    calendar_file = tmp_path / "official-sessions.csv"
+    calendar_file.write_text(
+        chr(10).join(["session_date", "2026-12-15", "2026-12-16", "2026-12-17"]) + chr(10),
+        encoding="utf-8",
+    )
+
+    instrument_ids_file = tmp_path / "instrument-ids.csv"
+    instrument_ids_file.write_text(
+        chr(10).join(["instrument_id", str(instrument_id)]) + chr(10),
+        encoding="utf-8",
+    )
+    returns_file = tmp_path / "asset-returns.csv"
+    returns_file.write_text(
+        "session_date,instrument_id,simple_return,public_available_at,vendor_available_at,source_ref\\n"
+        f"2026-12-16,{instrument_id},0.02,2026-12-16T14:00:00+05:30,2026-12-16T14:01:00+05:30,asset:return:16\\n"
+        f"2026-12-17,{instrument_id},0.03,2026-12-17T14:00:00+05:30,2026-12-17T14:01:00+05:30,asset:return:17\\n",
+        encoding="utf-8",
+    )
+    cash_file = tmp_path / "cash-returns.csv"
+    cash_file.write_text(
+        "session_date,cash_return,public_available_at,vendor_available_at,source_ref\\n"
+        "2026-12-16,0.0001,2026-12-16T14:00:00+05:30,2026-12-16T14:01:00+05:30,cash:16\\n"
+        "2026-12-17,0.0001,2026-12-17T14:00:00+05:30,2026-12-17T14:01:00+05:30,cash:17\\n",
+        encoding="utf-8",
+    )
+    return_panel_file = tmp_path / "return-panel.json"
+    assert main([
+        "ingest-pit-return-panel",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--instrument-ids-file", str(instrument_ids_file),
+        "--returns-csv", str(returns_file),
+        "--cash-returns-csv", str(cash_file),
+        "--return-source-id", "fixture:enrich-return-panel",
+        "--cash-source-id", "fixture:enrich-cash-rate",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:enrich-calendar",
+        "--calendar-grade", "verified_official",
+        "--cutoff-at", decision_time.isoformat(),
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(return_panel_file),
+    ]) == 0
+
+    benchmark_files = [
+        (
+            "nifty_500_tri",
+            "fixture:enrich-nifty-tri",
+            "nifty-tri.csv",
+            "100.00",
+            "99.00",
+            "101.00",
+            "100.00",
+        ),
+        (
+            "investable_universe",
+            "fixture:enrich-investable-benchmark",
+            "investable.csv",
+            "50.50",
+            "50.00",
+            "51.00",
+            "50.50",
+        ),
+    ]
+    for kind, source_id, filename, first_level, first_previous, second_level, second_previous in benchmark_files:
+        benchmark_file = tmp_path / filename
+        benchmark_file.write_text(
+            "session_date,benchmark_level,previous_session_date,previous_benchmark_level,"
+            "public_available_at,vendor_available_at,source_ref\\n"
+            f"2026-12-16,{first_level},2026-12-15,{first_previous},"
+            "2026-12-16T15:00:00+05:30,2026-12-16T15:01:00+05:30,benchmark:16\\n"
+            f"2026-12-17,{second_level},2026-12-16,{second_previous},"
+            "2026-12-17T15:00:00+05:30,2026-12-17T15:01:00+05:30,benchmark:17\\n",
+            encoding="utf-8",
+        )
+        assert main([
+            "ingest-benchmark-returns",
+            "--store-dir", str(store_dir),
+            "--exchange", "NSE",
+            "--benchmark-kind", kind,
+            "--benchmark-csv", str(benchmark_file),
+            "--source-id", source_id,
+            "--start-date", "2026-12-16",
+            "--end-date", "2026-12-17",
+            "--calendar-sessions-csv", str(calendar_file),
+            "--calendar-source-id", "fixture:enrich-calendar",
+            "--calendar-grade", "verified_official",
+            "--cutoff-at", "2026-12-17T23:59:00+05:30",
+            "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+            "--use", "backtest",
+            "--confirm-authorized-use",
+            "--output", str(tmp_path / f"{kind}-import.json"),
+        ]) == 0
+
+    market_input = tmp_path / "market-input.json"
+    market_input.write_text(json.dumps({
+        "schema_version": 1,
+        "operation": "paper_session_market_inputs",
+        "exchange": "NSE",
+        "paper_cycle": {
+            "exchange": "NSE",
+            "as_of": decision_time.isoformat(),
+            "quotes": [{
+                "security_id": str(instrument_id),
+                "symbol": "ENRICHTEST",
+                "exchange": "NSE",
+            }],
+        },
+        "backtest_metadata": {},
+    }), encoding="utf-8")
+    enriched_path = tmp_path / "market-input-enriched.json"
+
+    assert main([
+        "enrich-pit-market-input",
+        "--store-dir", str(store_dir),
+        "--market-input", str(market_input),
+        "--return-panel-json", str(return_panel_file),
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--nifty-500-tri-source-id", "fixture:enrich-nifty-tri",
+        "--investable-universe-source-id", "fixture:enrich-investable-benchmark",
+        "--output", str(enriched_path),
+    ]) == 0
+
+    enriched = json.loads(enriched_path.read_text(encoding="utf-8"))
+    assert enriched["paper_cycle"]["return_panel"]["snapshot_id"] == json.loads(
+        return_panel_file.read_text(encoding="utf-8")
+    )["return_panel"]["snapshot_id"]
+    assert enriched["backtest_metadata"]["nifty_500_tri_source_ref"] == "benchmark:17"
+    assert enriched["backtest_metadata"]["investable_universe_source_ref"] == "benchmark:17"
+    assert enriched["backtest_metadata"]["pit_enrichment"]["status"] == "ENRICHED_REQUIRES_TAX_AND_COVERAGE_REVIEW"
+    provenance = enriched["backtest_metadata"]["pit_enrichment"]
+    assert len(provenance["benchmark_revision_ids"]) == 2
+    assert provenance["return_panel"]["observation_count"] == 2
+    assert len(provenance["permission_revision_ids"]) >= 7
+    assert len(provenance["source_ids"]) >= 7
+    assert len(provenance["source_hashes"]) >= 7
