@@ -903,6 +903,320 @@ def _ingest_corporate_actions(args: argparse.Namespace) -> int:
 
 
 
+
+def _ingest_market_restrictions(args: argparse.Namespace) -> int:
+    """Import a normalized, source-authorized restrictions CSV as immutable PIT revisions."""
+    if not args.confirm_authorized_use:
+        raise ValueError(
+            "market-restriction import requires --confirm-authorized-use; "
+            "the flag records an operator attestation and does not grant rights"
+        )
+    if not args.restrictions_csv.is_file():
+        raise ValueError(f"market restriction CSV does not exist: {args.restrictions_csv}")
+    if args.end_date < args.start_date:
+        raise ValueError("--end-date must be on or after --start-date")
+    raw = args.restrictions_csv.read_bytes()
+    records, digest = parse_normalized_market_restrictions_csv_by_session(raw)
+    outside = sorted({
+        trade_date for _, trade_date in records
+        if not args.start_date <= trade_date <= args.end_date
+    })
+    if outside:
+        raise ValueError(
+            "market restriction CSV contains dates outside the requested range: "
+            + ", ".join(day.isoformat() for day in outside[:10])
+        )
+
+    use = SourceUse(args.use)
+    store = PersistentPITStore(args.store_dir)
+    ingested_at = datetime.now(timezone.utc)
+    try:
+        authorization = SourceRegistry(store).authorize(
+            args.source_id,
+            "market_restrictions",
+            use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        store.con.execute("BEGIN TRANSACTION")
+        try:
+            archive_hash = store.store_raw_file(
+                raw,
+                args.source_id,
+                args.restrictions_csv.name,
+                license_tag="OPERATOR_SUPPLIED_MARKET_RESTRICTIONS",
+                acquired_method="operator_supplied_local",
+            )
+            revision_ids = []
+            skipped_existing = 0
+            for (instrument_id, trade_date), item in sorted(
+                records.items(), key=lambda pair: (pair[0][1], pair[0][0].hex)
+            ):
+                entity_key = f"{instrument_id}|{trade_date.isoformat()}"
+                record_type = "market_execution_restrictions"
+                existing = store.con.execute(
+                    "SELECT revision_id FROM pit_revisions "
+                    "WHERE entity_key=? AND record_type=? AND source_hash=? "
+                    "ORDER BY revision_recorded_at DESC LIMIT 1",
+                    [entity_key, record_type, digest],
+                ).fetchone()
+                if existing:
+                    revision_ids.append(existing[0])
+                    skipped_existing += 1
+                    continue
+                effective_from = datetime.combine(
+                    trade_date, dt_time.min, tzinfo=ZoneInfo("Asia/Kolkata")
+                )
+                previous = store.query_at(
+                    entity_key,
+                    record_type,
+                    knowledge_cutoff=ingested_at,
+                    effective_at=effective_from,
+                    mode=TemporalMode.SYSTEM_REPLAY,
+                )
+                payload = {
+                    "instrument_id": str(instrument_id),
+                    "exchange": args.exchange,
+                    "trade_date": trade_date.isoformat(),
+                    "market_status": item.market_status,
+                    "buy_allowed": item.buy_allowed,
+                    "sell_allowed": item.sell_allowed,
+                    "lower_price_band": str(item.lower_price_band) if item.lower_price_band is not None else None,
+                    "upper_price_band": str(item.upper_price_band) if item.upper_price_band is not None else None,
+                    "auction_only": item.auction_only,
+                    "surveillance_code": item.surveillance_code,
+                    "source_ref": item.source_ref,
+                    "source_file_sha256": digest,
+                    "public_available_at": item.public_available_at.isoformat(),
+                    "source_system_ingested_at": item.system_ingested_at.isoformat(),
+                    "local_system_ingested_at": ingested_at.isoformat(),
+                    "permission_revision_id": authorization.revision_id,
+                }
+                revision_id = make_revision_id(
+                    entity_key,
+                    record_type,
+                    digest,
+                    ingested_at,
+                    nonce=json.dumps(payload, sort_keys=True, separators=(",", ":")),
+                )
+                store.append_revision(PITRevision(
+                    revision_id=revision_id,
+                    entity_key=entity_key,
+                    record_type=record_type,
+                    payload=payload,
+                    effective_from=effective_from,
+                    public_available_at=item.public_available_at,
+                    vendor_available_at=item.system_ingested_at,
+                    system_ingested_at=ingested_at,
+                    revision_recorded_at=ingested_at,
+                    source_published_at=item.public_available_at,
+                    source_timezone=str(item.public_available_at.tzinfo),
+                    supersedes_revision_id=previous.revision_id if previous else None,
+                    source_id=args.source_id,
+                    source_hash=digest,
+                    revision_reason="market_restriction_import",
+                    availability_uncertain=False,
+                ))
+                revision_ids.append(revision_id)
+            store.con.execute("COMMIT")
+        except Exception:
+            store.con.execute("ROLLBACK")
+            raise
+        _write_json(args.output, {
+            "schema_version": 1,
+            "operation": "pit_market_restriction_import",
+            "exchange": args.exchange,
+            "source_id": args.source_id,
+            "permission_use": use.value,
+            "permission_cutoff": args.permission_cutoff.isoformat(),
+            "source_permission_revision_id": authorization.revision_id,
+            "archive_file_sha256": archive_hash,
+            "input_file_sha256": digest,
+            "rows_in_file": len(records),
+            "revisions_persisted": len(records) - skipped_existing,
+            "already_imported_rows": skipped_existing,
+            "distinct_instruments": len({instrument_id for instrument_id, _ in records}),
+            "distinct_sessions": len({trade_date for _, trade_date in records}),
+            "revision_ids": revision_ids,
+            "permission_attestation": "OPERATOR_CONFIRMED_NOT_INDEPENDENTLY_VERIFIED",
+            "coverage_grade": "UNVERIFIED_REQUIRES_EXCHANGE_RECONCILIATION",
+            "status": "IMPORTED_REQUIRES_SESSION_AND_COVERAGE_REVIEW",
+        })
+        return 0
+    finally:
+        store.close()
+
+
+def _ingest_sector_classifications(args: argparse.Namespace) -> int:
+    """Append reviewed effective-dated issuer sector classifications."""
+    if not args.confirm_authorized_use:
+        raise ValueError(
+            "sector classification import requires --confirm-authorized-use; "
+            "the flag records operator attestation but does not validate licence terms"
+        )
+    if not args.classifications_csv.is_file():
+        raise ValueError(f"sector classification CSV does not exist: {args.classifications_csv}")
+    raw = args.classifications_csv.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        decoded = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("sector classification CSV must be UTF-8") from exc
+    reader = csv.DictReader(decoded.splitlines())
+    if not reader.fieldnames:
+        raise ValueError("sector classification CSV has no header")
+    columns = {str(name).strip().lower(): name for name in reader.fieldnames if name}
+    required = {"issuer_id", "legal_name", "sector", "effective_from"}
+    missing = sorted(required - set(columns))
+    if missing:
+        raise ValueError(
+            "sector classification CSV is missing required columns: " + ", ".join(missing)
+        )
+
+    def cell(row: dict[str, Any], field: str) -> str:
+        name = columns.get(field)
+        return (row.get(name) or "").strip() if name else ""
+
+    rows = []
+    seen = set()
+    for line_number, row in enumerate(reader, start=2):
+        if None in row or any(value is None for value in row.values()):
+            raise ValueError(f"sector classification CSV row {line_number} is malformed")
+        if not any((value or "").strip() for value in row.values()):
+            continue
+        issuer_id = cell(row, "issuer_id")
+        legal_name = cell(row, "legal_name")
+        sector = cell(row, "sector")
+        effective_raw = cell(row, "effective_from")
+        if not issuer_id or not legal_name or not sector or not effective_raw:
+            raise ValueError(
+                f"issuer_id, legal_name, sector and effective_from are required at CSV line {line_number}"
+            )
+        try:
+            effective_from = date.fromisoformat(effective_raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"effective_from at CSV line {line_number} must use YYYY-MM-DD"
+            ) from exc
+        public_raw = cell(row, "public_available_at")
+        public_available_at = _iso_datetime(public_raw) if public_raw else None
+        uncertainty_raw = cell(row, "availability_uncertain").lower()
+        if uncertainty_raw in {"", "true", "1", "yes"}:
+            availability_uncertain = True
+        elif uncertainty_raw in {"false", "0", "no"}:
+            availability_uncertain = False
+        else:
+            raise ValueError(
+                f"availability_uncertain at CSV line {line_number} must be true/false"
+            )
+        if public_available_at is None and not availability_uncertain:
+            raise ValueError(
+                f"sector CSV line {line_number} claims certain availability without public_available_at"
+            )
+        source_hash = cell(row, "source_hash") or digest
+        if not re.fullmatch(r"[0-9a-f]{64}", source_hash):
+            raise ValueError(
+                f"source_hash at CSV line {line_number} must be lowercase SHA-256"
+            )
+        key = (issuer_id, effective_from)
+        if key in seen:
+            raise ValueError(
+                f"duplicate issuer/effective_from sector classification at CSV line {line_number}"
+            )
+        seen.add(key)
+        rows.append({
+            "issuer_id": issuer_id,
+            "legal_name": legal_name,
+            "sector": sector,
+            "effective_from": effective_from,
+            "public_available_at": public_available_at,
+            "availability_uncertain": availability_uncertain,
+            "source_hash": source_hash,
+        })
+    if not rows:
+        raise ValueError("sector classification CSV contains no records")
+
+    use = SourceUse(args.use)
+    store = PersistentPITStore(args.store_dir)
+    ingested_at = datetime.now(timezone.utc)
+    try:
+        authorization = SourceRegistry(store).authorize(
+            args.source_id,
+            "sector_classification",
+            use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        store.con.execute("BEGIN TRANSACTION")
+        try:
+            archive_hash = store.store_raw_file(
+                raw,
+                args.source_id,
+                args.classifications_csv.name,
+                license_tag=args.license_tag,
+                acquired_method="operator_supplied_local",
+            )
+            master = PITSecurityMaster(store)
+            revision_ids = []
+            skipped_existing = 0
+            for row in rows:
+                prior = store.con.execute(
+                    "SELECT revision_id FROM pit_revisions WHERE entity_key=? "
+                    "AND record_type='issuer_master' AND source_id=? AND source_hash=? "
+                    "ORDER BY revision_recorded_at DESC LIMIT 1",
+                    [row["issuer_id"], args.source_id, row["source_hash"]],
+                ).fetchone()
+                if prior:
+                    revision_ids.append(prior[0])
+                    skipped_existing += 1
+                    continue
+                master.register_issuer(
+                    issuer_id=row["issuer_id"],
+                    legal_name=row["legal_name"],
+                    effective_from=row["effective_from"],
+                    public_available_at=row["public_available_at"],
+                    source_id=args.source_id,
+                    sector=row["sector"],
+                    system_ingested_at=ingested_at,
+                    source_hash=row["source_hash"],
+                    availability_uncertain=row["availability_uncertain"],
+                )
+                revision = store.con.execute(
+                    "SELECT revision_id FROM pit_revisions WHERE entity_key=? "
+                    "AND record_type='issuer_master' AND source_id=? AND source_hash=? "
+                    "ORDER BY revision_recorded_at DESC LIMIT 1",
+                    [row["issuer_id"], args.source_id, row["source_hash"]],
+                ).fetchone()
+                revision_ids.append(revision[0] if revision else None)
+            store.con.execute("COMMIT")
+        except Exception:
+            store.con.execute("ROLLBACK")
+            raise
+        _write_json(args.output, {
+            "schema_version": 1,
+            "operation": "pit_sector_classification_import",
+            "source_id": args.source_id,
+            "permission_use": use.value,
+            "permission_cutoff": args.permission_cutoff.isoformat(),
+            "source_permission_revision_id": authorization.revision_id,
+            "archive_file_sha256": archive_hash,
+            "input_file_sha256": digest,
+            "rows_in_file": len(rows),
+            "revisions_persisted": len(rows) - skipped_existing,
+            "already_imported_rows": skipped_existing,
+            "unique_issuers": len({row["issuer_id"] for row in rows}),
+            "uncertain_availability_rows": sum(row["availability_uncertain"] for row in rows),
+            "revision_ids": revision_ids,
+            "status": "IMPORTED_REQUIRES_PIT_IDENTITY_AND_COVERAGE_REVIEW",
+        })
+        return 0
+    finally:
+        store.close()
+
+
+
 def _load_exchange_calendar(
     args: argparse.Namespace,
     exchange: str,
