@@ -1952,3 +1952,123 @@ def test_ingest_pit_return_panel_rejects_missing_instrument_session_without_writ
     finally:
         store.close()
 
+
+
+def test_ingest_nifty_500_tri_requires_complete_official_calendar_and_stores_daily_returns(tmp_path):
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:nifty-tri", "benchmark_tri")
+    _register_backtest_source(store, "fixture:benchmark-calendar", "exchange_calendar")
+    store.close()
+
+    calendar_file = tmp_path / "sessions.csv"
+    calendar_file.write_text(
+        chr(10).join(["session_date", "2026-12-15", "2026-12-16", "2026-12-17"]) + chr(10),
+        encoding="utf-8",
+    )
+    benchmark_file = tmp_path / "nifty500-tri.csv"
+    benchmark_file.write_text(
+        "session_date,benchmark_level,previous_session_date,previous_benchmark_level,"
+        "public_available_at,vendor_available_at,source_ref\\n"
+        "2026-12-16,100.00,2026-12-15,99.00,2026-12-16T18:00:00+05:30,"
+        "2026-12-16T18:01:00+05:30,nse-indices:tri:2026-12-16\\n"
+        "2026-12-17,101.00,2026-12-16,100.00,2026-12-17T18:00:00+05:30,"
+        "2026-12-17T18:01:00+05:30,nse-indices:tri:2026-12-17\\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "nifty-tri-import.json"
+    rc = main([
+        "ingest-benchmark-returns",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--benchmark-kind", "nifty_500_tri",
+        "--benchmark-csv", str(benchmark_file),
+        "--source-id", "fixture:nifty-tri",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:benchmark-calendar",
+        "--calendar-grade", "verified_official",
+        "--cutoff-at", "2026-12-17T23:59:00+05:30",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["benchmark_id"] == "NIFTY_500_TRI"
+    assert report["benchmark_kind"] == "nifty_500_tri"
+    assert report["observation_count"] == 2
+    assert report["calendar_grade"] == "verified_official"
+    assert len(report["revision_ids"]) == 2
+    assert report["observations"][0]["simple_return"] == str((Decimal("100") / Decimal("99")) - 1)
+    assert report["observations"][1]["simple_return"] == "0.01"
+
+    store = PersistentPITStore(store_dir)
+    try:
+        first = store.query_at(
+            "NIFTY_500_TRI|2026-12-16",
+            "benchmark_return_observation",
+            knowledge_cutoff=datetime(2026, 12, 18, tzinfo=timezone.utc),
+            effective_at=datetime(2026, 12, 16, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+            mode=__import__("quant_next.truth.pit_model", fromlist=["TemporalMode"]).TemporalMode.SYSTEM_REPLAY,
+        )
+        assert first is not None
+        assert first.payload["simple_return"] == str((Decimal("100") / Decimal("99")) - 1)
+        assert first.payload["benchmark_id"] == "NIFTY_500_TRI"
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='benchmark_return_observation'"
+        ).fetchone()[0] == 2
+    finally:
+        store.close()
+
+
+def test_ingest_benchmark_returns_rejects_missing_exchange_session(tmp_path):
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:nifty-tri", "benchmark_tri")
+    _register_backtest_source(store, "fixture:benchmark-calendar", "exchange_calendar")
+    store.close()
+    calendar_file = tmp_path / "sessions.csv"
+    calendar_file.write_text(
+        chr(10).join(["session_date", "2026-12-15", "2026-12-16", "2026-12-17"]) + chr(10),
+        encoding="utf-8",
+    )
+    benchmark_file = tmp_path / "nifty500-tri-incomplete.csv"
+    benchmark_file.write_text(
+        "session_date,benchmark_level,previous_session_date,previous_benchmark_level,"
+        "public_available_at,vendor_available_at,source_ref\\n"
+        "2026-12-16,100.00,2026-12-15,99.00,2026-12-16T18:00:00+05:30,"
+        "2026-12-16T18:01:00+05:30,nse-indices:tri:2026-12-16\\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "missing-session.json"
+    rc = main([
+        "ingest-benchmark-returns",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--benchmark-kind", "nifty_500_tri",
+        "--benchmark-csv", str(benchmark_file),
+        "--source-id", "fixture:nifty-tri",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:benchmark-calendar",
+        "--calendar-grade", "verified_official",
+        "--cutoff-at", "2026-12-17T23:59:00+05:30",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 2
+    assert not output.exists()
+    store = PersistentPITStore(store_dir)
+    try:
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='benchmark_return_observation'"
+        ).fetchone()[0] == 0
+        assert store.con.execute("SELECT COUNT(*) FROM fact_source_files").fetchone()[0] == 0
+    finally:
+        store.close()
