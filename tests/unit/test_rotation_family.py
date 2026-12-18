@@ -55,6 +55,21 @@ class TestRotationSignals:
         md = {"adjusted_prices": prices, "universe": {"A"}, "sector_map": {}}
         assert RotationFamily().scan(_with_test_instrument_ids(md), {}, AS_OF) == []
 
+    def test_sector_rotation_requires_60_exchange_sessions(self):
+        prices_short = {f"S{i}": _series(AS_OF, 60, "up") for i in range(3)}
+        prices_full = {f"S{i}": _series(AS_OF, 61, "up") for i in range(3)}
+        sector_map = {f"S{i}": "TECH" for i in range(3)}
+        short = {
+            "adjusted_prices": prices_short, "universe": set(prices_short),
+            "sector_map": sector_map,
+        }
+        full = {
+            "adjusted_prices": prices_full, "universe": set(prices_full),
+            "sector_map": sector_map,
+        }
+        assert RotationFamily().scan(_with_test_instrument_ids(short), {}, AS_OF) == []
+        assert RotationFamily().scan(_with_test_instrument_ids(full), {}, AS_OF)
+
     def test_insufficient_history_filtered(self):
         prices = {"A": _series(AS_OF, 10)}
         sectors = {"A": "TECH"}
