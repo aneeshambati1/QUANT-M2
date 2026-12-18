@@ -64,6 +64,20 @@ class TestReversalSignalGeneration:
         signals = self.family.scan(_with_test_instrument_ids(md), {}, self.as_of)
         assert len(signals) <= 1
 
+    def test_one_month_reversal_uses_21_exchange_session_returns(self):
+        full = _calendar_series(self.as_of, 22, trend="down")
+        instrument = UUID(int=42)
+        enough = {
+            "adjusted_prices": {"X": full}, "universe": {"X"},
+            "instrument_ids": {"X": instrument},
+        }
+        too_short = {
+            "adjusted_prices": {"X": full[1:]}, "universe": {"X"},
+            "instrument_ids": {"X": instrument},
+        }
+        assert ReversalFamily().scan(enough, {}, self.as_of)
+        assert ReversalFamily().scan(too_short, {}, self.as_of) == []
+
     def test_insufficient_history_filtered(self):
         short = _calendar_series(self.as_of, 5, trend="down")
         md = {"adjusted_prices": {"SHORT": short}, "universe": {"SHORT"}}
