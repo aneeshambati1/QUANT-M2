@@ -1,7 +1,7 @@
 """Unit tests for paper portfolio."""
 
 import pytest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
