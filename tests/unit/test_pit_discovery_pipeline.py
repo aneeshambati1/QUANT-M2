@@ -1,5 +1,6 @@
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+import json
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -296,8 +297,10 @@ def test_strategy_routing_payload_round_trips_through_backtest_parser():
     _, rows = _price_history()
     result = _scan(rows)
 
+    # The handoff is a real JSON contract, not merely a Python-object contract.
+    payload = json.loads(json.dumps(result.strategy_routing_payload(), allow_nan=False))
     parsed = _parse_strategy_routing(
-        result.strategy_routing_payload(),
+        payload,
         "synthetic-pit-discovery",
     )
 
