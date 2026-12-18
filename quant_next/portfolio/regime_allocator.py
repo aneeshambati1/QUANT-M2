@@ -440,7 +440,11 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
             ),
             "n_signals_after_route": len(routed_signals),
             "selected_strategy_family": route.family_name or "none",
-            "strategy_route_action": "allocate" if route.allow_new_entries else "hold_only",
+            "strategy_route_action": (
+                "allocate" if route.allow_new_entries
+                else ("observe_only" if route.family_name is not None else "hold_only")
+            ),
+            "strategy_route_allow_new_entries": route.allow_new_entries,
             "strategy_route_version": STRATEGY_ROUTE_VERSION,
             "strategy_route_reason": route.reason,
             "regime": market_state.regime.value if market_state is not None else "none",
