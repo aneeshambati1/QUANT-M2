@@ -17,13 +17,13 @@ from quant_next.truth.source_registry import (
 
 
 
-def _register_source(store_dir, source_id):
+def _register_source(store_dir, source_id, data_types="eod_ohlcv"):
     rc = main([
         "register-source", "--store-dir", str(store_dir),
         "--source-id", source_id,
         "--provider-name", "Fixture Licensed Provider",
         "--source-type", "licensed_market_data",
-        "--data-types", "eod_ohlcv",
+        "--data-types", data_types,
         "--permission-status", "research_only",
         "--allowed-uses", "research,backtest",
         "--effective-from", "2020-01-01T00:00:00+00:00",
@@ -60,13 +60,14 @@ def test_local_nse_ingestion_archives_and_reports_unverified_grade(tmp_path, cap
     input_dir.mkdir()
     (input_dir / "PR010124.csv").write_text(NSE_FIXTURE, encoding="utf-8")
     store_dir = tmp_path / "pit"
-    _register_source(store_dir, "nse_bhavcopy")
+    _register_source(store_dir, "fixture:nse-eod")
 
     rc = main([
         "ingest-local", "--exchange", "NSE",
         "--directory", str(input_dir),
         "--start-date", "2024-01-01", "--end-date", "2024-01-01",
         "--store-dir", str(store_dir),
+        "--source-id", "fixture:nse-eod",
         "--license-tag", "OPERATOR_SUPPLIED",
         "--confirm-authorized-use",
         *_permission_args(),
@@ -77,6 +78,7 @@ def test_local_nse_ingestion_archives_and_reports_unverified_grade(tmp_path, cap
     assert payload["files_seen"] == 1
     assert payload["rows_persisted"] == 1
     assert payload["status"] == "INGESTED"
+    assert payload["source_id"] == "fixture:nse-eod"
     assert payload["license_validation"] == "NOT_INDEPENDENTLY_PERFORMED"
     assert payload["network_access"] == "NOT_USED"
     assert payload["operator_authorized_use_attested"] is True
@@ -771,35 +773,36 @@ def test_download_nse_range_cli_requires_attestation_and_emits_archive_hashes(tm
         captured["sessions"] = sessions
         day = sessions[0]
         return DownloadReport(
-            requested=1,
-            downloaded=1,
-            failed=0,
-            skipped_existing=0,
-            results=[DownloadResult(
-                day, "downloaded", str(tmp_path / "PR010124.csv"), 120,
+            requested=1, downloaded=1, failed=0, skipped_existing=0,
+            results=[DownloadResult(day, "downloaded", str(tmp_path / "PR010124.csv"), 120,
                 archive_path=str(tmp_path / "archives" / "bhav.zip"),
-                archive_sha256="a" * 64,
-                csv_sha256="b" * 64,
-            )],
+                archive_sha256="a" * 64, csv_sha256="b" * 64)],
         )
     monkeypatch.setattr(NSEArchiveDownloader, "download_sessions", fake_download_sessions)
     sessions_file = tmp_path / "sessions.csv"
-    sessions_file.write_text(
-        "session_date\n2024-01-01\n2024-01-02\n2024-01-03\n",
-        encoding="utf-8",
-    )
+    sessions_file.write_text("session_date\n2024-01-01\n2024-01-02\n2024-01-03\n", encoding="utf-8")
+    store_dir = tmp_path / "pit"
     output = tmp_path / "download.json"
-
     common = [
-        "download-nse-range",
-        "--start-date", "2024-01-01",
-        "--end-date", "2024-01-03",
-        "--directory", str(tmp_path / "downloads"),
-        "--calendar-sessions-csv", str(sessions_file),
-        "--calendar-source-id", "fixture:nse-calendar",
-        "--calendar-grade", "verified_official",
+        "download-nse-range", "--start-date", "2024-01-01", "--end-date", "2024-01-03",
+        "--directory", str(tmp_path / "downloads"), "--store-dir", str(store_dir),
+        "--source-id", "fixture:nse-eod", "--permission-cutoff", "2026-12-17T09:00:00+00:00",
+        "--use", "backtest", "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:nse-calendar", "--calendar-grade", "verified_official",
         "--output", str(output),
     ]
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 2
+    assert "no source permission revision" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    _register_source(store_dir, "fixture:nse-eod", "eod_ohlcv")
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 2
+    assert "not registered for data type" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    _register_source(store_dir, "fixture:nse-calendar", "exchange_calendar")
     rc = main(common)
     assert rc == 2
     assert "requires --confirm-public-report-use" in capsys.readouterr().err
@@ -807,11 +810,12 @@ def test_download_nse_range_cli_requires_attestation_and_emits_archive_hashes(tm
 
     rc = main(common + ["--confirm-public-report-use"])
     assert rc == 0
-    assert captured["sessions"] == (
-        date(2024, 1, 1), date(2024, 1, 2), date(2024, 1, 3)
-    )
+    assert captured["sessions"] == (date(2024, 1, 1), date(2024, 1, 2), date(2024, 1, 3))
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["operator_use_attestation"] == "CONFIRMED_NOT_INDEPENDENTLY_VERIFIED"
+    assert report["source_id"] == "fixture:nse-eod"
+    assert report["source_permission_revision_id"]
+    assert report["calendar_permission_revision_id"]
     assert report["files"][0]["archive_sha256"] == "a" * 64
     assert report["files"][0]["csv_sha256"] == "b" * 64
 
@@ -821,29 +825,27 @@ def test_download_nse_range_cli_reports_failed_dates_with_nonzero_exit(tmp_path,
     from quant_next.truth.cli import NSEArchiveDownloader
 
     def fake_download_sessions(self, sessions):
-        return DownloadReport(
-            requested=len(sessions), downloaded=0, failed=len(sessions), skipped_existing=0,
-            failed_dates=list(sessions),
-            results=[DownloadResult(day, "failed", None, 0, "fixture failure") for day in sessions],
-        )
+        return DownloadReport(requested=len(sessions), downloaded=0, failed=len(sessions),
+            skipped_existing=0, failed_dates=list(sessions),
+            results=[DownloadResult(day, "failed", None, 0, "fixture failure") for day in sessions])
     monkeypatch.setattr(NSEArchiveDownloader, "download_sessions", fake_download_sessions)
+    store_dir = tmp_path / "pit"
+    _register_source(store_dir, "fixture:nse-eod", "eod_ohlcv")
+    _register_source(store_dir, "fixture:nse-calendar", "exchange_calendar")
     sessions_file = tmp_path / "sessions.csv"
     sessions_file.write_text("session_date\n2024-01-01\n", encoding="utf-8")
     rc = main([
-        "download-nse-range",
-        "--start-date", "2024-01-01",
-        "--end-date", "2024-01-01",
-        "--directory", str(tmp_path / "downloads"),
-        "--calendar-sessions-csv", str(sessions_file),
-        "--calendar-source-id", "fixture:nse-calendar",
-        "--confirm-public-report-use",
+        "download-nse-range", "--start-date", "2024-01-01", "--end-date", "2024-01-01",
+        "--directory", str(tmp_path / "downloads"), "--store-dir", str(store_dir),
+        "--source-id", "fixture:nse-eod", "--permission-cutoff", "2026-12-17T09:00:00+00:00",
+        "--use", "backtest", "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:nse-calendar", "--confirm-public-report-use",
         "--output", str(tmp_path / "report.json"),
     ])
     assert rc == 1
     report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
     assert report["failed"] == 1
     assert report["failed_dates"] == ["2024-01-01"]
-
 
 def test_forecast_pit_session_cli_builds_paper_compatible_forecasts(tmp_path):
     from datetime import time

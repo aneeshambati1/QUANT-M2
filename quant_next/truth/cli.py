@@ -119,6 +119,14 @@ def _parser() -> argparse.ArgumentParser:
     download_nse.add_argument("--start-date", type=_iso_date, required=True)
     download_nse.add_argument("--end-date", type=_iso_date, required=True)
     download_nse.add_argument("--directory", type=Path, required=True)
+    download_nse.add_argument("--store-dir", type=Path, required=True,
+                              help="PIT store containing reviewed data and calendar source permissions")
+    download_nse.add_argument("--source-id", default="nse:cm:public_reports:udiff_bhavcopy",
+                              help="exact registered source ID for this public-report product")
+    download_nse.add_argument("--permission-cutoff", type=_iso_datetime, required=True,
+                              help="timezone-aware cutoff at which reviewed permissions must already be knowable")
+    download_nse.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                              default=SourceUse.BACKTEST.value)
     download_nse.add_argument("--calendar-sessions-csv", type=Path, required=True,
                               help="CSV of actual exchange sessions, including special weekend sessions")
     download_nse.add_argument("--calendar-sessions-date-column", default="session_date")
@@ -141,6 +149,8 @@ def _parser() -> argparse.ArgumentParser:
     ingest.add_argument("--start-date", type=_iso_date, required=True)
     ingest.add_argument("--end-date", type=_iso_date, required=True)
     ingest.add_argument("--store-dir", type=Path, required=True)
+    ingest.add_argument("--source-id",
+                        help="registered source ID; defaults to nse_bhavcopy or bse_bhavcopy")
     ingest.add_argument(
         "--license-tag",
         default="UNVERIFIED",
@@ -775,46 +785,74 @@ def _download_nse_range(args: argparse.Namespace) -> int:
     sessions = tuple(calendar.trading_days(args.start_date, args.end_date))
     if not sessions:
         raise ValueError("the requested date range contains no NSE sessions in the supplied calendar")
-    downloader = NSEArchiveDownloader(
-        args.directory,
-        delay_sec=args.delay_seconds,
-        max_retries=args.max_retries,
-        timeout_sec=args.timeout_seconds,
-    )
-    report = downloader.download_sessions(sessions)
-    _write_json(args.output, {
-        "schema_version": 1,
-        "operation": "nse_public_report_download",
-        "exchange": "NSE",
-        "start_date": args.start_date.isoformat(),
-        "end_date": args.end_date.isoformat(),
-        "calendar_source_id": args.calendar_source_id,
-        "calendar_grade": calendar.grade.value,
-        "calendar_mode": calendar_mode,
-        "calendar_session_count": len(sessions),
-        "calendar_file_sha256": calendar_sha,
-        "operator_use_attestation": "CONFIRMED_NOT_INDEPENDENTLY_VERIFIED",
-        "requested_sessions": report.requested,
-        "downloaded": report.downloaded,
-        "failed": report.failed,
-        "skipped_existing": report.skipped_existing,
-        "failed_dates": [day.isoformat() for day in report.failed_dates],
-        "files": [
-            {
-                "trade_date": item.trade_date.isoformat(),
-                "status": item.status,
-                "csv_path": item.file_path,
-                "bytes_downloaded": item.bytes_downloaded,
-                "error": item.error,
-                "archive_path": item.archive_path,
-                "archive_sha256": item.archive_sha256,
-                "csv_sha256": item.csv_sha256,
-            }
-            for item in report.results
-        ],
-        "next_step": "Register source permission, then run ingest-local with publication-evidence CSV before historical_public materialization.",
-    })
-    return 0 if report.failed == 0 else 1
+
+    permission_use = SourceUse(args.use)
+    store = PersistentPITStore(args.store_dir)
+    try:
+        registry = SourceRegistry(store)
+        eod_authorization = registry.authorize(
+            args.source_id,
+            "eod_ohlcv",
+            permission_use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        calendar_authorization = registry.authorize(
+            args.calendar_source_id,
+            "exchange_calendar",
+            permission_use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        downloader = NSEArchiveDownloader(
+            args.directory,
+            delay_sec=args.delay_seconds,
+            max_retries=args.max_retries,
+            timeout_sec=args.timeout_seconds,
+        )
+        report = downloader.download_sessions(sessions)
+        _write_json(args.output, {
+            "schema_version": 1,
+            "operation": "nse_public_report_download",
+            "exchange": "NSE",
+            "start_date": args.start_date.isoformat(),
+            "end_date": args.end_date.isoformat(),
+            "source_id": args.source_id,
+            "permission_use": permission_use.value,
+            "permission_cutoff": args.permission_cutoff.isoformat(),
+            "source_permission_revision_id": eod_authorization.revision_id,
+            "calendar_source_id": args.calendar_source_id,
+            "calendar_permission_revision_id": calendar_authorization.revision_id,
+            "calendar_grade": calendar.grade.value,
+            "calendar_mode": calendar_mode,
+            "calendar_session_count": len(sessions),
+            "calendar_file_sha256": calendar_sha,
+            "operator_use_attestation": "CONFIRMED_NOT_INDEPENDENTLY_VERIFIED",
+            "requested_sessions": report.requested,
+            "downloaded": report.downloaded,
+            "failed": report.failed,
+            "skipped_existing": report.skipped_existing,
+            "failed_dates": [day.isoformat() for day in report.failed_dates],
+            "files": [
+                {
+                    "trade_date": item.trade_date.isoformat(),
+                    "status": item.status,
+                    "csv_path": item.file_path,
+                    "bytes_downloaded": item.bytes_downloaded,
+                    "error": item.error,
+                    "archive_path": item.archive_path,
+                    "archive_sha256": item.archive_sha256,
+                    "csv_sha256": item.csv_sha256,
+                }
+                for item in report.results
+            ],
+            "next_step": "Import with the same --source-id and a valid permission cutoff; supply actual publication-time evidence before strict historical-public materialization.",
+        })
+        return 0 if report.failed == 0 else 1
+    finally:
+        store.close()
 
 
 def _materialize_features(args: argparse.Namespace) -> int:
@@ -1559,7 +1597,9 @@ def _ingest_local(args: argparse.Namespace) -> int:
         raise ValueError("--license-tag cannot be blank")
 
     exchange = args.exchange
-    source_id = f"{exchange.lower()}_bhavcopy"
+    source_id = (args.source_id or f"{exchange.lower()}_bhavcopy").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]+", source_id):
+        raise ValueError("--source-id must contain only letters, digits, dot, underscore, colon or hyphen")
     store = PersistentPITStore(args.store_dir)
     try:
         availability_evidence_by_date = None

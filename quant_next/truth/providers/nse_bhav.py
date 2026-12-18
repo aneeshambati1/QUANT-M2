@@ -24,6 +24,7 @@ from quant_next.truth.providers.base import (
     DataProvenance, ExchangeCode, ParseErrorRecord, ParseResult,
 )
 from quant_next.truth.identity_resolver import normalize_isin
+from quant_next.truth.providers.validation import validate_cash_equity_ohlcv
 logger = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30), name="IST")
 _NULL_MARKERS = {"", "-", "--", "N/A", "NA", "NULL", "NONE"}
@@ -47,8 +48,13 @@ def _req_decimal(val, field):
 def _req_int(val, field):
     v = _clean(val)
     if v is None: raise ValueError(f"missing required field {field}")
-    try: return int(Decimal(v))
-    except (InvalidOperation, ValueError): raise ValueError(f"invalid integer {field}={val!r}")
+    try:
+        parsed = Decimal(v)
+        if not parsed.is_finite() or parsed != parsed.to_integral_value():
+            raise ValueError
+        return int(parsed)
+    except (InvalidOperation, ValueError):
+        raise ValueError(f"invalid integer {field}={val!r}")
 
 def _opt_decimal(val):
     v = _clean(val)
@@ -59,8 +65,13 @@ def _opt_decimal(val):
 def _opt_int(val):
     v = _clean(val)
     if v is None: return None
-    try: return int(Decimal(v))
-    except (InvalidOperation, ValueError): return None
+    try:
+        parsed = Decimal(v)
+        if not parsed.is_finite() or parsed != parsed.to_integral_value():
+            return None
+        return int(parsed)
+    except (InvalidOperation, ValueError):
+        return None
 
 def _valid_isin(value):
     """Backward-compatible structural+checksum validation (delegates to canonical)."""
@@ -143,12 +154,26 @@ class NSEBhavcopyProvider(MarketDataProvider):
                 vol=_req_int(row.get("TOTTRDQTY"),"TOTTRDQTY"); to=_req_decimal(row.get("TOTTRDVAL"),"TOTTRDVAL")
             except ValueError as e:
                 errs.append(ParseErrorRecord(idx, "invalid_numeric", str(e), raw_line)); continue
+            last = _opt_decimal(row.get("LAST"))
+            prev_close = _opt_decimal(row.get("PREVCLOSE"))
+            trades = _opt_int(row.get("TOTALTRADES"))
+            delivery_qty = _opt_int(row.get("DELIV_QTY"))
+            delivery_pct = _opt_decimal(row.get("DELIV_PER"))
+            try:
+                validate_cash_equity_ohlcv(
+                    open_price=o, high_price=h, low_price=l, close_price=c,
+                    volume=vol, turnover=to, last_price=last,
+                    previous_close=prev_close, trades=trades,
+                    delivery_qty=delivery_qty, delivery_pct=delivery_pct,
+                )
+            except ValueError as exc:
+                errs.append(ParseErrorRecord(idx, "invalid_market_data", str(exc), raw_line))
+                continue
             obs.append(RawObservation(exchange=ExchangeCode.NSE, symbol=symbol, isin=isin,
                 trade_date=row_date or trade_date, open=o, high=h, low=l, close=c,
-                last=_opt_decimal(row.get("LAST")), prev_close=_opt_decimal(row.get("PREVCLOSE")),
-                volume=vol, turnover=to, trades=_opt_int(row.get("TOTALTRADES")),
+                last=last, prev_close=prev_close, volume=vol, turnover=to, trades=trades,
                 series=series or "EQ", provenance=prov,
-                delivery_qty=_opt_int(row.get("DELIV_QTY")), delivery_pct=_opt_decimal(row.get("DELIV_PER"))))
+                delivery_qty=delivery_qty, delivery_pct=delivery_pct))
         return obs, errs, internal
     @staticmethod
     def _parse_udiff(text, trade_date, prov):
@@ -174,13 +199,24 @@ class NSEBhavcopyProvider(MarketDataProvider):
                 to=_req_decimal(row.get("TtlTrfVal") or row.get("TOTAL_TRADED_VAL") or row.get("TOTTRDVAL"),"TtlTrfVal")
             except ValueError as e:
                 errs.append(ParseErrorRecord(idx, "invalid_numeric", str(e), raw_line)); continue
+            last = _opt_decimal(row.get("LastPric") or row.get("LAST_PRICE") or row.get("LAST"))
+            prev_close = _opt_decimal(row.get("PrvsClsgPric") or row.get("PREV_CLOSE") or row.get("PREVCLOSE"))
+            trades = _opt_int(row.get("TtlNbOfTxsExctd") or row.get("TOTAL_TRADES") or row.get("NO_OF_TRADES"))
+            delivery_qty = _opt_int(row.get("DlvryQty") or row.get("DELIV_QTY"))
+            delivery_pct = _opt_decimal(row.get("DlvryPct") or row.get("DELIV_PER"))
+            try:
+                validate_cash_equity_ohlcv(
+                    open_price=o, high_price=h, low_price=l, close_price=c,
+                    volume=vol, turnover=to, last_price=last,
+                    previous_close=prev_close, trades=trades,
+                    delivery_qty=delivery_qty, delivery_pct=delivery_pct,
+                )
+            except ValueError as exc:
+                errs.append(ParseErrorRecord(idx, "invalid_market_data", str(exc), raw_line))
+                continue
             obs.append(RawObservation(exchange=ExchangeCode.NSE, symbol=symbol, isin=isin,
                 trade_date=row_date or trade_date, open=o, high=h, low=l, close=c,
-                last=_opt_decimal(row.get("LastPric") or row.get("LAST_PRICE") or row.get("LAST")),
-                prev_close=_opt_decimal(row.get("PrvsClsgPric") or row.get("PREV_CLOSE") or row.get("PREVCLOSE")),
-                volume=vol, turnover=to,
-                trades=_opt_int(row.get("TtlNbOfTxsExctd") or row.get("TOTAL_TRADES") or row.get("NO_OF_TRADES")),
-                series=seg or "EQ", provenance=prov,
-                delivery_qty=_opt_int(row.get("DlvryQty") or row.get("DELIV_QTY")),
-                delivery_pct=_opt_decimal(row.get("DlvryPct") or row.get("DELIV_PER"))))
+                last=last, prev_close=prev_close, volume=vol, turnover=to,
+                trades=trades, series=seg or "EQ", provenance=prov,
+                delivery_qty=delivery_qty, delivery_pct=delivery_pct))
         return obs, errs, internal

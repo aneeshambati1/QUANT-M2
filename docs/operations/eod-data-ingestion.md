@@ -20,6 +20,70 @@ archives and UDiFF final ZIP names. It does not retrieve NSE's paid binary EOD
 product, historical order/trade data, quote snapshots, corporate actions,
 NIFTY index subscriptions or BSE data products.
 
+## Authorization before downloading
+
+The downloader now checks the PIT `SourceRegistry` **before making any network
+request**. The selected EOD source must be authorized for `eod_ohlcv`, and
+the supplied explicit exchange calendar must independently be authorized for
+`exchange_calendar`, for the requested use and system-replay permission
+cutoff. An operator confirmation flag cannot substitute for either reviewed
+permission record.
+
+Register each source only after reviewing the actual product terms and
+recording the real evidence. Use separate source IDs and document references
+for the EOD product and the calendar. For example, the catalogue's NSE public
+report entry is `nse:cm:public_reports:udiff_bhavcopy`; it remains
+`not_acquired` in the catalogue and has no inherent backtest permission.
+The following are command shapes, not permission grants:
+
+~~~bash
+# First register the selected EOD data product and session calendar using
+# real document hashes, review references, reviewer IDs and timestamps.
+quant-m2-data register-source \
+  --store-dir state/pit \
+  --source-id nse:cm:public_reports:udiff_bhavcopy \
+  --provider-name "National Stock Exchange of India" \
+  --source-type exchange_public_daily_report \
+  --data-types eod_ohlcv \
+  --permission-status research_only \
+  --allowed-uses research,backtest \
+  --effective-from ACTUAL_EFFECTIVE_FROM_ISO8601 \
+  --public-available-at ACTUAL_PERMISSION_PUBLICATION_TIME_ISO8601 \
+  --system-ingested-at ACTUAL_EVIDENCE_INGESTION_TIME_ISO8601 \
+  --revision-recorded-at ACTUAL_REVISION_TIME_ISO8601 \
+  --terms-reference ACTUAL_TERMS_REFERENCE \
+  --licence-document-sha256 ACTUAL_REVIEWED_DOCUMENT_SHA256 \
+  --review-reference ACTUAL_REVIEW_REFERENCE \
+  --reviewed-by ACTUAL_REVIEWER_REFERENCE \
+  --reviewed-at ACTUAL_REVIEW_TIME_ISO8601
+
+# Register the exact calendar source separately with data type
+# exchange_calendar and its own reviewed terms/evidence.
+quant-m2-data register-source \
+  --store-dir state/pit \
+  --source-id ACTUAL_REGISTERED_CALENDAR_SOURCE_ID \
+  --provider-name "ACTUAL_CALENDAR_PUBLISHER" \
+  --source-type official_exchange_calendar \
+  --data-types exchange_calendar \
+  --permission-status research_only \
+  --allowed-uses research,backtest \
+  --effective-from ACTUAL_EFFECTIVE_FROM_ISO8601 \
+  --public-available-at ACTUAL_PERMISSION_PUBLICATION_TIME_ISO8601 \
+  --system-ingested-at ACTUAL_EVIDENCE_INGESTION_TIME_ISO8601 \
+  --revision-recorded-at ACTUAL_REVISION_TIME_ISO8601 \
+  --terms-reference ACTUAL_TERMS_REFERENCE \
+  --licence-document-sha256 ACTUAL_REVIEWED_DOCUMENT_SHA256 \
+  --review-reference ACTUAL_REVIEW_REFERENCE \
+  --reviewed-by ACTUAL_REVIEWER_REFERENCE \
+  --reviewed-at ACTUAL_REVIEW_TIME_ISO8601
+~~~
+
+The permission cutoff passed to the download command must be at or after the
+reviewed permission revision's publication and system-ingestion timestamps.
+The CLI records both authorization revision IDs in the download report.
+It does not authenticate the legal document or prove that the operator's
+interpretation of its terms is correct.
+
 ## Install and commands
 
 ~~~bash
@@ -28,8 +92,12 @@ quant-m2-data download-nse-range \
   --start-date 2024-01-01 \
   --end-date 2024-12-31 \
   --directory data/nse-bhavcopy \
+  --store-dir state/pit \
+  --source-id nse:cm:public_reports:udiff_bhavcopy \
+  --permission-cutoff ACTUAL_REVIEWED_PERMISSION_CUTOFF_ISO8601 \
+  --use backtest \
   --calendar-sessions-csv evidence/nse-sessions-2024.csv \
-  --calendar-source-id nse-sessions-2024 \
+  --calendar-source-id ACTUAL_REGISTERED_CALENDAR_SOURCE_ID \
   --calendar-grade verified_official \
   --confirm-public-report-use \
   --output reports/nse-download.json
@@ -40,8 +108,11 @@ quant-m2-data ingest-local \
   --start-date 2024-01-01 \
   --end-date 2024-12-31 \
   --store-dir state/pit \
+  --source-id nse:cm:public_reports:udiff_bhavcopy \
   --license-tag "YOUR_SOURCE_TERMS_REFERENCE" \
   --confirm-authorized-use \
+  --permission-cutoff ACTUAL_REVIEWED_PERMISSION_CUTOFF_ISO8601 \
+  --use backtest \
   --output reports/nse-ingestion.json
 
 quant-m2-data ingest-local \
@@ -115,6 +186,19 @@ requires review. Inspect the JSON report and coverage output before using any
 resulting facts. Unresolved ISIN/security identities remain unresolved. No
 zero prices, ticker-derived IDs, missing sessions, or calendar holidays are
 synthesized.
+
+## Row-level OHLCV validation
+
+Both NSE (legacy and UDiFF) and BSE CSV parsers now apply the same strict
+cash-equity invariants before emitting raw observations. Non-finite/negative
+values, non-positive OHLC prices, impossible high/low bounds, mismatched
+zero-volume/zero-turnover pairs, invalid trade counts and impossible delivery
+quantity/percentage values become structured parse errors. The parser never
+clamps, imputes or repairs a row. Valid zero-volume/zero-turnover rows remain
+representable when the reported OHLC values are positive and internally
+consistent. Review parse-error counts and source coverage before any
+materialization; this validation is a sanity filter, not exchange-level
+verification or proof of completeness.
 
 ## Gate before forecasts or paper trading
 

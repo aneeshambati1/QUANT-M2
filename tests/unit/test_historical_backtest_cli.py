@@ -418,6 +418,15 @@ def test_backtest_cli_wires_bundle_grid_and_atomic_report(tmp_path, monkeypatch)
     assert code == 0
     result = json.loads(output_path.read_text(encoding="utf-8"))
     assert result["operation"] == "canonical_historical_backtest"
+    assert result["execution_mode"] == "PAPER_SIMULATION"
+    assert result["evidence_classification"] == {
+        "simulation_status": "PAPER_SIMULATION_ONLY",
+        "input_provenance": "DECLARED_BY_CALLER_NOT_INDEPENDENTLY_AUTHENTICATED",
+        "historical_validation": "NOT_ESTABLISHED_BY_THIS_RUNNER",
+        "profitability": "NOT_VALIDATED",
+        "strategy_promotion": "NOT_AUTHORIZED",
+        "real_money_execution": "NOT_PERFORMED",
+    }
     assert result["session_count"] == 2
     assert result["input_bundle_sha256"] == hashlib.sha256(bundle_path.read_bytes()).hexdigest()
     assert captured["session_count"] == 2

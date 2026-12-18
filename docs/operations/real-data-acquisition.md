@@ -19,6 +19,14 @@
 
 The canonical backtest bundle is intentionally strict. It will reject missing restrictions, missing tax inputs, incomplete ADV, unverified forecast eligibility and return panels with unknown availability.
 
+Raw NSE/BSE daily parsers also apply shared cash-equity OHLCV sanity rules:
+finite prices and turnover, positive OHLC values, internally consistent high/low
+bounds, non-negative quantities/counts, and plausible delivery quantities and
+percentages. Invalid rows are emitted as structured parse errors rather than
+silently corrected. This is a row-level plausibility check only; it does not
+authenticate an exchange file, establish publication time, prove historical
+universe completeness, or grant any right to acquire/use the data.
+
 ## Lowest-cost academic route: NSE Data for Research
 
 NSE's current Data for Research initiative says access is strictly for academic
