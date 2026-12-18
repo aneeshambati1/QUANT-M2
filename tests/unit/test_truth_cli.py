@@ -1617,9 +1617,9 @@ def _prepare_market_input_enrichment_store(store_dir, *, include_restriction=Tru
         restrictions_csv.write_text(
             "instrument_id,trade_date,market_status,buy_allowed,sell_allowed,source_ref,"
             "public_available_at,system_ingested_at,lower_price_band,upper_price_band,"
-            "auction_only,surveillance_code\\n"
+            "auction_only,surveillance_code\n"
             f"{instrument_id},2026-12-17,OPEN,true,true,exchange:circular-enrich,"
-            "2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30,90,110,false,NONE\\n",
+            "2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30,90,110,false,NONE\n",
             encoding="utf-8",
         )
         rc = main([
@@ -1639,16 +1639,10 @@ def _prepare_market_input_enrichment_store(store_dir, *, include_restriction=Tru
     return instrument_id, decision_time, security_source, sector_source, restriction_source
 
 
-def test_enrich_pit_market_input_attaches_decision_time_restrictions_and_issuer_sector(tmp_path, monkeypatch):
-    from quant_next.bot import input_bundle
+def test_enrich_pit_market_input_attaches_decision_time_restrictions_and_issuer_sector(tmp_path):
 
     store_dir = tmp_path / "pit"
     instrument_id, decision_time, _, _, _ = _prepare_market_input_enrichment_store(store_dir)
-    # Isolate the evidence-enrichment behavior from unrelated quote, return-panel
-    # and forecast fixture construction; the canonical bundle parser has its
-    # own independent coverage and schema tests.
-    monkeypatch.setattr(input_bundle, "parse_paper_cycle_bundle", lambda value: value)
-
     input_file = tmp_path / "market-input.json"
     input_file.write_text(json.dumps({
         "schema_version": 1,
@@ -1708,14 +1702,12 @@ def test_enrich_pit_market_input_attaches_decision_time_restrictions_and_issuer_
     assert output_file.read_bytes() == existing_bytes
 
 
-def test_enrich_pit_market_input_fails_closed_when_restriction_session_is_missing(tmp_path, monkeypatch):
-    from quant_next.bot import input_bundle
+def test_enrich_pit_market_input_fails_closed_when_restriction_session_is_missing(tmp_path):
 
     store_dir = tmp_path / "pit"
     instrument_id, decision_time, _, _, _ = _prepare_market_input_enrichment_store(
         store_dir, include_restriction=False
     )
-    monkeypatch.setattr(input_bundle, "parse_paper_cycle_bundle", lambda value: value)
     input_file = tmp_path / "market-input.json"
     input_file.write_text(json.dumps({
         "schema_version": 1,
