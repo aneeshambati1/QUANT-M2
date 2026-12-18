@@ -86,6 +86,8 @@ def default_factor_groups() -> tuple[FactorGroupSpec, ...]:
     return (
         FactorGroupSpec("momentum", Decimal("1"), (
             FactorFeatureSpec("momentum_12_1", 1, Decimal("1")),
+            FactorFeatureSpec("momentum_6_2", 1, Decimal("0.75")),
+            FactorFeatureSpec("momentum_12_7", 1, Decimal("0.75")),
             FactorFeatureSpec("price_vs_sma_50", 1, Decimal("0.5")),
         )),
         FactorGroupSpec("quality", Decimal("1"), (
@@ -98,7 +100,8 @@ def default_factor_groups() -> tuple[FactorGroupSpec, ...]:
             FactorFeatureSpec("book_to_price", 1),
         )),
         FactorGroupSpec("low_volatility", Decimal("1"), (
-            FactorFeatureSpec("realized_volatility_63", -1),
+            FactorFeatureSpec("realized_volatility_63", -1, Decimal("0.5")),
+            FactorFeatureSpec("realized_volatility_252", -1, Decimal("1")),
         )),
     )
 
