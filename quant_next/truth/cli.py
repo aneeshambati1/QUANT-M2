@@ -2266,7 +2266,6 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
             })
             source_ids.update({return_source_id, cash_source_id})
             source_hashes.update({return_hash, cash_hash})
-            enriched_cycle["return_panel"] = panel_doc["return_panel"]
             return_panel_provenance = {
                 "snapshot_id": str(panel.snapshot_id),
                 "cutoff_at": panel.cutoff_at.isoformat(),
