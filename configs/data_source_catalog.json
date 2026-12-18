@@ -249,6 +249,40 @@
       "permission_gate": "Account registration, KYC, written product agreement, licence scope and intended backtest/paper use must be approved before automated ingestion or persistence.",
       "status": "account_not_registered_no_trial_activated",
       "notes": "Current portal presents structured API product families for equity, corporate data and index OHLC. A portal listing or trial is not permission for broad automated research use."
+    },
+    {
+      "source_id": "rbi:dbie:91d_tbill_cash_proxy",
+      "provider": "Reserve Bank of India DBIE",
+      "data_types": [
+        "cash_rate"
+      ],
+      "route": "https://dbie.rbi.org.in/DBIE/dbie.rbi?site=home",
+      "access_class": "official_macro_data",
+      "permission_gate": "Confirm historical availability/frequency, download/API terms, exact rate tenor and day-count convention. A 91-day T-bill yield is not automatically a daily cash-return series; pre-register the conversion/carry methodology.",
+      "status": "frequency_and_methodology_review_required",
+      "notes": "A derived session-level cash return needs the correct yield-to-return convention and separate cash-rate evidence. Never fill absent sessions with zero."
+    },
+    {
+      "source_id": "derived:pit_adjusted_total_return_panel",
+      "provider": "QUANT-M2 PIT transformation from licensed price and corporate-action inputs",
+      "data_types": [
+        "historical_return_panel"
+      ],
+      "access_class": "internally_derived_research_dataset",
+      "permission_gate": "Register only after the underlying EOD/corporate-action licences explicitly permit this derived internal dataset and backtest use. Preserve all raw source IDs/hashes, adjustment-basis revisions and availability clocks.",
+      "status": "requires_licensed_inputs_and_method_review",
+      "notes": "This panel is a complete instrument/session simple-return grid built from source-approved corporate-action adjusted prices; it must include historical delisted securities and must not omit dividends or distributions."
+    },
+    {
+      "source_id": "derived:investable_universe_benchmark_v1",
+      "provider": "QUANT-M2 pre-registered benchmark construction",
+      "data_types": [
+        "universe_benchmark"
+      ],
+      "access_class": "internally_derived_benchmark",
+      "permission_gate": "Pre-register universe eligibility, rebalance timing, constituent weights, corporate-action treatment, cash treatment and costs; independently review before use as benchmark evidence.",
+      "status": "methodology_not_yet_preregistered",
+      "notes": "Do not use a strategy's selected positions or realized holdings to create a hindsight benchmark. This is a fixed, predeclared investable-universe comparator, not the strategy portfolio."
     }
   ],
   "required_but_not_yet_sourced": [
@@ -262,6 +296,10 @@
     "effective_dated_broker_and_exchange_fees",
     "effective_dated_tax_and_stamp_duty_evidence",
     "NSE written approval/data-for-research response and exact allowed data-basket list",
-    "current delivery specification and coverage proof for any order-book snapshot product"
+    "current delivery specification and coverage proof for any order-book snapshot product",
+    "Complete NIFTY 500 Total Return Index history with licence scope covering internal research/backtesting.",
+    "A pre-registered investable-universe benchmark with PIT constituent and weighting history.",
+    "A separately reviewed session-level cash-return series with tenor/day-count carry methodology.",
+    "A complete PIT total-return panel for all included and delisted securities."
   ]
 }
