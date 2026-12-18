@@ -52,6 +52,28 @@ class TestOrderManager:
 
         assert recovered_manager.get_order_limit_price(order_id) == Decimal("123.45")
 
+    def test_order_limit_price_survives_sqlite_event_journal_restart(self, tmp_path):
+        journal_path = tmp_path / "execution-events.sqlite"
+        first_store = EventStore(journal_path=str(journal_path))
+        first_manager = OrderManager(first_store)
+        order_id = first_manager.create_order(
+            security_id=self.security_id,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("600"),
+            price=Decimal("150"),
+        )
+        first_manager.submit_order(order_id)
+        first_store.close()
+
+        recovered_store = EventStore(journal_path=str(journal_path))
+        try:
+            recovered_manager = OrderManager(recovered_store)
+            assert recovered_manager.get_order_limit_price(order_id) == Decimal("150")
+            assert recovered_manager.get_order(order_id).status == OrderStatus.SUBMITTED
+        finally:
+            recovered_store.close()
+
     def test_market_order_has_no_limit_price(self):
         order_id = self.manager.create_order(
             security_id=self.security_id,
