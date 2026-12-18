@@ -126,6 +126,15 @@ quant-m2-backtest \
 
 This is a prepared-session runner, not a raw bhavcopy-to-backtest pipeline. The local EOD importer does not yet create adjusted PIT bars, historical forecasts, return panels, benchmarks, tax estimates or complete simulation sessions. Those upstream data-preparation stages still need to be completed and source-reviewed. See docs/operations/historical-simulation.md for the precise contract and limitations. Historical runs are manual by design; no cron selects datasets or launches unreviewed trials.
 
+## PIT data preparation workflow
+
+The operator data path is deliberately staged: import a reviewed, source-authorized
+effective-dated security master, export an as-of-date PIT universe, then batch
+materialize PIT features. These tools preserve source hashes and permission
+revision IDs; they do not fill missing quotes, restrictions, benchmarks, taxes
+or inactive securities. See the [historical simulation runbook](docs/operations/historical-simulation.md)
+and [remaining-work register](docs/REMAINING_WORK_REGISTER.md).
+
 ## Paper-state backups
 
 Install the project and use `quant-m2-state-backup` to create and verify a
