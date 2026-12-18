@@ -173,6 +173,40 @@ def test_current_bse_udiff_file_ingests_to_canonical_pit_store(tmp_path, service
     assert int(row[7]) == 868
 
 
+def test_bse_udiff_download_output_flows_into_canonical_pit_store(tmp_path, service, monkeypatch):
+    from quant_next.truth.providers.bse_downloader import BSEUDiffArchiveDownloader
+
+    store, pipeline = service
+    directory = tmp_path / "bse"
+    downloader = BSEUDiffArchiveDownloader(directory, delay_sec=0)
+    monkeypatch.setattr(
+        downloader,
+        "_fetch",
+        lambda url: (BSE_UDIFF_HEADER + BSE_UDIFF_ROW).encode("utf-8"),
+    )
+
+    downloaded = downloader.download_day(date(2026, 12, 18))
+    assert downloaded.status == "downloaded"
+    assert downloaded.row_count == 1
+    assert downloaded.csv_sha256 == sha256(
+        (BSE_UDIFF_HEADER + BSE_UDIFF_ROW).encode("utf-8")
+    ).hexdigest()
+
+    ingested = pipeline.ingest_bse_directory(
+        directory,
+        date(2026, 12, 18),
+        date(2026, 12, 18),
+        permission_cutoff=PERMISSION_CUTOFF,
+    )
+    assert len(ingested) == 1
+    assert ingested[0].rows_persisted == 1
+    assert ingested[0].internal_date == date(2026, 12, 18)
+    persisted = store.con.execute(
+        "SELECT symbol, isin, series, close FROM fact_eod_ohlcv_raw WHERE exchange='BSE'"
+    ).fetchone()
+    assert persisted == ("ABB", "INE117A01022", "A", "7507.85")
+
+
 def test_bse_duplicate_file_is_skipped_and_not_double_counted(tmp_path, service):
     store, pipeline = service
     directory = tmp_path / "bse"

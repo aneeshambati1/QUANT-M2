@@ -210,7 +210,7 @@ class CanonicalHistoricalPipeline:
             raise ValueError("end_date must be on or after start_date")
         run_id = uuid4().hex
         started_at = datetime.now(timezone.utc)
-        parser_version = "bse-csv-v1"
+        parser_version = "bse-cash-udiff-v2"
         self.store.record_ingestion_run(
             run_id=run_id,
             source_id=source_id,

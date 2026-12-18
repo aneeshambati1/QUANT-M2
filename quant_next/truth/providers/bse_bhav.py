@@ -1,9 +1,10 @@
 """BSE bhavcopy adapter aligned with the canonical NSE parse contract.
 
-This adapter reads operator-supplied files only. It retains every exchange
-series, never fabricates zeros for missing required data, emits structured
-row-level errors, validates ISIN checksums, and records a timezone-aware
-conservative availability estimate. Automated download remains disabled.
+This adapter parses local BSE legacy and UDiFF cash-market files. Optional
+network acquisition is handled separately by the permission-gated
+BSEUDiffArchiveDownloader. The parser retains exchange series, never fabricates
+zeros for missing required data, emits structured row-level errors, validates
+ISIN checksums, and records a timezone-aware conservative availability estimate.
 """
 from __future__ import annotations
 
