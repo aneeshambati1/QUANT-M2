@@ -27,6 +27,9 @@ def _fold_reports() -> list[dict]:
     return [
         {
             "fold": 1,
+            "training_cutoff": "2020-01-31",
+            "evaluation_start": "2020-02-01",
+            "evaluation_cutoff": "2020-03-31",
             "model_id": "model-1",
             "model_version": "version-1",
             "model_artifact_sha256": "a" * 64,
@@ -37,6 +40,9 @@ def _fold_reports() -> list[dict]:
         },
         {
             "fold": 2,
+            "training_cutoff": "2020-03-31",
+            "evaluation_start": "2020-04-01",
+            "evaluation_cutoff": "2020-05-31",
             "model_id": "model-2",
             "model_version": "version-2",
             "model_artifact_sha256": "c" * 64,
@@ -208,3 +214,86 @@ def test_split_windows_must_be_chronological_and_non_overlapping(tmp_path, capsy
     assert rc == 2
     assert not output_dir.exists()
     assert "OOS evaluation windows must not overlap" in capsys.readouterr().err
+
+
+
+def test_manifest_boolean_schema_version_is_rejected(tmp_path, capsys):
+    manifest = _manifest(tmp_path)
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["schema_version"] = True
+    _write_json(manifest, payload)
+    output_dir = tmp_path / "boolean-manifest-schema"
+
+    rc = module.main(["--manifest", str(manifest), "--output-dir", str(output_dir)])
+
+    assert rc == 2
+    assert not output_dir.exists()
+    assert "schema_version 1" in capsys.readouterr().err
+
+
+def test_dataset_boolean_schema_version_is_rejected_even_with_recomputed_digest(tmp_path, capsys):
+    manifest = _manifest(tmp_path)
+    dataset_path = tmp_path / "datasets" / "horizon-21.json"
+    payload = json.loads(dataset_path.read_text(encoding="utf-8"))
+    payload["schema_version"] = True
+    payload.pop("dataset_bundle_sha256")
+    payload["dataset_bundle_sha256"] = module._canonical_sha(payload)
+    _write_json(dataset_path, payload)
+    output_dir = tmp_path / "boolean-dataset-schema"
+
+    rc = module.main(["--manifest", str(manifest), "--output-dir", str(output_dir)])
+
+    assert rc == 2
+    assert not output_dir.exists()
+    assert "schema_version 1" in capsys.readouterr().err
+
+
+def test_split_dates_must_use_canonical_iso_format(tmp_path, capsys):
+    manifest = _manifest(tmp_path)
+    split_path = tmp_path / "splits" / "horizon-21.json"
+    splits = _splits()
+    # date.fromisoformat accepts the compact basic form; the persisted
+    # research contract deliberately requires YYYY-MM-DD.
+    splits[0]["evaluation_start"] = "20200201"
+    _write_json(split_path, splits)
+    output_dir = tmp_path / "non-canonical-date"
+
+    rc = module.main(["--manifest", str(manifest), "--output-dir", str(output_dir)])
+
+    assert rc == 2
+    assert not output_dir.exists()
+    assert "canonical YYYY-MM-DD" in capsys.readouterr().err
+
+
+def test_report_fold_dates_must_match_input_split_manifest(tmp_path, monkeypatch, capsys):
+    manifest = _manifest(tmp_path)
+
+    def mismatched_walk_forward(args):
+        args.model_output_dir.mkdir(parents=True)
+        (args.model_output_dir / "fold-01-model.json").write_text("{}", encoding="utf-8")
+        split_raw = args.split_manifest_json.read_bytes()
+        dataset = json.loads(args.dataset_json.read_text(encoding="utf-8"))
+        folds = _fold_reports()
+        folds[1]["evaluation_start"] = "2020-04-02"
+        _write_json(args.report_output, {
+            "schema_version": 1,
+            "operation": "pit_distributional_walk_forward",
+            "dataset_bundle_sha256": dataset["dataset_bundle_sha256"],
+            "split_manifest_sha256": hashlib.sha256(split_raw).hexdigest(),
+            "fold_count": 2,
+            "folds": folds,
+            "total_oos_observations": 12,
+            "allocation_eligible": False,
+            "promotion": "NOT_PERFORMED",
+            "real_money_execution": "NOT_PERFORMED",
+        })
+        return 0
+
+    monkeypatch.setattr(module, "_walk_forward_pit_forecaster", mismatched_walk_forward)
+    output_dir = tmp_path / "mismatched-fold-report"
+
+    rc = module.main(["--manifest", str(manifest), "--output-dir", str(output_dir)])
+
+    assert rc == 2
+    assert not output_dir.exists()
+    assert "model provenance, approval or sample checks" in capsys.readouterr().err
