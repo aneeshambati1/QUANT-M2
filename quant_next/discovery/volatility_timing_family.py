@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 import math
 import logging
 
+from quant_next.discovery.price_series import ordered_asof_prices
 from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid, deterministic_signal_id
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismHorizon, DataRequirement, FailureCondition,
@@ -79,9 +80,9 @@ class VolatilityTimingFamily(DiscoveryFamily):
         universe = market_data.get("universe", set())
 
         signals: List[DiscoverySignal] = []
-        for sym in universe:
+        for sym in sorted(universe):
             series = adj_prices.get(sym, [])
-            avail = [(d, p) for d, p in series if d <= as_of]
+            avail = ordered_asof_prices(series, as_of=as_of)
             if len(avail) < self.MIN_VALID_OBS:
                 continue
 
