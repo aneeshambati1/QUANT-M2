@@ -261,8 +261,8 @@ class TestRiskAuthority:
             security_id=pending_security,
             side=OrderSide.BUY,
             order_type=OrderType.LIMIT,
-            original_quantity=Decimal("900"),
-            remaining_quantity=Decimal("900"),
+            original_quantity=Decimal("600"),
+            remaining_quantity=Decimal("600"),
             status=OrderStatus.SUBMITTED,
             last_event_sequence=1,
         )
@@ -277,6 +277,9 @@ class TestRiskAuthority:
                 return Decimal("0")
 
         authority.order_manager = PendingOrderManager()
+        # The current mark is 100, but the outstanding buy limit is 150.
+        # Cash reservation must use 600 * 150, not 600 * 100.
+        authority.order_limit_prices = {pending.order_id: Decimal("150")}
         new_order = OrderState(
             order_id=uuid4(),
             security_id=uuid4(),
