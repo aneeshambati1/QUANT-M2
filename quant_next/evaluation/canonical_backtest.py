@@ -20,6 +20,7 @@ from typing import Any, Mapping, Optional, Sequence, Tuple
 from uuid import UUID, uuid4, uuid5
 
 from quant_next.bot.paper_bot import PaperBotConfig, PaperMarketQuote, PaperTradingBot
+from quant_next.discovery.base import DiscoverySignal
 from quant_next.discovery.forecast import DistributionalForecast
 from quant_next.evaluation.experiment_manifest import ExperimentManifest
 from quant_next.evaluation.trial_ledger import SQLiteTrialLedger
@@ -30,6 +31,11 @@ from quant_next.portfolio.scenario_generation import (
     PITHistoricalReturnPanel,
 )
 from quant_next.market_state.axes import MarketStateAxes
+from quant_next.market_state.aggregate import AggregateMarketState
+from quant_next.portfolio.strategy_regime_router import (
+    STRATEGY_ROUTE_VERSION,
+    route_for_market_state,
+)
 
 _ZERO = Decimal("0")
 _ONE = Decimal("1")
@@ -189,6 +195,11 @@ class CanonicalBacktestSession:
     investable_universe_return: Decimal
     investable_universe_source_ref: str
     market_state_axes: Optional[MarketStateAxes] = None
+    aggregate_market_state: Optional[AggregateMarketState] = None
+    discovery_signals: Tuple[DiscoverySignal, ...] = ()
+    aggregate_market_state_knowledge_cutoff: Optional[datetime] = None
+    aggregate_market_state_source_ref: Optional[str] = None
+    aggregate_market_state_source_sha256: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision_at, datetime) or self.decision_at.tzinfo is None or self.decision_at.utcoffset() is None:
@@ -275,8 +286,145 @@ class CanonicalBacktestSession:
                 raise CanonicalBacktestRejected("market-state date does not match the decision session")
             if self.market_state_axes.knowledge_cutoff > self.return_panel.cutoff_at:
                 raise CanonicalBacktestRejected("market-state data is newer than the PIT return panel")
+
+        if not isinstance(self.discovery_signals, tuple) or any(
+            not isinstance(signal, DiscoverySignal) for signal in self.discovery_signals
+        ):
+            raise TypeError("discovery_signals must be a tuple of DiscoverySignal values")
+        routing_provenance = (
+            self.aggregate_market_state_knowledge_cutoff,
+            self.aggregate_market_state_source_ref,
+            self.aggregate_market_state_source_sha256,
+        )
+        if self.aggregate_market_state is None:
+            if self.discovery_signals or any(value is not None for value in routing_provenance):
+                raise CanonicalBacktestRejected(
+                    "strategy discovery signals/provenance require an aggregate market-state snapshot"
+                )
+        else:
+            if not isinstance(self.aggregate_market_state, AggregateMarketState):
+                raise TypeError("aggregate_market_state must be AggregateMarketState or None")
+            if self.aggregate_market_state.as_of != self.decision_at.date():
+                raise CanonicalBacktestRejected(
+                    "aggregate market-state date does not match the strategy decision session"
+                )
+            state_cutoff = self.aggregate_market_state_knowledge_cutoff
+            if (
+                not isinstance(state_cutoff, datetime)
+                or state_cutoff.tzinfo is None
+                or state_cutoff.utcoffset() is None
+            ):
+                raise CanonicalBacktestRejected(
+                    "aggregate market-state knowledge cutoff must be timezone-aware"
+                )
+            if state_cutoff > self.return_panel.cutoff_at or state_cutoff > self.decision_at:
+                raise CanonicalBacktestRejected(
+                    "aggregate market-state knowledge cutoff is newer than the PIT decision inputs"
+                )
+            if not isinstance(self.aggregate_market_state_source_ref, str) or not self.aggregate_market_state_source_ref.strip():
+                raise CanonicalBacktestRejected(
+                    "aggregate market-state source reference is required for routed backtests"
+                )
+            source_digest = self.aggregate_market_state_source_sha256
+            if (
+                not isinstance(source_digest, str)
+                or len(source_digest) != 64
+                or any(character not in "0123456789abcdef" for character in source_digest)
+            ):
+                raise CanonicalBacktestRejected(
+                    "aggregate market-state source SHA-256 must be lowercase hexadecimal"
+                )
+            seen_signal_ids = set()
+            seen_family_instruments = set()
+            for signal in self.discovery_signals:
+                if signal.signal_date != self.decision_at.date():
+                    raise CanonicalBacktestRejected(
+                        "discovery signals must be generated for the exact decision session"
+                    )
+                if signal.security_id not in panel_ids:
+                    raise CanonicalBacktestRejected(
+                        "discovery signal instrument is outside the PIT quote/forecast universe"
+                    )
+                if signal.signal_id in seen_signal_ids:
+                    raise CanonicalBacktestRejected("duplicate discovery signal IDs in strategy routing input")
+                family_instrument = (signal.family_name, signal.security_id)
+                if family_instrument in seen_family_instruments:
+                    raise CanonicalBacktestRejected(
+                        "multiple same-family discovery signals for one instrument are ambiguous"
+                    )
+                seen_signal_ids.add(signal.signal_id)
+                seen_family_instruments.add(family_instrument)
+
         object.__setattr__(self, "sector_by_security", dict(self.sector_by_security))
         object.__setattr__(self, "tax_cost_rate_on_sales", dict(self.tax_cost_rate_on_sales))
+
+    @property
+    def strategy_route(self):
+        """Return the selected family route, or None for legacy un-routed sessions."""
+        if self.aggregate_market_state is None:
+            return None
+        return route_for_market_state(
+            self.aggregate_market_state,
+            decision_date=self.decision_at.date(),
+        )
+
+    @property
+    def strategy_entry_eligible_security_ids(self) -> Optional[Tuple[UUID, ...]]:
+        """New-entry universe selected by the routed family.
+
+        None preserves legacy sessions. An empty tuple is an explicit
+        hold/observe-only decision and prevents all new entries.
+        """
+        route = self.strategy_route
+        if route is None:
+            return None
+        if not route.allow_new_entries or route.family_name is None:
+            return ()
+        ids = {
+            signal.security_id
+            for signal in self.discovery_signals
+            if signal.family_name == route.family_name
+        }
+        return tuple(sorted(ids, key=lambda item: item.hex))
+
+    @property
+    def strategy_route_manifest(self) -> Optional[dict[str, Any]]:
+        """Stable, human-readable routing decision included in trial metadata."""
+        route = self.strategy_route
+        if route is None:
+            return None
+        selected_signals = tuple(
+            signal for signal in self.discovery_signals
+            if signal.family_name == route.family_name
+        ) if route.family_name is not None else ()
+        return {
+            "router_version": STRATEGY_ROUTE_VERSION,
+            "regime": self.aggregate_market_state.regime.value,
+            "market_state_as_of": self.aggregate_market_state.as_of.isoformat(),
+            "market_state_quality": self.aggregate_market_state.data_quality_flag,
+            "market_state_security_count": self.aggregate_market_state.n_securities,
+            "market_state_knowledge_cutoff": self.aggregate_market_state_knowledge_cutoff.isoformat(),
+            "market_state_source_ref": self.aggregate_market_state_source_ref,
+            "market_state_source_sha256": self.aggregate_market_state_source_sha256,
+            "selected_strategy_family": route.family_name,
+            "route_action": (
+                "allocate" if route.allow_new_entries
+                else ("observe_only" if route.family_name is not None else "hold_only")
+            ),
+            "allow_new_entries": route.allow_new_entries,
+            "route_reason": route.reason,
+            "discovery_signal_count": len(self.discovery_signals),
+            "selected_family_signal_count": len(selected_signals),
+            "entry_eligible_security_ids": [
+                str(item) for item in self.strategy_entry_eligible_security_ids or ()
+            ],
+            "selected_signal_ids": [
+                str(item.signal_id) for item in sorted(
+                    selected_signals,
+                    key=lambda item: (item.security_id.hex, item.signal_id.hex),
+                )
+            ],
+        }
 
     def decision_input_hash(self) -> str:
         """Hash only information available to the model at decision time."""
@@ -291,6 +439,12 @@ class CanonicalBacktestSession:
             "sectors": self.sector_by_security,
             "tax_estimates": self.tax_cost_rate_on_sales,
             "market_state_axes": self.market_state_axes,
+            "aggregate_market_state": self.aggregate_market_state,
+            "discovery_signals": self.discovery_signals,
+            "aggregate_market_state_knowledge_cutoff": self.aggregate_market_state_knowledge_cutoff,
+            "aggregate_market_state_source_ref": self.aggregate_market_state_source_ref,
+            "aggregate_market_state_source_sha256": self.aggregate_market_state_source_sha256,
+            "strategy_route": self.strategy_route_manifest,
         })
 
     def evaluation_metadata_hash(self) -> str:
@@ -548,6 +702,14 @@ class CanonicalEngineBacktester:
                     "aum": str(aum),
                     "cost_multiplier": str(multiplier),
                     "session_count": len(rows),
+                    "strategy_routing_version": (
+                        STRATEGY_ROUTE_VERSION
+                        if any(row.aggregate_market_state is not None for row in rows)
+                        else None
+                    ),
+                    "strategy_routing_sessions": tuple(
+                        row.strategy_route_manifest for row in rows
+                    ),
                 },
                 cost_assumptions={
                     **dict(manifest.cost_assumptions),
@@ -621,6 +783,9 @@ class CanonicalEngineBacktester:
                         market_snapshot_id=session.market_snapshot_id,
                         market_provenance_ref=session.market_provenance_ref,
                         market_state_axes=session.market_state_axes,
+                        entry_eligible_security_ids=(
+                            session.strategy_entry_eligible_security_ids
+                        ),
                     )
                     if cycle.settlement.trade_date != session.decision_at.date():
                         raise CanonicalBacktestRejected("paper settlement date differs from decision session")
