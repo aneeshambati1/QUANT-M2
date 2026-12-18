@@ -208,6 +208,8 @@ def _parse_quote(raw: Any, index: int) -> PaperMarketQuote:
             volatility=_decimal(_required(obj, "volatility", label), f"{label}.volatility"),
             tick_size=_decimal(_required(obj, "tick_size", label), f"{label}.tick_size"),
             average_daily_volume=_optional_decimal(obj, "average_daily_volume", label),
+            bid_size=_optional_decimal(obj, "bid_size", label),
+            ask_size=_optional_decimal(obj, "ask_size", label),
             market_restrictions=_parse_market_restrictions(
                 obj.get("market_restrictions"), f"{label}.market_restrictions"
             ),
