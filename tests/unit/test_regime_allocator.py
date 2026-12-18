@@ -7,6 +7,7 @@ from uuid import uuid4, UUID
 from quant_next.portfolio.regime_allocator import (
     RegimeAwareAllocator, RegimeAllocationConfig, DEFAULT_REGIME_CONFIGS,
 )
+from quant_next.portfolio.strategy_regime_router import RegimeStrategyRoute
 from quant_next.discovery.base import DiscoverySignal, SignalStrength
 from quant_next.market_state.aggregate import AggregateMarketState, MarketRegime
 from quant_next.research.mechanism_spec import MechanismHorizon
@@ -40,26 +41,32 @@ class TestRegimeWeighting:
         alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
         result = alloc.optimize([mom, rev], [], _ms(MarketRegime.TRENDING_UP),
                                 prices={"M": Decimal("100"), "R": Decimal("100")})
-        scores = {a.symbol: a.marginal_score for a in result.allocations}
-        assert scores["M"] > scores["R"]
+        assert result.optimization_diagnostics["selected_strategy_family"] == "momentum_cross_sectional"
+        assert result.optimization_diagnostics["n_signals_before_route"] == 2
+        assert result.optimization_diagnostics["n_signals_after_route"] == 1
+        assert {a.family_name for a in result.allocations} == {"momentum_cross_sectional"}
+        assert any(a.action == "BUY" and a.symbol == "M" for a in result.allocations)
 
-    def test_trending_down_favors_reversal(self):
+    def test_trending_down_holds_new_entries_in_long_only_policy(self):
         mom = _sig("M", family="momentum_cross_sectional", edge="0.05")
         rev = _sig("R", family="reversal_cross_sectional", edge="0.05")
         alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
         result = alloc.optimize([mom, rev], [], _ms(MarketRegime.TRENDING_DOWN),
                                 prices={"M": Decimal("100"), "R": Decimal("100")})
-        scores = {a.symbol: a.marginal_score for a in result.allocations}
-        assert scores["R"] > scores["M"]
+        assert result.optimization_diagnostics["strategy_route_action"] == "hold_only"
+        assert result.optimization_diagnostics["n_signals_after_route"] == 0
+        assert not any(a.action == "BUY" for a in result.allocations)
 
-    def test_high_vol_favors_vol_timing(self):
+    def test_high_vol_selects_volatility_timing_for_observation_only(self):
         mom = _sig("M", family="momentum_cross_sectional", edge="0.05")
         vol = _sig("V", family="volatility_timing", edge="0.05")
         alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
         result = alloc.optimize([mom, vol], [], _ms(MarketRegime.HIGH_VOLATILITY),
                                 prices={"M": Decimal("100"), "V": Decimal("100")})
-        scores = {a.symbol: a.marginal_score for a in result.allocations}
-        assert scores["V"] > scores["M"]
+        assert result.optimization_diagnostics["selected_strategy_family"] == "volatility_timing"
+        assert result.optimization_diagnostics["strategy_route_action"] == "hold_only"
+        assert result.optimization_diagnostics["n_signals_after_route"] == 0
+        assert not any(a.action == "BUY" for a in result.allocations)
 
 
 class TestCashReserveOverride:
@@ -70,17 +77,15 @@ class TestCashReserveOverride:
                                 prices={f"S{i}": Decimal("100") for i in range(20)})
         assert result.cash_weight >= Decimal("0.20")
 
-    def test_low_vol_minimizes_cash(self):
-        sigs = [_sig(f"S{i}", edge="0.10") for i in range(20)]
-        sectors = {f"S{i}": f"SEC_{i % 7}" for i in range(20)}
-        alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {},
-                                     sector_map=sectors)
+    def test_low_vol_observes_compression_without_opening_directionless_positions(self):
+        sigs = [_sig(f"S{i}", family="volatility_timing", edge="0.10") for i in range(20)]
+        alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
         result = alloc.optimize(sigs, [], _ms(MarketRegime.LOW_VOLATILITY),
                                 prices={f"S{i}": Decimal("100") for i in range(20)})
-        buys = [a for a in result.allocations if a.action == "BUY"]
-        assert len(buys) >= 8, f"Only {len(buys)} buys; diag={result.optimization_diagnostics}"
-        assert result.total_deployed_weight >= Decimal("0.60"), \
-            f"Deployed={result.total_deployed_weight}, cash={result.cash_weight}"
+        assert result.optimization_diagnostics["selected_strategy_family"] == "volatility_timing"
+        assert result.optimization_diagnostics["strategy_route_action"] == "hold_only"
+        assert result.total_deployed_weight == Decimal("0")
+        assert result.cash_weight == Decimal("1")
 
 
 class TestPositionScaling:
@@ -89,7 +94,15 @@ class TestPositionScaling:
         alloc_normal = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
         r_normal = alloc_normal.optimize([sig], [], _ms(MarketRegime.TRENDING_UP),
                                          prices={"X": Decimal("100")})
-        alloc_hv = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
+        alloc_hv = RegimeAwareAllocator(
+            Decimal("1000000"), Decimal("1000000"), {},
+            strategy_routes={
+                MarketRegime.HIGH_VOLATILITY: RegimeStrategyRoute(
+                    "momentum_cross_sectional", True,
+                    "Test-only override to exercise position scaling.",
+                )
+            },
+        )
         r_hv = alloc_hv.optimize([sig], [], _ms(MarketRegime.HIGH_VOLATILITY),
                                  prices={"X": Decimal("100")})
         w_normal = next(a.target_weight for a in r_normal.allocations if a.action == "BUY")
@@ -115,11 +128,38 @@ class TestDiagnostics:
         assert "position_scale" in result.optimization_diagnostics
         assert "cash_reserve_applied" in result.optimization_diagnostics
 
-    def test_no_market_state_uses_transitional(self):
+    def test_sparse_market_state_holds_new_entries(self):
+        sig = _sig("X", edge="0.05")
+        sparse = AggregateMarketState(
+            as_of=date(2024, 12, 31), regime=MarketRegime.TRENDING_UP,
+            advance_decline_ratio=0.6, pct_above_50dma=0.6, pct_above_200dma=0.5,
+            median_realized_vol_20d=0.2, vol_regime_percentile=0.5,
+            cross_sectional_return_std_20d=0.05, universe_median_return_60d=0.05,
+            n_securities=8, data_quality_flag="sparse",
+        )
+        alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
+        result = alloc.optimize([sig], [], sparse, prices={"X": Decimal("100")})
+        assert result.optimization_diagnostics["strategy_route_action"] == "hold_only"
+        assert result.optimization_diagnostics["market_state_quality"] == "sparse"
+        assert not any(a.action == "BUY" for a in result.allocations)
+
+    def test_market_state_must_match_decision_session(self):
+        sig = _sig("X", edge="0.05")
+        alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
+        with pytest.raises(ValueError, match="decision date"):
+            alloc.optimize(
+                [sig], [], _ms(MarketRegime.TRENDING_UP),
+                prices={"X": Decimal("100")}, as_of=date(2025, 1, 2),
+            )
+
+    def test_no_market_state_holds_new_entries(self):
         sig = _sig("X", edge="0.05")
         alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
         result = alloc.optimize([sig], [], None, prices={"X": Decimal("100")})
         assert result.optimization_diagnostics["regime"] == "none"
+        assert result.optimization_diagnostics["strategy_route_action"] == "hold_only"
+        assert result.optimization_diagnostics["n_signals_after_route"] == 0
+        assert not any(a.action == "BUY" for a in result.allocations)
 
 
 class TestCustomRegimeConfig:
