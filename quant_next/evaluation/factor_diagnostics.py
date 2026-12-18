@@ -76,7 +76,10 @@ def _pearson(left: Sequence[Decimal], right: Sequence[Decimal]) -> Decimal | Non
         ((a - left_mean) * (b - right_mean) for a, b in zip(left, right)),
         _ZERO,
     ) / Decimal(len(left) - 1)
-    return covariance / (left_std * right_std)
+    correlation = covariance / (left_std * right_std)
+    # Floating-point square roots can produce 1.000000000000000x for
+    # perfectly monotonic samples. Correlation is mathematically bounded.
+    return max(-_ONE, min(_ONE, correlation))
 
 
 def _spearman(left: Sequence[Decimal], right: Sequence[Decimal]) -> Decimal | None:
