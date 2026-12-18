@@ -153,6 +153,23 @@ def test_lineage_is_explicit_and_point_in_time(setup_store):
     assert visible.ratio == "1:2"
 
 
+def test_conflicting_instrument_id_and_isin_are_rejected(setup_store):
+    _, master = setup_store
+    with pytest.raises(
+        ValueError,
+        match=r"does not match the canonical exchange\+ISIN identity",
+    ):
+        master.register_security(
+            exchange="NSE",
+            symbol="RELIANCE",
+            isin="INE002A01018",
+            instrument_id="00000000-0000-0000-0000-000000000001",
+            effective_from=date(2020, 1, 1),
+            public_available_at=utc(2020, 1, 1),
+            source_id="fixture",
+        )
+
+
 def test_invalid_isin_and_blank_issuer_are_rejected(setup_store):
     _, master = setup_store
     with pytest.raises(ValueError):

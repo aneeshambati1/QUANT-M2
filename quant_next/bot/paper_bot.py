@@ -67,6 +67,8 @@ class PaperMarketQuote:
     tick_size: Decimal
     market_restrictions: Optional[MarketExecutionRestrictions] = None
     average_daily_volume: Optional[Decimal] = None
+    bid_size: Optional[Decimal] = None
+    ask_size: Optional[Decimal] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.security_id, UUID):
@@ -116,6 +118,13 @@ class PaperMarketQuote:
             or self.average_daily_volume <= 0
         ):
             raise ValueError("average_daily_volume must be a positive finite Decimal or None")
+        for name, value in (("bid_size", self.bid_size), ("ask_size", self.ask_size)):
+            if value is not None and (
+                not isinstance(value, Decimal)
+                or not value.is_finite()
+                or value <= 0
+            ):
+                raise ValueError(f"{name} must be a positive finite Decimal or None")
         object.__setattr__(self, "symbol", self.symbol.strip().upper())
         object.__setattr__(self, "exchange", self.exchange.strip().upper())
 
@@ -380,6 +389,13 @@ class PaperTradingBot:
                 for key, value in tax_cost_rate_on_sales.items()
             ):
                 raise ValueError("tax_cost_rate_on_sales must map UUIDs to finite rates in [0, 1]")
+        # Apply the decision-session PIT sector map before settling any
+        # prior-session order. RiskAuthority uses the same map for both new
+        # orders and pre-fill revalidation; unknown labels share one fallback
+        # bucket rather than bypassing sector concentration checks.
+        self.engine.portfolio.set_sector_classifications(
+            dict(sector_by_security or {})
+        )
         trade_date = as_of.astimezone(ZoneInfo("Asia/Kolkata")).date()
         if market_state_axes is not None:
             if not isinstance(market_state_axes, MarketStateAxes):

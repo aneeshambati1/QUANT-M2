@@ -151,8 +151,12 @@ class PaperPortfolio:
             dict(opening_account_snapshot.marks)
             if opening_account_snapshot is not None else {}
         )
+        self._sector_by_security: Dict[UUID, str] = {}
         self._authorized_order_quantities: Dict[UUID, Decimal] = {}
         self._order_limit_prices: Dict[UUID, Optional[Decimal]] = {}
+        # RiskAuthority reads this same dictionary when valuing outstanding
+        # buy-limit commitments against available cash.
+        self.risk_authority.order_limit_prices = self._order_limit_prices
         
         logger.info(f"PaperPortfolio initialized with cash={initial_cash}")
     
@@ -165,6 +169,24 @@ class PaperPortfolio:
             raise ValueError("paper portfolio valuation dates cannot move backwards")
         self._valuation_prices = dict(security_prices)
         self._valuation_date = valuation_date
+
+    def set_sector_classifications(self, sector_by_security: Dict[UUID, str]) -> None:
+        """Set the current PIT sector map used by independent risk revalidation.
+
+        Securities without a supplied classification are placed in one shared
+        UNCLASSIFIED bucket by RiskAuthority; missing labels never disable the
+        sector-concentration veto.
+        """
+        if not isinstance(sector_by_security, dict):
+            raise TypeError("sector_by_security must be a mapping")
+        normalized: Dict[UUID, str] = {}
+        for security_id, sector in sector_by_security.items():
+            if not isinstance(security_id, UUID):
+                raise TypeError("sector map keys must be instrument UUIDs")
+            if not isinstance(sector, str) or not sector.strip():
+                raise ValueError("sector classifications must be non-empty strings")
+            normalized[security_id] = sector.strip().upper()
+        self._sector_by_security = normalized
 
     @property
     def current_nav(self) -> Decimal:
@@ -308,7 +330,8 @@ class PaperPortfolio:
             order_state=order_state,
             current_price=price,
             security_prices=valuation_prices,
-            as_of=valuation_date
+            as_of=valuation_date,
+            sector_by_security=self._sector_by_security,
         )
 
         if not auth.authorized or auth.approved_quantity <= 0 or auth.approved_quantity > quantity:
@@ -340,7 +363,8 @@ class PaperPortfolio:
                 order_state=replacement_state,
                 current_price=price,
                 security_prices=valuation_prices,
-                as_of=valuation_date
+                as_of=valuation_date,
+                sector_by_security=self._sector_by_security,
             )
             if (not replacement_auth.authorized or
                     replacement_auth.approved_quantity != approved_quantity):
@@ -372,7 +396,10 @@ class PaperPortfolio:
         return order_id
 
     def get_order_limit_price(self, order_id: UUID) -> Optional[Decimal]:
-        """Return the submitted order's original limit price, if any."""
+        """Return the order's original limit price from event history."""
+        persisted = self.order_manager.get_order_limit_price(order_id)
+        if persisted is not None:
+            return persisted
         return self._order_limit_prices.get(order_id)
     def record_fill(self, order_id: UUID, fill_quantity: Decimal,
                    fill_price: Decimal, fees: Decimal = Decimal('0'),
@@ -433,6 +460,7 @@ class PaperPortfolio:
             current_price=fill_price,
             security_prices=current_marks,
             as_of=self._valuation_date or date.today(),
+            sector_by_security=self._sector_by_security,
         )
         if (not revalidation.authorized or
                 revalidation.approved_quantity < state.remaining_quantity):

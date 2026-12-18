@@ -309,10 +309,9 @@ purchased or downloaded by this work.
 ## Raw EOD to PIT feature preparation
 
 The canonical raw-data layer has an operator-driven path into adjusted
-bars and per-session point-in-time features. NSE public-report download is
-available as an optional acquisition step; BSE files remain operator-supplied.
-Downloading does not register source permissions, verify licence rights, or
-ingest data.
+bars and per-session point-in-time features. NSE and BSE public-report
+downloaders are available as optional acquisition steps. Downloading does not
+register source permissions, verify licence rights, or ingest data.
 
 ### 0. Download NSE daily reports (optional)
 
@@ -338,6 +337,36 @@ The confirmation flag is an operator attestation, not a licence or independent
 rights check. NSE may block automated downloads from cloud IPs; failed dates
 are reported and never filled with fabricated rows. Keep the original
 `archives/` directory with the extracted CSVs for audit.
+
+### 0B. Download BSE UDiFF equity reports (optional)
+
+Use the BSE downloader only with an explicit BSE exchange-session CSV and
+source-registry permission for the exact data product. The downloader writes
+the current BSE UDiFF equity filename and retains the original response bytes
+in a content-addressed `archives/` subdirectory.
+
+```bash
+quant-m2-data download-bse-range \\
+  --start-date 2026-12-01 \
+  --end-date 2026-12-18 \
+  --directory data/bse_bhavcopy \
+  --store-dir data/pit \
+  --calendar-sessions-csv data/bse-sessions.csv \
+  --calendar-source-id bse-calendar-2026 \
+  --source-id bse:cm:public_reports:udiff_bhavcopy \
+  --permission-cutoff 2026-12-18T01:00:00+00:00 \
+  --use backtest \
+  --confirm-public-report-use \
+  --output reports/bse-download.json
+```
+
+The example is a command template, not a claim that its source permission is
+already registered. The source and calendar permissions must be registered
+and reviewed first. The confirmation flag is only an operator attestation.
+BSE responses may deny automated access; failed dates remain explicit. The
+downloader checks UDiFF headers and the internal `TradDt` value against the
+requested session before writing the CSV. It does not backfill missing dates,
+infer a calendar, or establish permission to archive or backtest on the data.
 
 ### 1. Ingest EOD with publication evidence
 
@@ -416,6 +445,85 @@ session_date
 ~~~
 
 Do not generate this file by subtracting a holiday list from weekdays and then label it official. The file source and completeness need independent review.
+
+For a reviewed, explicit instrument-ID universe, use the batch command
+below. It executes the same per-instrument PIT materializer, appends successful
+feature revisions, and emits one result per requested instrument. A partial
+return code is expected when an instrument lacks the required history; missing
+rows are not fabricated and the output identifies each failure.
+
+~~~bash
+quant-m2-data materialize-features-batch \
+  --store-dir data/pit \
+  --exchange NSE \
+  --instrument-ids-file data/pit-universe.csv \
+  --series EQ \
+  --currency INR \
+  --start-date 2023-01-02 \
+  --as-of-date 2024-01-02 \
+  --decision-cutoff 2024-01-02T20:00:00+05:30 \
+  --permission-cutoff 2026-12-18T01:00:00+00:00 \
+  --mode historical_public \
+  --use backtest \
+  --calendar-sessions-csv data/nse-sessions-2023-2024.csv \
+  --calendar-source-id nse_calendar_2024 \
+  --calendar-grade verified_official \
+  --output reports/pit-feature-batch.json
+~~~
+
+The instrument list should be generated from a reviewed PIT security-master
+snapshot rather than today's index constituents when materializing a historical
+date. Export it from the PIT master first:
+
+Use the security-master importer for a reviewed, dated vendor/exchange CSV,
+then export a PIT instrument list and batch materialize adjusted bars/features.
+The importer expects columns: exchange, symbol, effective_from, and either a
+checksum-valid ISIN or a previously verified instrument_id. Optional fields
+are issuer_id, series, listing_date, delisting_date, delisting_reason,
+public_available_at, availability_uncertain, source_hash and revision_reason.
+It preserves the original CSV, checks the exact security_master source
+permission, and never guesses issuer or listing identity. An imported file
+does not automatically become a complete or verified exchange universe.
+
+~~~bash
+quant-m2-data ingest-security-master \\
+  --store-dir data/pit \\
+  --security-master-csv data/vendor-security-master.csv \\
+  --source-id vendor:pit:security-master \\
+  --permission-cutoff 2026-12-18T01:00:00+00:00 \\
+  --use backtest \\
+  --confirm-authorized-use \\
+  --output reports/security-master-import.json
+~~~
+
+~~~bash
+quant-m2-data export-pit-universe \\
+  --store-dir data/pit \\
+  --exchange NSE \\
+  --as-of-date 2024-01-02 \\
+  --knowledge-cutoff 2024-01-02T20:00:00+05:30 \\
+  --permission-cutoff 2024-01-02T20:00:00+05:30 \\
+  --mode historical_public \\
+  --use backtest \\
+  --allowed-series EQ \\
+  --minimum-listing-sessions 60 \\
+  --data-grade reconstructed \\
+  --calendar-sessions-csv data/nse-sessions-2023-2024.csv \\
+  --calendar-source-id nse_calendar_2024 \\
+  --calendar-grade verified_official \\
+  --output data/pit-universe.csv \\
+  --report-output reports/pit-universe.json
+~~~
+
+The exporter requires source-registry permissions for the security-master
+revisions and exchange calendar. It filters by effective listing status,
+series and minimum seasoning sessions. The output CSV is content-hashed and
+the report records the exact source permission revision IDs. A
+verified_exchange data grade requires operator attestation and is not
+independently certified by the CLI.
+
+Batch materialization does not train forecasts or create quote/restriction,
+benchmark, tax or prepared-backtest inputs.
 
 The following command builds adjusted bars and the five current feature
 families for one instrument at the requested decision cutoff:
@@ -533,7 +641,7 @@ Example request (replace all IDs, dates and assumptions with reviewed inputs):
 
 ~~~bash
 quant-m2-data forecast-pit-session \\
-  --store-dir data/pit \\
+  --store-dir data/pit \
   --model-json models/pit-distributional.json \\
   --request-json configs/forecast-session-request.json \\
   --mode historical_public \\

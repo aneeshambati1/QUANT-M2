@@ -109,9 +109,23 @@ class NSEIngestionEngine:
             self._store_raw(raw, source_id, file_path.name, requested_date, internal_date)
             self._seen_hashes.add(file_hash)
         result = self.provider.parse_with_errors(text, requested_date, fmt=fmt, source_label=str(file_path))
-        if internal_date is None: internal_date = result.internal_date
-        date_mismatch = (internal_date is not None and internal_date != requested_date)
-        if date_mismatch:
+        date_integrity_errors = {"invalid_internal_date", "mixed_internal_dates"}
+        date_integrity_failed = any(
+            issue.category in date_integrity_errors
+            for issue in result.parse_errors
+        )
+        if internal_date is None and not date_integrity_failed:
+            internal_date = result.internal_date
+        date_mismatch = date_integrity_failed or (
+            internal_date is not None and internal_date != requested_date
+        )
+        if date_integrity_failed:
+            self._issue(
+                file_hash, 0, "error", "date_integrity_failure",
+                "NSE UDiFF file contains missing, invalid or mixed row trading dates; file quarantined",
+            )
+            logger.warning("Quarantined %s: invalid or mixed NSE UDiFF trading dates", file_path.name)
+        elif date_mismatch:
             self._issue(file_hash, 0, "error", "date_mismatch",
                         f"Internal date {internal_date} != requested {requested_date}; quarantined")
             logger.warning("Quarantined %s: internal=%s requested=%s", file_path.name, internal_date, requested_date)
@@ -215,20 +229,59 @@ class NSEIngestionEngine:
         return results
     @staticmethod
     def _extract_internal_date(text, fmt=None):
-        lines = text.strip().split("\n")
-        if len(lines) < 2: return None
-        header = lines[0].upper()
+        """Return a date only when every source row agrees on its own date."""
         try:
-            reader = csv.DictReader(io.StringIO(text)); row = next(reader, None)
-            if row is None: return None
-            if "TCKRSYMB" in header or "OPNPRIC" in header:
-                if "TradDt" in row: return date.fromisoformat(row["TradDt"].strip())
-            elif "TIMESTAMP" in row:
-                ts = row["TIMESTAMP"].strip()
-                for f in ("%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y"):
-                    try: return datetime.strptime(ts, f).date()
-                    except ValueError: continue
-        except Exception: pass
+            reader = csv.DictReader(io.StringIO(text))
+            header_names = {
+                str(name).strip().upper()
+                for name in (reader.fieldnames or [])
+                if name is not None
+            }
+            if not header_names:
+                return None
+            official_udiff = bool(header_names.intersection({
+                "TCKRSYMB", "OPNPRIC", "HGHPRIC", "LWPRIC",
+                "CLSPRIC", "TTLTRADGVOL", "TTLTRFVAL",
+            }))
+            if official_udiff:
+                if "TRADDT" not in header_names:
+                    return None
+                observed = set()
+                for row in reader:
+                    normalized = {
+                        str(key).strip().upper(): (value or "").strip()
+                        for key, value in row.items()
+                        if key is not None
+                    }
+                    raw_value = normalized.get("TRADDT", "")
+                    try:
+                        parsed = date.fromisoformat(raw_value)
+                    except (TypeError, ValueError):
+                        return None
+                    observed.add(parsed)
+                return next(iter(observed)) if len(observed) == 1 else None
+            if "TIMESTAMP" in header_names:
+                observed = set()
+                for row in reader:
+                    normalized = {
+                        str(key).strip().upper(): (value or "").strip()
+                        for key, value in row.items()
+                        if key is not None
+                    }
+                    raw_value = normalized.get("TIMESTAMP", "")
+                    parsed = None
+                    for date_format in ("%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+                        try:
+                            parsed = datetime.strptime(raw_value, date_format).date()
+                            break
+                        except ValueError:
+                            continue
+                    if parsed is None:
+                        return None
+                    observed.add(parsed)
+                return next(iter(observed)) if len(observed) == 1 else None
+        except (csv.Error, TypeError, ValueError):
+            return None
         return None
     @staticmethod
     def _parse_date_from_filename(stem):

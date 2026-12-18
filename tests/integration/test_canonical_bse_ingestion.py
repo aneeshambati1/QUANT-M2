@@ -30,6 +30,19 @@ BSE_ROW = (
     "2495,1000000,2500000000,5000,605000,60.5,INE002A01018\n"
 )
 
+BSE_UDIFF_HEADER = (
+    "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,"
+    "XpryDt,FininstrmActlXpryDt,StrkPric,OptnTp,FinInstrmNm,OpnPric,HghPric,"
+    "LwPric,ClsPric,LastPric,PrvsClsgPric,UndrlygPric,SttlmPric,OpnIntrst,"
+    "ChngInOpnIntrst,TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd,SsnId,NewBrdLotQty,"
+    "Rmks,Rsvd1,Rsvd2,Rsvd3,Rsvd4\n"
+)
+BSE_UDIFF_ROW = (
+    "2026-12-18,2026-12-18,CM,BSE,STK,500002,INE117A01022,ABB,A,,,,,"
+    "ABB INDIA LIMITED,7606.40,7669.90,7507.85,7507.85,7507.85,7525.10,"
+    ",7507.69,,,5187,39239460.00,868,F1,1,,,,,\n"
+)
+
 
 @pytest.fixture
 def service(tmp_path):
@@ -120,6 +133,111 @@ def test_bse_file_is_raw_archived_and_persisted_under_canonical_identity(tmp_pat
     assert history[0].volume == 1000000
     assert history[0].delivery_qty == 605000
     assert history[0].delivery_pct == Decimal("60.5")
+
+
+def test_current_bse_udiff_file_ingests_to_canonical_pit_store(tmp_path, service):
+    store, pipeline = service
+    directory = tmp_path / "bse"
+    directory.mkdir()
+    filename = "BhavCopy_BSE_CM_0_0_0_20261218_F_0000.CSV"
+    (directory / filename).write_text(
+        BSE_UDIFF_HEADER + BSE_UDIFF_ROW,
+        encoding="utf-8",
+    )
+
+    result = pipeline.ingest_bse_directory(
+        directory,
+        date(2026, 12, 18),
+        date(2026, 12, 18),
+        permission_cutoff=PERMISSION_CUTOFF,
+    )
+
+    assert len(result) == 1
+    assert result[0].observations == 1
+    assert result[0].rows_persisted == 1
+    assert result[0].internal_date == date(2026, 12, 18)
+    assert not result[0].quarantined
+
+    row = store.con.execute(
+        "SELECT symbol, isin, series, open, close, volume, turnover, num_trades "
+        "FROM fact_eod_ohlcv_raw WHERE exchange='BSE'"
+    ).fetchone()
+    assert row is not None
+    assert row[0] == "ABB"
+    assert row[1] == "INE117A01022"
+    assert row[2] == "A"
+    assert Decimal(row[3]) == Decimal("7606.40")
+    assert Decimal(row[4]) == Decimal("7507.85")
+    assert int(row[5]) == 5187
+    assert Decimal(row[6]) == Decimal("39239460.00")
+    assert int(row[7]) == 868
+
+
+def test_bse_udiff_file_with_missing_row_date_is_quarantined(tmp_path, service):
+    store, pipeline = service
+    directory = tmp_path / "bse"
+    directory.mkdir()
+    filename = "BhavCopy_BSE_CM_0_0_0_20261218_F_0000.CSV"
+    invalid_row = BSE_UDIFF_ROW.replace("2026-12-18", "")
+    (directory / filename).write_text(
+        BSE_UDIFF_HEADER + invalid_row,
+        encoding="utf-8",
+    )
+
+    result = pipeline.ingest_bse_directory(
+        directory,
+        date(2026, 12, 18),
+        date(2026, 12, 18),
+        permission_cutoff=PERMISSION_CUTOFF,
+    )
+
+    assert len(result) == 1
+    assert result[0].quarantined
+    assert result[0].observations == 0
+    assert result[0].rows_persisted == 0
+    assert result[0].parse_errors == 1
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_eod_ohlcv_raw WHERE exchange='BSE'"
+    ).fetchone()[0] == 0
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_data_quality_issues WHERE category='invalid_internal_date'"
+    ).fetchone()[0] == 1
+
+
+def test_bse_udiff_download_output_flows_into_canonical_pit_store(tmp_path, service, monkeypatch):
+    from quant_next.truth.providers.bse_downloader import BSEUDiffArchiveDownloader
+
+    store, pipeline = service
+    directory = tmp_path / "bse"
+    downloader = BSEUDiffArchiveDownloader(directory, delay_sec=0)
+    monkeypatch.setattr(
+        downloader,
+        "_fetch",
+        lambda url: (BSE_UDIFF_HEADER + BSE_UDIFF_ROW).encode("utf-8"),
+    )
+
+    downloaded = downloader.download_day(date(2026, 12, 18))
+    assert downloaded.status == "downloaded"
+    assert downloaded.row_count == 1
+    assert downloaded.csv_sha256 == sha256(
+        (BSE_UDIFF_HEADER + BSE_UDIFF_ROW).encode("utf-8")
+    ).hexdigest()
+
+    ingested = pipeline.ingest_bse_directory(
+        directory,
+        date(2026, 12, 18),
+        date(2026, 12, 18),
+        permission_cutoff=PERMISSION_CUTOFF,
+    )
+    assert len(ingested) == 1
+    assert ingested[0].rows_persisted == 1
+    assert ingested[0].internal_date == date(2026, 12, 18)
+    persisted = store.con.execute(
+        "SELECT symbol, isin, series, close FROM fact_eod_ohlcv_raw WHERE exchange='BSE'"
+    ).fetchone()
+    assert persisted is not None
+    assert persisted[:3] == ("ABB", "INE117A01022", "A")
+    assert Decimal(persisted[3]) == Decimal("7507.85")
 
 
 def test_bse_duplicate_file_is_skipped_and_not_double_counted(tmp_path, service):

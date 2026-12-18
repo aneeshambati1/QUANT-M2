@@ -1,5 +1,7 @@
 """Operator data CLI tests: local-only imports, attestation and coverage."""
+import csv
 import json
+import pytest
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -7,6 +9,7 @@ from uuid import UUID
 
 from quant_next.truth.cli import main
 from quant_next.truth.pit_store import PersistentPITStore
+from quant_next.truth.pit_security_master import PITSecurityMaster
 from quant_next.truth.source_registry import (
     SourcePermissionStatus,
     SourceRegistration,
@@ -459,10 +462,10 @@ def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys)
     store.close()
 
     sessions_file = tmp_path / "sessions.csv"
-    sessions_file.write_text(
-        "session_date\n" + "".join(f"{day.isoformat()}\n" for day in sessions),
-        encoding="utf-8",
-    )
+    with sessions_file.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["session_date"])
+        writer.writerows([[day.isoformat()] for day in sessions])
     as_of = sessions[-1]
     rc = main([
         "materialize-features",
@@ -499,6 +502,308 @@ def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys)
     assert report["calendar_grade"] == "verified_official"
     assert report["forecast_training"] == "NOT_PERFORMED"
 
+
+
+
+
+def test_ingest_security_master_cli_requires_permission_and_imports_effective_dated_rows(tmp_path):
+    from quant_next.truth.pit_security_master import PITSecurityMaster
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:security-master", "security_master")
+    store.close()
+
+    csv_file = tmp_path / "security-master.csv"
+    csv_file.write_text(
+        "exchange,symbol,instrument_id,series,effective_from,listing_date,delisting_date,"
+        "issuer_id,public_available_at,availability_uncertain\n"
+        "NSE,ACTIVE,00000000-0000-0000-0000-000000000001,EQ,2020-01-01,2020-01-01,,,"
+        "2024-12-20T09:00:00+05:30,false\n"
+        "NSE,DELISTED,00000000-0000-0000-0000-000000000002,EQ,2020-01-01,2020-01-01,"
+        "2024-12-01,,2024-12-20T09:00:00+05:30,false\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "import.json"
+    rc = main([
+        "ingest-security-master",
+        "--store-dir", str(store_dir),
+        "--security-master-csv", str(csv_file),
+        "--source-id", "fixture:security-master",
+        "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["operation"] == "pit_security_master_import"
+    assert report["rows_imported"] == 2
+    assert report["nse_rows"] == 2
+    assert report["availability_uncertain_rows"] == 0
+    assert len(report["archive_file_sha256"]) == 64
+    assert len(report["security_revision_ids"]) == 2
+
+    store = PersistentPITStore(store_dir)
+    try:
+        master = PITSecurityMaster(store)
+        active = master.list_securities(
+            "NSE",
+            datetime(2025, 1, 10, 15, 30, tzinfo=timezone.utc),
+            date(2025, 1, 10),
+            allowed_series={"EQ"},
+        )
+        assert len(active) == 1
+        assert active[0].symbol == "ACTIVE"
+    finally:
+        store.close()
+
+
+
+def test_security_master_import_rolls_back_entire_batch_when_later_row_is_invalid(tmp_path):
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:security-master", "security_master")
+    store.close()
+
+    csv_file = tmp_path / "security-master-invalid.csv"
+    with csv_file.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow([
+            "exchange", "symbol", "instrument_id", "isin", "series",
+            "effective_from", "listing_date", "public_available_at",
+            "availability_uncertain",
+        ])
+        writer.writerow([
+            "NSE", "VALID", "00000000-0000-0000-0000-000000000001", "",
+            "EQ", "2020-01-01", "2020-01-01", "2024-12-20T09:00:00+00:00", "false",
+        ])
+        writer.writerow([
+            "NSE", "IDENTITY-MISMATCH", "00000000-0000-0000-0000-000000000002",
+            "INE002A01018", "EQ", "2020-01-01", "2020-01-01",
+            "2024-12-20T09:00:00+00:00", "false",
+        ])
+
+    output = tmp_path / "must-not-exist.json"
+    rc = main([
+        "ingest-security-master",
+        "--store-dir", str(store_dir),
+        "--security-master-csv", str(csv_file),
+        "--source-id", "fixture:security-master",
+        "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 2
+    assert not output.exists()
+
+    store = PersistentPITStore(store_dir)
+    try:
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='security_master'"
+        ).fetchone()[0] == 0
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM fact_source_files WHERE source_id='fixture:security-master'"
+        ).fetchone()[0] == 0
+    finally:
+        store.close()
+
+
+def test_export_pit_universe_cli_uses_pit_security_master_and_permissions(tmp_path):
+    from datetime import time
+    from uuid import uuid4
+    from zoneinfo import ZoneInfo
+    from quant_next.truth.exchange_calendar import ExchangeCalendar
+    from quant_next.truth.pit_security_master import PITSecurityMaster
+
+    ist = ZoneInfo("Asia/Kolkata")
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:security-master", "security_master")
+    _register_backtest_source(store, "fixture:calendar", "exchange_calendar")
+    master = PITSecurityMaster(store)
+    active_id, delisted_id, be_id = str(uuid4()), str(uuid4()), str(uuid4())
+    source_hash = sha256(b"synthetic security master fixture").hexdigest()
+    published = datetime(2024, 12, 20, 9, tzinfo=ist)
+    ingested = datetime(2024, 12, 20, 10, tzinfo=ist)
+    common = {
+        "effective_from": date(2020, 1, 1),
+        "listing_date": date(2020, 1, 1),
+        "public_available_at": published,
+        "system_ingested_at": ingested,
+        "source_id": "fixture:security-master",
+        "source_hash": source_hash,
+    }
+    master.register_security(exchange="NSE", symbol="ACTIVE", instrument_id=active_id,
+                             series="EQ", **common)
+    master.register_security(exchange="NSE", symbol="DELISTED", instrument_id=delisted_id,
+                             series="EQ", delisting_date=date(2024, 12, 1), **common)
+    master.register_security(exchange="NSE", symbol="BE-SERIES", instrument_id=be_id,
+                             series="BE", **common)
+    store.close()
+
+    sessions = ExchangeCalendar("NSE").trading_days(date(2024, 1, 1), date(2025, 1, 10))
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text(
+        "session_date\n" + "".join(f"{day.isoformat()}\n" for day in sessions),
+        encoding="utf-8",
+    )
+    output, report_path = tmp_path / "universe.csv", tmp_path / "universe.json"
+    rc = main([
+        "export-pit-universe",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--as-of-date", "2025-01-10",
+        "--knowledge-cutoff", "2025-01-10T15:30:00+05:30",
+        "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+        "--mode", "historical_public",
+        "--use", "backtest",
+        "--allowed-series", "EQ",
+        "--minimum-listing-sessions", "20",
+        "--data-grade", "reconstructed",
+        "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:calendar",
+        "--calendar-grade", "verified_official",
+        "--output", str(output),
+        "--report-output", str(report_path),
+    ])
+
+    assert rc == 0
+    with output.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["instrument_id"] for row in rows] == [active_id]
+    assert rows[0]["symbol"] == "ACTIVE"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["operation"] == "pit_universe_export"
+    assert report["members"] == 1
+    assert report["data_grade"] == "reconstructed"
+    assert report["security_source_permissions"]["fixture:security-master"]["permission_revision_id"]
+    assert report["calendar_permission_revision_id"]
+    assert len(report["instrument_ids_csv_sha256"]) == 64
+
+
+def test_export_pit_universe_verified_grade_requires_operator_attestation(tmp_path, capsys):
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    store.close()
+    sessions_file = tmp_path / "sessions.csv"
+    with sessions_file.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["session_date"])
+        writer.writerow(["2025-01-10"])
+    rc = main([
+            "export-pit-universe",
+            "--store-dir", str(store_dir),
+            "--exchange", "NSE",
+            "--as-of-date", "2025-01-10",
+            "--knowledge-cutoff", "2025-01-10T15:30:00+05:30",
+            "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+            "--allowed-series", "EQ",
+            "--data-grade", "verified_exchange",
+            "--calendar-sessions-csv", str(sessions_file),
+            "--calendar-source-id", "fixture:calendar",
+            "--output", str(tmp_path / "universe.csv"),
+        ])
+    assert rc == 2
+    assert "requires --confirm-verified-exchange-universe" in capsys.readouterr().err
+
+
+def test_materialize_features_batch_cli_reports_partial_universe_without_fabricating_rows(tmp_path, capsys):
+    from datetime import time
+    from uuid import uuid4
+    from zoneinfo import ZoneInfo
+    from quant_next.truth.exchange_calendar import ExchangeCalendar
+
+    ist = ZoneInfo("Asia/Kolkata")
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    source_id = "eod_batch_fixture"
+    _register_backtest_source(store, source_id, "eod_ohlcv")
+    instrument_id = uuid4()
+    missing_id = uuid4()
+    raw_hash = store.store_raw_file(
+        b"SYNTHETIC FIXTURE ONLY - not exchange market data",
+        source_id,
+        "synthetic-batch-eod.csv",
+        license_tag="SYNTHETIC_TEST_FIXTURE",
+        acquired_method="test_fixture",
+    )
+    sessions = ExchangeCalendar("NSE").trading_days(
+        date(2024, 1, 1), date(2025, 2, 1)
+    )[-253:]
+    for index, day in enumerate(sessions):
+        price = Decimal(100 + index)
+        store.insert_eod({
+            "instrument_id": instrument_id.hex,
+            "exchange": "NSE",
+            "symbol": "FIXTURE",
+            "isin": "INE002A01018",
+            "trade_date": day,
+            "series": "EQ",
+            "open": price,
+            "high": price,
+            "low": price,
+            "close": price,
+            "last_price": price,
+            "volume": 1000,
+            "turnover": price * 1000,
+            "identity_resolved": True,
+            "source_file_hash": raw_hash,
+            "source_id": source_id,
+            "parser_version": "fixture-1",
+            "public_available_at": datetime.combine(day, time(19), ist),
+            "system_ingested_at": datetime.combine(day, time(16), ist),
+            "availability_uncertain": True,
+        })
+    store.close()
+
+    ids_file = tmp_path / "instrument_ids.csv"
+    ids_file.write_text(
+        f"instrument_id\n{instrument_id}\n{missing_id}\n",
+        encoding="utf-8",
+    )
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text(
+        "session_date\n" + "".join(f"{day.isoformat()}\n" for day in sessions),
+        encoding="utf-8",
+    )
+    as_of = sessions[-1]
+    output = tmp_path / "batch.json"
+
+    rc = main([
+        "materialize-features-batch",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--instrument-ids-file", str(ids_file),
+        "--series", "EQ",
+        "--currency", "INR",
+        "--start-date", sessions[0].isoformat(),
+        "--as-of-date", as_of.isoformat(),
+        "--decision-cutoff", datetime.combine(as_of, time(20), ist).isoformat(),
+        "--permission-cutoff", "2026-12-18T01:00:00+00:00",
+        "--mode", "system_replay",
+        "--use", "backtest",
+        "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:verified-calendar-attestation",
+        "--calendar-grade", "verified_official",
+        "--output", str(output),
+    ])
+
+    assert rc == 1
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["operation"] == "canonical_pit_feature_batch_materialization"
+    assert payload["status"] == "partial"
+    assert payload["requested_instruments"] == 2
+    assert payload["materialized_instruments"] == 1
+    assert payload["failed_instruments"] == 1
+    assert payload["results"][0]["instrument_id"] == str(instrument_id)
+    assert payload["results"][0]["status"] == "materialized"
+    assert payload["results"][0]["adjusted_bar_count"] == 253
+    assert payload["results"][1]["instrument_id"] == str(missing_id)
+    assert payload["results"][1]["status"] == "failed"
+    assert payload["results"][1]["error_type"] == "HistoricalMaterializationError"
+    assert payload["forecast_training"] == "NOT_PERFORMED"
+    assert capsys.readouterr().out == ""
 
 
 def test_build_pit_training_dataset_cli_materializes_features_and_matured_labels(tmp_path, capsys):
@@ -847,6 +1152,129 @@ def test_download_nse_range_cli_reports_failed_dates_with_nonzero_exit(tmp_path,
     assert report["failed"] == 1
     assert report["failed_dates"] == ["2024-01-01"]
 
+def test_download_bse_range_cli_requires_permissions_and_attestation(tmp_path, monkeypatch, capsys):
+    from quant_next.truth.providers.bse_downloader import BSEDownloadReport, BSEDownloadResult
+    from quant_next.truth.cli import BSEUDiffArchiveDownloader
+
+    captured = {}
+    def fake_download_sessions(self, sessions):
+        captured["sessions"] = sessions
+        day = sessions[0]
+        return BSEDownloadReport(
+            requested=len(sessions),
+            downloaded=1,
+            failed=0,
+            skipped_existing=len(sessions) - 1,
+            results=[
+                BSEDownloadResult(
+                    day,
+                    "downloaded",
+                    str(tmp_path / "BhavCopy_BSE_CM_0_0_0_20261218_F_0000.CSV"),
+                    1024,
+                    archive_path=str(tmp_path / "archives" / "source.raw"),
+                    archive_sha256="a" * 64,
+                    csv_sha256="b" * 64,
+                    row_count=1,
+                )
+            ],
+        )
+    monkeypatch.setattr(BSEUDiffArchiveDownloader, "download_sessions", fake_download_sessions)
+
+    sessions_file = tmp_path / "bse-sessions.csv"
+    sessions_file.write_text("session_date\n2026-12-18\n", encoding="utf-8")
+    store_dir = tmp_path / "pit"
+    output = tmp_path / "bse-download.json"
+    common = [
+        "download-bse-range",
+        "--start-date", "2026-12-18",
+        "--end-date", "2026-12-18",
+        "--directory", str(tmp_path / "downloads"),
+        "--store-dir", str(store_dir),
+        "--source-id", "fixture:bse-eod",
+        "--permission-cutoff", "2026-12-17T09:00:00+00:00",
+        "--use", "backtest",
+        "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:bse-calendar",
+        "--calendar-grade", "verified_official",
+        "--output", str(output),
+    ]
+
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 2
+    assert "no source permission revision" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    _register_source(store_dir, "fixture:bse-eod", "eod_ohlcv")
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 2
+    assert "no source permission revision" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    _register_source(store_dir, "fixture:bse-calendar", "exchange_calendar")
+    rc = main(common)
+    assert rc == 2
+    assert "requires --confirm-public-report-use" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 0
+    assert captured["sessions"] == (date(2026, 12, 18),)
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["operation"] == "bse_public_report_download"
+    assert report["exchange"] == "BSE"
+    assert report["format"] == "UDIFF_EQUITY"
+    assert report["operator_use_attestation"] == "CONFIRMED_NOT_INDEPENDENTLY_VERIFIED"
+    assert report["source_permission_revision_id"]
+    assert report["calendar_permission_revision_id"]
+    assert report["files"][0]["row_count"] == 1
+    assert report["files"][0]["archive_sha256"] == "a" * 64
+    assert report["files"][0]["csv_sha256"] == "b" * 64
+
+
+def test_download_bse_range_cli_reports_failed_dates_with_nonzero_exit(tmp_path, monkeypatch):
+    from quant_next.truth.providers.bse_downloader import BSEDownloadReport, BSEDownloadResult
+    from quant_next.truth.cli import BSEUDiffArchiveDownloader
+
+    def fake_download_sessions(self, sessions):
+        return BSEDownloadReport(
+            requested=len(sessions),
+            downloaded=0,
+            failed=len(sessions),
+            skipped_existing=0,
+            failed_dates=list(sessions),
+            results=[
+                BSEDownloadResult(day, "failed", None, 0, "fixture failure")
+                for day in sessions
+            ],
+        )
+    monkeypatch.setattr(BSEUDiffArchiveDownloader, "download_sessions", fake_download_sessions)
+    store_dir = tmp_path / "pit"
+    _register_source(store_dir, "fixture:bse-eod", "eod_ohlcv")
+    _register_source(store_dir, "fixture:bse-calendar", "exchange_calendar")
+    sessions_file = tmp_path / "bse-sessions.csv"
+    sessions_file.write_text("session_date\n2026-12-18\n", encoding="utf-8")
+
+    rc = main([
+        "download-bse-range",
+        "--start-date", "2026-12-18",
+        "--end-date", "2026-12-18",
+        "--directory", str(tmp_path / "downloads"),
+        "--store-dir", str(store_dir),
+        "--source-id", "fixture:bse-eod",
+        "--permission-cutoff", "2026-12-17T09:00:00+00:00",
+        "--use", "backtest",
+        "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:bse-calendar",
+        "--confirm-public-report-use",
+        "--output", str(tmp_path / "report.json"),
+    ])
+
+    assert rc == 1
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert report["failed"] == 1
+    assert report["failed_dates"] == ["2026-12-18"]
+
+
 def test_forecast_pit_session_cli_builds_paper_compatible_forecasts(tmp_path):
     from datetime import time
     from zoneinfo import ZoneInfo
@@ -940,3 +1368,862 @@ def test_forecast_pit_session_cli_builds_paper_compatible_forecasts(tmp_path):
     assert forecast["data_grade"] == "unverified"
     assert len(forecast["horizons"][0]["quantiles"]) == 5
     assert result["forecasts"][0]["provenance"]["allocation_eligible"] is False
+
+
+def test_ingest_market_restrictions_imports_multiple_sessions_into_persistent_pit_store(tmp_path):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:security-master-restrictions", "security_master")
+    _register_backtest_source(store, "fixture:market-restrictions", "market_restrictions")
+    instrument_id = uuid4()
+    master = PITSecurityMaster(store)
+    master.register_security(
+        exchange="NSE",
+        symbol="RESTRTEST",
+        effective_from=date(2020, 1, 1),
+        public_available_at=datetime(2020, 1, 1, 9, 0, tzinfo=timezone.utc),
+        source_id="fixture:security-master-restrictions",
+        instrument_id=str(instrument_id),
+        listing_date=date(2020, 1, 1),
+        system_ingested_at=datetime(2024, 12, 20, 9, 0, tzinfo=timezone.utc),
+        source_hash=sha256(b"synthetic security master").hexdigest(),
+        availability_uncertain=False,
+    )
+    store.close()
+
+    csv_file = tmp_path / "restrictions.csv"
+    csv_file.write_text(
+        "instrument_id,trade_date,market_status,buy_allowed,sell_allowed,source_ref,"
+        "public_available_at,system_ingested_at,lower_price_band,upper_price_band,"
+        "auction_only,surveillance_code\n"
+        f"{instrument_id},2026-12-16,OPEN,true,true,exchange:circular-1,"
+        "2026-12-16T09:00:00+05:30,2026-12-16T09:01:00+05:30,90,110,false,NONE\n"
+        f"{instrument_id},2026-12-17,SUSPENDED,false,false,exchange:circular-2,"
+        "2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30,,,false,GSM\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "restrictions-import.json"
+    args = [
+        "ingest-market-restrictions",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--restrictions-csv", str(csv_file),
+        "--source-id", "fixture:market-restrictions",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ]
+
+    assert main(args) == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["rows_in_file"] == 2
+    assert report["revisions_persisted"] == 2
+    assert report["distinct_sessions"] == 2
+
+    store = PersistentPITStore(store_dir)
+    try:
+        first_key = f"{instrument_id}|2026-12-16"
+        second_key = f"{instrument_id}|2026-12-17"
+        first = store.query_at(
+            first_key, "market_execution_restrictions",
+            knowledge_cutoff=datetime.now(timezone.utc),
+            effective_at=datetime(2026, 12, 16, tzinfo=timezone.utc),
+            mode=__import__("quant_next.truth.pit_model", fromlist=["TemporalMode"]).TemporalMode.SYSTEM_REPLAY,
+        )
+        second = store.query_at(
+            second_key, "market_execution_restrictions",
+            knowledge_cutoff=datetime.now(timezone.utc),
+            effective_at=datetime(2026, 12, 17, tzinfo=timezone.utc),
+            mode=__import__("quant_next.truth.pit_model", fromlist=["TemporalMode"]).TemporalMode.SYSTEM_REPLAY,
+        )
+        assert first.payload["market_status"] == "OPEN"
+        assert first.payload["buy_allowed"] is True
+        assert first.payload["lower_price_band"] == "90"
+        assert second.payload["market_status"] == "SUSPENDED"
+        assert second.payload["buy_allowed"] is False
+        assert second.payload["surveillance_code"] == "GSM"
+        assert first.vendor_available_at is not None
+        assert first.public_available_at is not None
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='market_execution_restrictions'"
+        ).fetchone()[0] == 2
+    finally:
+        store.close()
+
+    # Re-importing the exact same source file is idempotent by source hash.
+    assert main(args) == 0
+    duplicate_report = json.loads(output.read_text(encoding="utf-8"))
+    assert duplicate_report["revisions_persisted"] == 0
+    assert duplicate_report["already_imported_rows"] == 2
+
+
+def test_market_restriction_import_fails_without_explicit_source_permission(tmp_path):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    store.close()
+    instrument_id = uuid4()
+    csv_file = tmp_path / "restrictions.csv"
+    csv_file.write_text(
+        "instrument_id,trade_date,market_status,buy_allowed,sell_allowed,source_ref,"
+        "public_available_at,system_ingested_at\n"
+        f"{instrument_id},2026-12-17,OPEN,true,true,exchange:circular-1,"
+        "2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "must-not-exist.json"
+    rc = main([
+        "ingest-market-restrictions",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--restrictions-csv", str(csv_file),
+        "--source-id", "unregistered:market-restrictions",
+        "--start-date", "2026-12-17",
+        "--end-date", "2026-12-17",
+        "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 2
+    assert not output.exists()
+    store = PersistentPITStore(store_dir)
+    try:
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM fact_source_files"
+        ).fetchone()[0] == 0
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='market_execution_restrictions'"
+        ).fetchone()[0] == 0
+    finally:
+        store.close()
+
+
+def test_ingest_sector_classifications_creates_pit_issuer_sector_revisions(tmp_path):
+    from quant_next.truth.pit_model import TemporalMode
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:sector-security-master", "security_master")
+    _register_backtest_source(store, "fixture:sector-classifications", "sector_classification")
+    instrument_id = uuid4()
+    master = PITSecurityMaster(store)
+    master.register_security(
+        exchange="NSE",
+        symbol="SECTORTEST",
+        effective_from=date(2020, 1, 1),
+        public_available_at=datetime(2020, 1, 1, 9, 0, tzinfo=timezone.utc),
+        source_id="fixture:sector-security-master",
+        instrument_id=str(instrument_id),
+        issuer_id="ISSUER-SECTOR-1",
+        listing_date=date(2020, 1, 1),
+        system_ingested_at=datetime(2024, 12, 20, 9, 0, tzinfo=timezone.utc),
+        source_hash=sha256(b"synthetic sector-linked security master").hexdigest(),
+        availability_uncertain=False,
+    )
+    store.close()
+
+    csv_file = tmp_path / "sectors.csv"
+    csv_file.write_text(
+        "issuer_id,legal_name,sector,effective_from,public_available_at,availability_uncertain\n"
+        "ISSUER-SECTOR-1,Synthetic Sector Issuer,Information Technology,2020-01-01,"
+        "2020-01-02T09:00:00+05:30,false\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "sector-import.json"
+    rc = main([
+        "ingest-sector-classifications",
+        "--store-dir", str(store_dir),
+        "--classifications-csv", str(csv_file),
+        "--source-id", "fixture:sector-classifications",
+        "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["rows_in_file"] == 1
+    assert report["revisions_persisted"] == 1
+
+    store = PersistentPITStore(store_dir)
+    try:
+        master = PITSecurityMaster(store)
+        classification = master.get_sector_classification(
+            str(instrument_id),
+            knowledge_cutoff=datetime.now(timezone.utc),
+            effective_at=date(2024, 1, 1),
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        assert classification is not None
+        assert classification.sector == "Information Technology"
+        assert len(classification.source_hash) == 64
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='issuer_master'"
+        ).fetchone()[0] == 1
+    finally:
+        store.close()
+
+
+def _prepare_market_input_enrichment_store(store_dir, *, include_restriction=True):
+    from uuid import uuid4
+
+    decision_time = datetime(2026, 12, 17, 15, 30, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    store = PersistentPITStore(store_dir)
+    security_source = "fixture:enrich-security-master"
+    sector_source = "fixture:enrich-sector"
+    restriction_source = "fixture:enrich-restrictions"
+    quote_source = "fixture:enrich-quotes"
+    _register_backtest_source(store, security_source, "security_master")
+    _register_backtest_source(store, sector_source, "sector_classification")
+    _register_backtest_source(store, restriction_source, "market_restrictions")
+    _register_backtest_source(store, quote_source, "historical_quotes")
+
+    instrument_id = uuid4()
+    master = PITSecurityMaster(store)
+    master.register_security(
+        exchange="NSE",
+        symbol="ENRICHTEST",
+        effective_from=date(2020, 1, 1),
+        public_available_at=datetime(2020, 1, 1, 9, 0, tzinfo=timezone.utc),
+        source_id=security_source,
+        instrument_id=str(instrument_id),
+        issuer_id="ISSUER-ENRICH-1",
+        listing_date=date(2020, 1, 1),
+        system_ingested_at=datetime(2024, 12, 20, 9, 0, tzinfo=timezone.utc),
+        source_hash=sha256(b"enrichment security master").hexdigest(),
+        availability_uncertain=False,
+    )
+    master.register_issuer(
+        issuer_id="ISSUER-ENRICH-1",
+        legal_name="Synthetic Enrichment Issuer",
+        effective_from=date(2020, 1, 1),
+        public_available_at=datetime(2026, 12, 17, 9, 0, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+        source_id=sector_source,
+        sector="Information Technology",
+        system_ingested_at=datetime(2026, 12, 18, 10, 0, tzinfo=timezone.utc),
+        source_hash=sha256(b"enrichment issuer sector").hexdigest(),
+        availability_uncertain=False,
+    )
+    store.close()
+
+    quotes_csv = store_dir.parent / "enrichment-quotes.csv"
+    quotes_csv.write_text(
+        "instrument_id,exchange,symbol,timestamp,last_price,bid,ask,volume,volatility,"
+        "tick_size,source_ref,public_available_at,system_ingested_at,bid_size,ask_size\n"
+        f"{instrument_id},NSE,ENRICHTEST,2026-12-17T15:29:00+05:30,100,99,101,"
+        "10000,0.02,0.05,exchange:quote-enrich,2026-12-17T15:29:00+05:30,"
+        "2026-12-17T15:29:01+05:30,500,600\n",
+        encoding="utf-8",
+    )
+    quote_rc = main([
+        "ingest-historical-quotes",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--quotes-csv", str(quotes_csv),
+        "--source-id", quote_source,
+        "--start-date", "2026-12-17",
+        "--end-date", "2026-12-17",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(store_dir.parent / "quote-import.json"),
+    ])
+    assert quote_rc == 0
+
+    if include_restriction:
+        restrictions_csv = store_dir.parent / "enrichment-restrictions.csv"
+        restrictions_csv.write_text(
+            "instrument_id,trade_date,market_status,buy_allowed,sell_allowed,source_ref,"
+            "public_available_at,system_ingested_at,lower_price_band,upper_price_band,"
+            "auction_only,surveillance_code\n"
+            f"{instrument_id},2026-12-17,OPEN,true,true,exchange:circular-enrich,"
+            "2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30,90,110,false,NONE\n",
+            encoding="utf-8",
+        )
+        rc = main([
+            "ingest-market-restrictions",
+            "--store-dir", str(store_dir),
+            "--exchange", "NSE",
+            "--restrictions-csv", str(restrictions_csv),
+            "--source-id", restriction_source,
+            "--start-date", "2026-12-17",
+            "--end-date", "2026-12-17",
+            "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+            "--use", "backtest",
+            "--confirm-authorized-use",
+            "--output", str(store_dir.parent / "restriction-import.json"),
+        ])
+        assert rc == 0
+    return instrument_id, decision_time, security_source, sector_source, restriction_source
+
+
+def test_enrich_pit_market_input_attaches_decision_time_restrictions_and_issuer_sector(tmp_path):
+
+    store_dir = tmp_path / "pit"
+    instrument_id, decision_time, _, _, _ = _prepare_market_input_enrichment_store(store_dir)
+    input_file = tmp_path / "market-input.json"
+    input_file.write_text(json.dumps({
+        "schema_version": 1,
+        "operation": "paper_session_market_inputs",
+        "exchange": "NSE",
+        "paper_cycle": {
+            "exchange": "NSE",
+            "as_of": decision_time.isoformat(),
+            "quotes": [{
+                "security_id": str(instrument_id),
+                "symbol": "ENRICHTEST",
+                "exchange": "NSE",
+            }],
+        },
+        "backtest_metadata": {"fixture": "synthetic-test-only"},
+    }), encoding="utf-8")
+    output_file = tmp_path / "market-input-enriched.json"
+
+    rc = main([
+        "enrich-pit-market-input",
+        "--store-dir", str(store_dir),
+        "--market-input", str(input_file),
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--output", str(output_file),
+    ])
+
+    assert rc == 0
+    assert input_file.read_text(encoding="utf-8").find('"market_restrictions"') == -1
+    enriched = json.loads(output_file.read_text(encoding="utf-8"))
+    quote = enriched["paper_cycle"]["quotes"][0]
+    assert quote["timestamp"] == "2026-12-17T15:29:00+05:30"
+    assert quote["last_price"] == "100"
+    assert quote["bid"] == "99"
+    assert quote["ask"] == "101"
+    assert quote["bid_size"] == "500"
+    assert quote["ask_size"] == "600"
+    assert quote["market_restrictions"]["market_status"] == "OPEN"
+    assert quote["market_restrictions"]["buy_allowed"] is True
+    assert quote["market_restrictions"]["source_ref"] == "exchange:circular-enrich"
+    assert quote["market_restrictions"]["upper_price_band"] == "110"
+    assert enriched["paper_cycle"]["sectors"] == {
+        str(instrument_id): "Information Technology"
+    }
+    provenance = enriched["backtest_metadata"]["pit_enrichment"]
+    assert provenance["status"] == "ENRICHED_REQUIRES_RETURN_PANEL_BENCHMARK_TAX_AND_COVERAGE_REVIEW"
+    assert provenance["restriction_snapshot_count"] == 1
+    assert provenance["sector_classification_count"] == 1
+    assert len(provenance["permission_revision_ids"]) == 4
+    assert len(provenance["source_hashes"]) == 4
+    assert len(provenance["quote_revision_ids"]) == 1
+    assert input_file.read_text(encoding="utf-8").find('"market_restrictions"') == -1
+
+    # The enrichment command never overwrites an existing output file.
+    existing_bytes = output_file.read_bytes()
+    assert main([
+        "enrich-pit-market-input",
+        "--store-dir", str(store_dir),
+        "--market-input", str(input_file),
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--output", str(output_file),
+    ]) == 2
+    assert output_file.read_bytes() == existing_bytes
+
+
+def test_enrich_pit_market_input_fails_closed_when_restriction_session_is_missing(tmp_path):
+
+    store_dir = tmp_path / "pit"
+    instrument_id, decision_time, _, _, _ = _prepare_market_input_enrichment_store(
+        store_dir, include_restriction=False
+    )
+    input_file = tmp_path / "market-input.json"
+    input_file.write_text(json.dumps({
+        "schema_version": 1,
+        "operation": "paper_session_market_inputs",
+        "exchange": "NSE",
+        "paper_cycle": {
+            "exchange": "NSE",
+            "as_of": decision_time.isoformat(),
+            "quotes": [{
+                "security_id": str(instrument_id),
+                "symbol": "ENRICHTEST",
+                "exchange": "NSE",
+            }],
+        },
+    }), encoding="utf-8")
+    output_file = tmp_path / "must-not-exist.json"
+
+    rc = main([
+        "enrich-pit-market-input",
+        "--store-dir", str(store_dir),
+        "--market-input", str(input_file),
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--output", str(output_file),
+    ])
+    assert rc == 2
+    assert not output_file.exists()
+
+
+def _write_return_panel_fixture_files(tmp_path, instrument_ids):
+    ids_file = tmp_path / "instrument-ids.csv"
+    ids_file.write_text(
+        "instrument_id\n" + "".join(f"{item}\n" for item in instrument_ids),
+        encoding="utf-8",
+    )
+    returns_file = tmp_path / "returns.csv"
+    rows = [
+        "session_date,instrument_id,simple_return,public_available_at,vendor_available_at,source_ref\n"
+    ]
+    for day, multiplier in ((date(2026, 12, 16), 1), (date(2026, 12, 17), 2)):
+        for index, instrument_id in enumerate(instrument_ids):
+            rows.append(
+                f"{day.isoformat()},{instrument_id},{Decimal('0.01') * multiplier * (index + 1)},"
+                f"{day.isoformat()}T16:00:00+05:30,{day.isoformat()}T16:01:00+05:30,"
+                f"vendor:return:{instrument_id}:{day.isoformat()}\n"
+            )
+    returns_file.write_text("".join(rows), encoding="utf-8")
+
+    calendar_file = tmp_path / "sessions.csv"
+    calendar_file.write_text(chr(10).join(["session_date", "2026-12-16", "2026-12-17"]) + chr(10), encoding="utf-8")
+    cash_file = tmp_path / "cash-returns.csv"
+    cash_file.write_text(
+        "session_date,cash_return,public_available_at,vendor_available_at,source_ref\n"
+        "2026-12-16,0.0001,2026-12-16T16:00:00+05:30,2026-12-16T16:01:00+05:30,cash:16\n"
+        "2026-12-17,0.0001,2026-12-17T16:00:00+05:30,2026-12-17T16:01:00+05:30,cash:17\n",
+        encoding="utf-8",
+    )
+    return ids_file, returns_file, cash_file, calendar_file
+
+
+def test_ingest_pit_return_panel_imports_complete_aligned_asset_and_cash_grid(tmp_path):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:returns", "historical_return_panel")
+    _register_backtest_source(store, "fixture:cash", "cash_rate")
+    _register_backtest_source(store, "fixture:return-calendar", "exchange_calendar")
+    _register_backtest_source(store, "fixture:return-security-master", "security_master")
+    instrument_ids = (uuid4(), uuid4())
+    master = PITSecurityMaster(store)
+    for index, instrument_id in enumerate(instrument_ids, start=1):
+        master.register_security(
+            exchange="NSE",
+            symbol=f"RETURN{index}",
+            effective_from=date(2020, 1, 1),
+            public_available_at=datetime(2020, 1, 1, 9, 0, tzinfo=timezone.utc),
+            source_id="fixture:return-security-master",
+            instrument_id=str(instrument_id),
+            listing_date=date(2020, 1, 1),
+            system_ingested_at=datetime(2024, 12, 20, 9, 0, tzinfo=timezone.utc),
+            source_hash=sha256(f"return security {index}".encode()).hexdigest(),
+            availability_uncertain=False,
+        )
+    store.close()
+    ids_file, returns_file, cash_file, calendar_file = _write_return_panel_fixture_files(tmp_path, instrument_ids)
+    output = tmp_path / "panel.json"
+    rc = main([
+        "ingest-pit-return-panel",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--instrument-ids-file", str(ids_file),
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:return-calendar",
+        "--calendar-grade", "verified_official",
+        "--returns-csv", str(returns_file),
+        "--cash-returns-csv", str(cash_file),
+        "--return-source-id", "fixture:returns",
+        "--cash-source-id", "fixture:cash",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--cutoff-at", "2026-12-17T23:59:00+05:30",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    panel = report["return_panel"]
+    assert report["operation"] == "pit_historical_return_panel"
+    assert report["return_source_id"] == "fixture:returns"
+    assert report["cash_source_id"] == "fixture:cash"
+    assert len(panel["instrument_ids"]) == 2
+    assert len(panel["observations"]) == 2
+    assert len(panel["observations"][0]["instrument_returns"]) == 2
+    assert panel["observations"][0]["cash_return"] == "0.0001"
+    assert panel["observations"][1]["instrument_returns"][str(instrument_ids[0])] == "0.02"
+    assert len(report["return_revision_ids"]) == 4
+    assert len(report["cash_revision_ids"]) == 2
+    assert len(report["return_panel_sha256"]) == 64
+
+    store = PersistentPITStore(store_dir)
+    try:
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='daily_return_observation'"
+        ).fetchone()[0] == 4
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='daily_cash_return'"
+        ).fetchone()[0] == 2
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM fact_source_files"
+        ).fetchone()[0] == 3  # return file, cash file, verified calendar
+    finally:
+        store.close()
+
+    # Exact same files must be idempotent.
+    assert main([
+        "ingest-pit-return-panel",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--instrument-ids-file", str(ids_file),
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:return-calendar",
+        "--calendar-grade", "verified_official",
+        "--returns-csv", str(returns_file),
+        "--cash-returns-csv", str(cash_file),
+        "--return-source-id", "fixture:returns",
+        "--cash-source-id", "fixture:cash",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--cutoff-at", "2026-12-17T23:59:00+05:30",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(tmp_path / "panel-repeat.json"),
+    ]) == 0
+    repeat = json.loads((tmp_path / "panel-repeat.json").read_text(encoding="utf-8"))
+    assert repeat["already_imported_return_rows"] == 4
+    assert repeat["already_imported_cash_rows"] == 2
+    assert repeat["return_rows_imported"] == 0
+    assert repeat["cash_rows_imported"] == 0
+    assert repeat["return_rows_total"] == 4
+    assert repeat["cash_rows_total"] == 2
+
+
+def test_ingest_pit_return_panel_rejects_missing_instrument_session_without_writes(tmp_path):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:returns", "historical_return_panel")
+    _register_backtest_source(store, "fixture:cash", "cash_rate")
+    _register_backtest_source(store, "fixture:return-calendar", "exchange_calendar")
+    store.close()
+    instrument_ids = (uuid4(), uuid4())
+    ids_file, returns_file, cash_file, calendar_file = _write_return_panel_fixture_files(tmp_path, instrument_ids)
+    lines = returns_file.read_text(encoding="utf-8").splitlines()
+    returns_file.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+    output = tmp_path / "rejected-panel.json"
+    rc = main([
+        "ingest-pit-return-panel",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--instrument-ids-file", str(ids_file),
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:return-calendar",
+        "--calendar-grade", "verified_official",
+        "--returns-csv", str(returns_file),
+        "--cash-returns-csv", str(cash_file),
+        "--return-source-id", "fixture:returns",
+        "--cash-source-id", "fixture:cash",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--cutoff-at", "2026-12-17T23:59:00+05:30",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 2
+    assert not output.exists()
+    store = PersistentPITStore(store_dir)
+    try:
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type IN ('daily_return_observation','daily_cash_return')"
+        ).fetchone()[0] == 0
+        assert store.con.execute("SELECT COUNT(*) FROM fact_source_files").fetchone()[0] == 0
+    finally:
+        store.close()
+
+
+
+def test_ingest_nifty_500_tri_requires_complete_official_calendar_and_stores_daily_returns(tmp_path):
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:nifty-tri", "benchmark_tri")
+    _register_backtest_source(store, "fixture:benchmark-calendar", "exchange_calendar")
+    store.close()
+
+    calendar_file = tmp_path / "sessions.csv"
+    calendar_file.write_text(
+        chr(10).join(["session_date", "2026-12-15", "2026-12-16", "2026-12-17"]) + chr(10),
+        encoding="utf-8",
+    )
+    benchmark_file = tmp_path / "nifty500-tri.csv"
+    benchmark_file.write_text(
+        "session_date,benchmark_level,previous_session_date,previous_benchmark_level,"
+        "public_available_at,vendor_available_at,source_ref\n"
+        "2026-12-16,100.00,2026-12-15,99.00,2026-12-16T18:00:00+05:30,"
+        "2026-12-16T18:01:00+05:30,nse-indices:tri:2026-12-16\n"
+        "2026-12-17,101.00,2026-12-16,100.00,2026-12-17T18:00:00+05:30,"
+        "2026-12-17T18:01:00+05:30,nse-indices:tri:2026-12-17\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "nifty-tri-import.json"
+    rc = main([
+        "ingest-benchmark-returns",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--benchmark-kind", "nifty_500_tri",
+        "--benchmark-csv", str(benchmark_file),
+        "--source-id", "fixture:nifty-tri",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:benchmark-calendar",
+        "--calendar-grade", "verified_official",
+        "--cutoff-at", "2026-12-17T23:59:00+05:30",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["benchmark_id"] == "NIFTY_500_TRI"
+    assert report["benchmark_kind"] == "nifty_500_tri"
+    assert report["observation_count"] == 2
+    assert report["calendar_grade"] == "verified_official"
+    assert len(report["revision_ids"]) == 2
+    assert report["observations"][0]["simple_return"] == str((Decimal("100") / Decimal("99")) - 1)
+    assert report["observations"][1]["simple_return"] == "0.01"
+
+    store = PersistentPITStore(store_dir)
+    try:
+        first = store.query_at(
+            "NIFTY_500_TRI|2026-12-16",
+            "benchmark_return_observation",
+            knowledge_cutoff=datetime(2026, 12, 19, tzinfo=timezone.utc),
+            effective_at=datetime(2026, 12, 16, tzinfo=timezone(timedelta(hours=5, minutes=30))),
+            mode=__import__("quant_next.truth.pit_model", fromlist=["TemporalMode"]).TemporalMode.SYSTEM_REPLAY,
+        )
+        assert first is not None
+        assert first.payload["simple_return"] == str((Decimal("100") / Decimal("99")) - 1)
+        assert first.payload["benchmark_id"] == "NIFTY_500_TRI"
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='benchmark_return_observation'"
+        ).fetchone()[0] == 2
+    finally:
+        store.close()
+
+
+def test_ingest_benchmark_returns_rejects_missing_exchange_session(tmp_path):
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:nifty-tri", "benchmark_tri")
+    _register_backtest_source(store, "fixture:benchmark-calendar", "exchange_calendar")
+    store.close()
+    calendar_file = tmp_path / "sessions.csv"
+    calendar_file.write_text(
+        chr(10).join(["session_date", "2026-12-15", "2026-12-16", "2026-12-17"]) + chr(10),
+        encoding="utf-8",
+    )
+    benchmark_file = tmp_path / "nifty500-tri-incomplete.csv"
+    benchmark_file.write_text(
+        "session_date,benchmark_level,previous_session_date,previous_benchmark_level,"
+        "public_available_at,vendor_available_at,source_ref\\n"
+        "2026-12-16,100.00,2026-12-15,99.00,2026-12-16T18:00:00+05:30,"
+        "2026-12-16T18:01:00+05:30,nse-indices:tri:2026-12-16\\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "missing-session.json"
+    rc = main([
+        "ingest-benchmark-returns",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--benchmark-kind", "nifty_500_tri",
+        "--benchmark-csv", str(benchmark_file),
+        "--source-id", "fixture:nifty-tri",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:benchmark-calendar",
+        "--calendar-grade", "verified_official",
+        "--cutoff-at", "2026-12-17T23:59:00+05:30",
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 2
+    assert not output.exists()
+    store = PersistentPITStore(store_dir)
+    try:
+        assert store.con.execute(
+            "SELECT COUNT(*) FROM pit_revisions WHERE record_type='benchmark_return_observation'"
+        ).fetchone()[0] == 0
+        assert store.con.execute("SELECT COUNT(*) FROM fact_source_files").fetchone()[0] == 0
+    finally:
+        store.close()
+
+
+def test_enrich_pit_market_input_attaches_return_panel_and_both_benchmarks_with_provenance(tmp_path):
+    from uuid import uuid4
+
+    store_dir = tmp_path / "pit"
+    instrument_id, decision_time, _, _, _ = _prepare_market_input_enrichment_store(store_dir)
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:enrich-return-panel", "historical_return_panel")
+    _register_backtest_source(store, "fixture:enrich-cash-rate", "cash_rate")
+    _register_backtest_source(store, "fixture:enrich-calendar", "exchange_calendar")
+    _register_backtest_source(store, "fixture:enrich-nifty-tri", "benchmark_tri")
+    _register_backtest_source(store, "fixture:enrich-investable-benchmark", "universe_benchmark")
+    store.close()
+
+    calendar_file = tmp_path / "official-sessions.csv"
+    calendar_file.write_text(
+        chr(10).join(["session_date", "2026-12-15", "2026-12-16", "2026-12-17"]) + chr(10),
+        encoding="utf-8",
+    )
+
+    instrument_ids_file = tmp_path / "instrument-ids.csv"
+    instrument_ids_file.write_text(
+        chr(10).join(["instrument_id", str(instrument_id)]) + chr(10),
+        encoding="utf-8",
+    )
+    returns_file = tmp_path / "asset-returns.csv"
+    returns_file.write_text(
+        "session_date,instrument_id,simple_return,public_available_at,vendor_available_at,source_ref\n"
+        f"2026-12-16,{instrument_id},0.02,2026-12-16T14:00:00+05:30,2026-12-16T14:01:00+05:30,asset:return:16\n"
+        f"2026-12-17,{instrument_id},0.03,2026-12-17T14:00:00+05:30,2026-12-17T14:01:00+05:30,asset:return:17\n",
+        encoding="utf-8",
+    )
+    cash_file = tmp_path / "cash-returns.csv"
+    cash_file.write_text(
+        "session_date,cash_return,public_available_at,vendor_available_at,source_ref\n"
+        "2026-12-16,0.0001,2026-12-16T14:00:00+05:30,2026-12-16T14:01:00+05:30,cash:16\n"
+        "2026-12-17,0.0001,2026-12-17T14:00:00+05:30,2026-12-17T14:01:00+05:30,cash:17\n",
+        encoding="utf-8",
+    )
+    return_panel_file = tmp_path / "return-panel.json"
+    assert main([
+        "ingest-pit-return-panel",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--instrument-ids-file", str(instrument_ids_file),
+        "--returns-csv", str(returns_file),
+        "--cash-returns-csv", str(cash_file),
+        "--return-source-id", "fixture:enrich-return-panel",
+        "--cash-source-id", "fixture:enrich-cash-rate",
+        "--start-date", "2026-12-16",
+        "--end-date", "2026-12-17",
+        "--calendar-sessions-csv", str(calendar_file),
+        "--calendar-source-id", "fixture:enrich-calendar",
+        "--calendar-grade", "verified_official",
+        "--cutoff-at", decision_time.isoformat(),
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(return_panel_file),
+    ]) == 0
+
+    benchmark_files = [
+        (
+            "nifty_500_tri",
+            "fixture:enrich-nifty-tri",
+            "nifty-tri.csv",
+            "100.00",
+            "99.00",
+            "101.00",
+            "100.00",
+        ),
+        (
+            "investable_universe",
+            "fixture:enrich-investable-benchmark",
+            "investable.csv",
+            "50.50",
+            "50.00",
+            "51.00",
+            "50.50",
+        ),
+    ]
+    for kind, source_id, filename, first_level, first_previous, second_level, second_previous in benchmark_files:
+        benchmark_file = tmp_path / filename
+        benchmark_file.write_text(
+            "session_date,benchmark_level,previous_session_date,previous_benchmark_level,"
+            "public_available_at,vendor_available_at,source_ref\n"
+            f"2026-12-16,{first_level},2026-12-15,{first_previous},"
+            "2026-12-16T15:00:00+05:30,2026-12-16T15:01:00+05:30,benchmark:16\n"
+            f"2026-12-17,{second_level},2026-12-16,{second_previous},"
+            "2026-12-17T15:00:00+05:30,2026-12-17T15:01:00+05:30,benchmark:17\n",
+            encoding="utf-8",
+        )
+        assert main([
+            "ingest-benchmark-returns",
+            "--store-dir", str(store_dir),
+            "--exchange", "NSE",
+            "--benchmark-kind", kind,
+            "--benchmark-csv", str(benchmark_file),
+            "--source-id", source_id,
+            "--start-date", "2026-12-16",
+            "--end-date", "2026-12-17",
+            "--calendar-sessions-csv", str(calendar_file),
+            "--calendar-source-id", "fixture:enrich-calendar",
+            "--calendar-grade", "verified_official",
+            "--cutoff-at", "2026-12-17T23:59:00+05:30",
+            "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+            "--use", "backtest",
+            "--confirm-authorized-use",
+            "--output", str(tmp_path / f"{kind}-import.json"),
+        ]) == 0
+
+    market_input = tmp_path / "market-input.json"
+    market_input.write_text(json.dumps({
+        "schema_version": 1,
+        "operation": "paper_session_market_inputs",
+        "exchange": "NSE",
+        "paper_cycle": {
+            "exchange": "NSE",
+            "as_of": decision_time.isoformat(),
+            "quotes": [{
+                "security_id": str(instrument_id),
+                "symbol": "ENRICHTEST",
+                "exchange": "NSE",
+            }],
+        },
+        "backtest_metadata": {},
+    }), encoding="utf-8")
+    enriched_path = tmp_path / "market-input-enriched.json"
+
+    assert main([
+        "enrich-pit-market-input",
+        "--store-dir", str(store_dir),
+        "--market-input", str(market_input),
+        "--return-panel-json", str(return_panel_file),
+        "--permission-cutoff", "2026-12-18T17:00:00+05:30",
+        "--use", "backtest",
+        "--nifty-500-tri-source-id", "fixture:enrich-nifty-tri",
+        "--investable-universe-source-id", "fixture:enrich-investable-benchmark",
+        "--output", str(enriched_path),
+    ]) == 0
+
+    enriched = json.loads(enriched_path.read_text(encoding="utf-8"))
+    assert enriched["paper_cycle"]["return_panel"]["snapshot_id"] == json.loads(
+        return_panel_file.read_text(encoding="utf-8")
+    )["return_panel"]["snapshot_id"]
+    assert enriched["backtest_metadata"]["nifty_500_tri_source_ref"] == "benchmark:17"
+    assert enriched["backtest_metadata"]["investable_universe_source_ref"] == "benchmark:17"
+    assert enriched["backtest_metadata"]["pit_enrichment"]["status"] == "ENRICHED_REQUIRES_TAX_AND_COVERAGE_REVIEW"
+    provenance = enriched["backtest_metadata"]["pit_enrichment"]
+    assert len(provenance["benchmark_revision_ids"]) == 2
+    assert provenance["return_panel"]["observation_count"] == 2
+    assert len(provenance["permission_revision_ids"]) >= 7
+    assert len(provenance["source_ids"]) >= 7
+    assert len(provenance["source_hashes"]) >= 7

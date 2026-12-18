@@ -177,33 +177,87 @@ class NSEBhavcopyProvider(MarketDataProvider):
         return obs, errs, internal
     @staticmethod
     def _parse_udiff(text, trade_date, prov):
-        obs, errs, internal = [], [], None
+        obs, errs = [], []
         reader = csv.DictReader(io.StringIO(text))
+        header_names = {
+            str(name).strip().upper()
+            for name in (reader.fieldnames or [])
+            if name is not None
+        }
+        official_udiff = bool(
+            header_names.intersection({
+                "TCKRSYMB", "OPNPRIC", "HGHPRIC", "LWPRIC",
+                "CLSPRIC", "TTLTRADGVOL", "TTLTRFVAL",
+            })
+        )
+        # The exchange UDiFF schema has a per-row TradDt. Do not silently
+        # substitute the requested filename/session date if that source field
+        # is absent or malformed. The small legacy alias fixture schema used
+        # by older callers has no TradDt and remains supported separately.
+        if official_udiff and "TRADDT" not in header_names:
+            errs.append(ParseErrorRecord(
+                row_number=1,
+                category="invalid_internal_date",
+                detail="NSE UDiFF file is missing the required TradDt column",
+                raw_row=None,
+            ))
+            return [], errs, None
+
+        observed_dates = set()
         for idx, row in enumerate(reader, start=2):
             raw_line = ",".join(str(v) for v in row.values() if v is not None)
-            symbol = (row.get("TckrSymb") or row.get("SYMBOL") or row.get("SECURITY") or "").strip()
-            seg = (row.get("SctySrs") or row.get("SERIES") or row.get("SEGMENT") or row.get("Sgmt") or "").strip().upper()
+            normalized = {
+                str(key).strip().upper(): (value or "").strip()
+                for key, value in row.items()
+                if key is not None
+            }
+            symbol = (
+                normalized.get("TCKRSYMB")
+                or normalized.get("SYMBOL")
+                or normalized.get("SECURITY")
+                or ""
+            )
+            seg = (
+                normalized.get("SCTYSRS")
+                or normalized.get("SERIES")
+                or normalized.get("SEGMENT")
+                or normalized.get("SGMT")
+                or ""
+            ).upper()
             if not symbol:
-                errs.append(ParseErrorRecord(idx, "missing_field", "missing symbol", raw_line)); continue
-            row_date = _parse_internal_date(row.get("TradDt"))
-            if row_date is not None and internal is None: internal = row_date
-            isin, istatus = _isin_status(row.get("ISIN"))
+                errs.append(ParseErrorRecord(idx, "missing_field", "missing symbol", raw_line))
+                continue
+
+            raw_date = normalized.get("TRADDT")
+            row_date = _parse_internal_date(raw_date)
+            if official_udiff and row_date is None:
+                errs.append(ParseErrorRecord(
+                    row_number=idx,
+                    category="invalid_internal_date",
+                    detail=f"NSE UDiFF row has a missing or invalid TradDt: {raw_date!r}",
+                    raw_row=raw_line,
+                ))
+                continue
+            if row_date is not None:
+                observed_dates.add(row_date)
+
+            isin, istatus = _isin_status(normalized.get("ISIN"))
             if istatus == "invalid":
-                errs.append(ParseErrorRecord(idx, "invalid_isin", f"invalid ISIN {row.get('ISIN')!r}", raw_line, severity="warning"))
+                errs.append(ParseErrorRecord(idx, "invalid_isin", f"invalid ISIN {normalized.get('ISIN')!r}", raw_line, severity="warning"))
             try:
-                o=_req_decimal(row.get("OpnPric") or row.get("OPEN_PRICE") or row.get("OPEN"),"OpnPric")
-                h=_req_decimal(row.get("HghPric") or row.get("HIGH_PRICE") or row.get("HIGH"),"HghPric")
-                l=_req_decimal(row.get("LwPric") or row.get("LOW_PRICE") or row.get("LOW"),"LwPric")
-                c=_req_decimal(row.get("ClsPric") or row.get("CLOSE_PRICE") or row.get("CLOSE"),"ClsPric")
-                vol=_req_int(row.get("TtlTradgVol") or row.get("TOTAL_TRADED_QTY") or row.get("TOTTRDQTY"),"TtlTradgVol")
-                to=_req_decimal(row.get("TtlTrfVal") or row.get("TOTAL_TRADED_VAL") or row.get("TOTTRDVAL"),"TtlTrfVal")
+                o=_req_decimal(normalized.get("OPNPRIC") or normalized.get("OPEN_PRICE") or normalized.get("OPEN"),"OpnPric")
+                h=_req_decimal(normalized.get("HGHPRIC") or normalized.get("HIGH_PRICE") or normalized.get("HIGH"),"HghPric")
+                l=_req_decimal(normalized.get("LWPRIC") or normalized.get("LOW_PRICE") or normalized.get("LOW"),"LwPric")
+                c=_req_decimal(normalized.get("CLSPRIC") or normalized.get("CLOSE_PRICE") or normalized.get("CLOSE"),"ClsPric")
+                vol=_req_int(normalized.get("TTLTRADGVOL") or normalized.get("TOTAL_TRADED_QTY") or normalized.get("TOTTRDQTY"),"TtlTradgVol")
+                to=_req_decimal(normalized.get("TTLTRFVAL") or normalized.get("TOTAL_TRADED_VAL") or normalized.get("TOTTRDVAL"),"TtlTrfVal")
             except ValueError as e:
                 errs.append(ParseErrorRecord(idx, "invalid_numeric", str(e), raw_line)); continue
-            last = _opt_decimal(row.get("LastPric") or row.get("LAST_PRICE") or row.get("LAST"))
-            prev_close = _opt_decimal(row.get("PrvsClsgPric") or row.get("PREV_CLOSE") or row.get("PREVCLOSE"))
-            trades = _opt_int(row.get("TtlNbOfTxsExctd") or row.get("TOTAL_TRADES") or row.get("NO_OF_TRADES"))
-            delivery_qty = _opt_int(row.get("DlvryQty") or row.get("DELIV_QTY"))
-            delivery_pct = _opt_decimal(row.get("DlvryPct") or row.get("DELIV_PER"))
+            last = _opt_decimal(normalized.get("LASTPRIC") or normalized.get("LAST_PRICE") or normalized.get("LAST"))
+            prev_close = _opt_decimal(normalized.get("PRVSCLSGPRIC") or normalized.get("PREV_CLOSE") or normalized.get("PREVCLOSE"))
+            trades = _opt_int(normalized.get("TTLNBOFTXSEXCTD") or normalized.get("TOTAL_TRADES") or normalized.get("NO_OF_TRADES"))
+            delivery_qty = _opt_int(normalized.get("DLVRYQTY") or normalized.get("DELIV_QTY"))
+            delivery_pct = _opt_decimal(normalized.get("DLVRYPCT") or normalized.get("DLVRYPRCT") or normalized.get("DELIV_PER"))
             try:
                 validate_cash_equity_ohlcv(
                     open_price=o, high_price=h, low_price=l, close_price=c,
@@ -219,4 +273,13 @@ class NSEBhavcopyProvider(MarketDataProvider):
                 last=last, prev_close=prev_close, volume=vol, turnover=to,
                 trades=trades, series=seg or "EQ", provenance=prov,
                 delivery_qty=delivery_qty, delivery_pct=delivery_pct))
+
+        internal = next(iter(observed_dates)) if len(observed_dates) == 1 else None
+        if len(observed_dates) > 1:
+            errs.append(ParseErrorRecord(
+                row_number=0,
+                category="mixed_internal_dates",
+                detail=f"NSE UDiFF file contains multiple internal trade dates: {sorted(observed_dates)}",
+                raw_row=None,
+            ))
         return obs, errs, internal

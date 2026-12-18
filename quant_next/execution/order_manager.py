@@ -371,7 +371,34 @@ class OrderManager:
     def get_order(self, order_id: UUID):
         """Get current order state."""
         return self.event_store.get_order_state(order_id)
-    
+
+    def get_order_limit_price(self, order_id: UUID) -> Optional[Decimal]:
+        """Recover an order's original limit price from immutable event history.
+
+        OrderState is a derived projection and does not carry the limit price.
+        The OrderCreatedEvent is authoritative and remains available after
+        rebuilding an OrderManager over the same recovered event store.
+        """
+        if not isinstance(order_id, UUID):
+            raise TypeError("order_id must be a canonical UUID")
+        created_events = [
+            event
+            for event in self.event_store.get_events_for_order(order_id)
+            if isinstance(event, OrderCreatedEvent)
+        ]
+        if len(created_events) != 1:
+            return None
+        created = created_events[0]
+        if created.order_type != OrderType.LIMIT:
+            return None
+        if (
+            not isinstance(created.price, Decimal)
+            or not created.price.is_finite()
+            or created.price <= 0
+        ):
+            return None
+        return created.price
+
     def get_active_orders(self, security_id: Optional[UUID] = None):
         """Get all active orders, optionally filtered by security."""
         orders = self.event_store.get_active_orders()

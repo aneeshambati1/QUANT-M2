@@ -326,8 +326,19 @@ class PITSecurityMaster:
         normalized_isin = normalize_isin(isin) if isin else None
         if isin and normalized_isin is None:
             raise ValueError(f"invalid ISIN checksum: {isin}")
-        if instrument_id is None and normalized_isin:
-            instrument_id = instrument_id_for(ex, normalized_isin)
+        expected_instrument_id = (
+            instrument_id_for(ex, normalized_isin) if normalized_isin else None
+        )
+        if instrument_id is None and expected_instrument_id is not None:
+            instrument_id = expected_instrument_id
+        elif (
+            instrument_id is not None
+            and expected_instrument_id is not None
+            and instrument_id.strip().lower() != expected_instrument_id.lower()
+        ):
+            raise ValueError(
+                "instrument_id does not match the canonical exchange+ISIN identity"
+            )
         if not instrument_id or not instrument_id.strip():
             raise ValueError("instrument_id or checksum-valid ISIN is required")
         if issuer_id is not None and not issuer_id.strip():

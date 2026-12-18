@@ -39,29 +39,94 @@ _REQUIRED_GATES = (
     "source_coverage_audit_passed",
     "sealed_holdout_reserved",
 )
+_REQUIRED_DATASET_TYPES = {
+    "raw_eod_ohlcv": "eod_ohlcv",
+    "corporate_actions": "corporate_actions",
+    "historical_quotes": "historical_quotes",
+    "return_panel": "historical_return_panel",
+    "cash_returns": "cash_rate",
+    "volume_adv": "derived_volume_adv",
+    "market_restrictions": "market_restrictions",
+    "sectors": "sector_classification",
+    "nifty_500_tri": "benchmark_tri",
+    "investable_universe_benchmark": "universe_benchmark",
+    "broker_fee_schedule": "broker_fee_schedule",
+    "tax_policy_schedule": "tax_policy_schedule",
+}
+_REQUIRED_REFERENCE_TYPES = {
+    "calendar": "exchange_calendar",
+    "historical_universe": "historical_universe",
+}
+_REQUIRED_EXECUTION_TYPES = {
+    "round_trip_cost_source_id": "round_trip_cost_assumptions",
+    "duration_distribution_source_id": "duration_model_calibration",
+    "ood_calibration_source_id": "ood_calibration_data",
+}
 
 
-def _aware_datetime(value: Any) -> bool:
+def _parse_aware_datetime(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value.strip():
-        return False
+        return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
-        return False
-    return parsed.tzinfo is not None and parsed.utcoffset() is not None
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed
+
+
+def _aware_datetime(value: Any) -> bool:
+    return _parse_aware_datetime(value) is not None
+
+
+def _resolve_repo_path(raw_path: Any, root: Path, label: str) -> Path:
+    """Resolve a manifest-relative path without accepting symlink components."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ValueError(f"{label} path is missing")
+    relative = Path(raw_path)
+    if relative.is_absolute() or any(part in {"..", "."} for part in relative.parts):
+        raise ValueError(f"{label} path escapes --repo-root or is not canonical")
+    cursor = root
+    for part in relative.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError(f"{label} path contains a symlink: {cursor}")
+    resolved = cursor.resolve(strict=False)
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"{label} path escapes --repo-root") from exc
+    return resolved
 
 
 def _sha256_path(path: Path, root: Path) -> str:
+    """Hash a regular file or directory tree; reject symlinks and special files."""
+    if path.is_symlink():
+        raise ValueError(f"artifact contains a symlink and cannot be audited safely: {path}")
     digest = hashlib.sha256()
-    files = (path,) if path.is_file() else tuple(sorted(p for p in path.rglob("*") if p.is_file()))
+    if path.is_file():
+        files = (path,)
+    elif path.is_dir():
+        entries = tuple(sorted(path.rglob("*")))
+        for entry in entries:
+            if entry.is_symlink():
+                raise ValueError(f"artifact contains a symlink and cannot be audited safely: {entry}")
+            if not (entry.is_file() or entry.is_dir()):
+                raise ValueError(f"artifact contains a non-regular filesystem entry: {entry}")
+        files = tuple(entry for entry in entries if entry.is_file())
+    else:
+        raise ValueError(f"artifact is not a regular file or directory: {path}")
+    if not files:
+        raise ValueError(f"artifact is empty: {path}")
     for item in files:
+        if item.is_symlink():
+            raise ValueError(f"artifact contains a symlink and cannot be audited safely: {item}")
         resolved_item = item.resolve()
         try:
             resolved_item.relative_to(root)
         except ValueError as exc:
             raise ValueError(f"artifact contains a path outside --repo-root: {item}") from exc
-        if item.is_symlink():
-            raise ValueError(f"artifact contains a symlink and cannot be audited safely: {item}")
         if path.is_dir():
             relative = item.relative_to(path).as_posix().encode("utf-8")
             digest.update(len(relative).to_bytes(8, "big"))
@@ -74,16 +139,28 @@ def _sha256_path(path: Path, root: Path) -> str:
 
 def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, Any]:
     """Return a deterministic structural audit; never grant data permission."""
-    manifest_path = manifest_path.resolve()
     root = repo_root.resolve()
-    blockers: list[str] = []
-    warnings: list[str] = []
-    artifacts: list[dict[str, Any]] = []
-
+    raw_manifest_path = Path(manifest_path).expanduser()
+    if not raw_manifest_path.is_absolute():
+        raw_manifest_path = root / raw_manifest_path
+    lexical_manifest_path = raw_manifest_path.absolute()
+    try:
+        lexical_manifest_path.relative_to(root)
+    except ValueError:
+        raise ValueError("manifest must be located inside --repo-root")
+    cursor = root
+    for part in lexical_manifest_path.relative_to(root).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError(f"manifest path contains a symlink: {cursor}")
+    manifest_path = lexical_manifest_path.resolve()
     try:
         manifest_path.relative_to(root)
     except ValueError:
         raise ValueError("manifest must be located inside --repo-root")
+    blockers: list[str] = []
+    warnings: list[str] = []
+    artifacts: list[dict[str, Any]] = []
     if not manifest_path.is_file():
         raise ValueError(f"intake manifest does not exist: {manifest_path}")
     try:
@@ -114,6 +191,9 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
             blockers.append("experiment.end_date must be later than start_date")
     except (KeyError, TypeError, ValueError):
         blockers.append("experiment dates must be valid YYYY-MM-DD values")
+    permission_evaluation_at = _parse_aware_datetime(experiment.get("permission_evaluation_at"))
+    if permission_evaluation_at is None:
+        blockers.append("experiment.permission_evaluation_at must be timezone-aware ISO-8601")
 
     calendar = payload.get("calendar")
     if not isinstance(calendar, dict):
@@ -137,6 +217,8 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
     for key in ("source_id", "path"):
         if not isinstance(universe.get(key), str) or not universe[key].strip() or universe[key] == "REQUIRED":
             blockers.append(f"historical_universe.{key} is missing")
+    if not isinstance(universe.get("sha256"), str) or not _SHA256.fullmatch(universe.get("sha256")):
+        blockers.append("historical_universe.sha256 must be a lowercase SHA-256 digest")
     for key in ("delisted_included", "listing_delisting_effective_dates_verified"):
         if universe.get(key) is not True:
             blockers.append(f"historical_universe.{key} is not verified")
@@ -144,6 +226,7 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
 
     permissions = payload.get("source_permissions")
     approved_source_ids: set[str] = set()
+    approved_source_types: dict[str, set[str]] = {}
     if not isinstance(permissions, list) or not permissions:
         blockers.append("at least one reviewed source permission record is required")
         permissions = []
@@ -173,23 +256,55 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
                 blockers.append(f"{prefix}.{key} must be timezone-aware ISO-8601")
         if permission.get("valid_to") is not None and not _aware_datetime(permission.get("valid_to")):
             blockers.append(f"{prefix}.valid_to must be null or timezone-aware ISO-8601")
+        reviewed_at_dt = _parse_aware_datetime(permission.get("reviewed_at"))
+        valid_from_dt = _parse_aware_datetime(permission.get("valid_from"))
+        valid_to_dt = _parse_aware_datetime(permission.get("valid_to")) if permission.get("valid_to") is not None else None
+        if valid_from_dt is not None and valid_to_dt is not None and valid_to_dt < valid_from_dt:
+            blockers.append(f"{prefix}.valid_to must not precede valid_from")
+        if permission_evaluation_at is not None:
+            if valid_from_dt is not None and valid_from_dt > permission_evaluation_at:
+                blockers.append(f"{prefix}.valid_from is after experiment.permission_evaluation_at")
+            if valid_to_dt is not None and valid_to_dt < permission_evaluation_at:
+                blockers.append(f"{prefix}.valid_to precedes experiment.permission_evaluation_at")
+            if reviewed_at_dt is not None and reviewed_at_dt > permission_evaluation_at:
+                blockers.append(f"{prefix}.reviewed_at is after experiment.permission_evaluation_at")
         if (
             isinstance(permission.get("source_id"), str)
             and permission.get("source_id").strip()
             and permission.get("permission_status") in {"research_only", "paper_allowed", "production_allowed"}
             and isinstance(uses, list)
             and "backtest" in uses
+            and isinstance(data_types, list)
+            and data_types
+            and all(isinstance(item, str) and item.strip() for item in data_types)
             and isinstance(digest, str)
             and _SHA256.fullmatch(digest)
-            and _aware_datetime(permission.get("reviewed_at"))
-            and _aware_datetime(permission.get("valid_from"))
+            and reviewed_at_dt is not None
+            and valid_from_dt is not None
+            and permission_evaluation_at is not None
+            and reviewed_at_dt <= permission_evaluation_at
+            and valid_from_dt <= permission_evaluation_at
+            and (permission.get("valid_to") is None or (
+                valid_to_dt is not None and valid_to_dt >= permission_evaluation_at
+            ))
         ):
             approved_source_ids.add(permission["source_id"])
+            approved_source_types.setdefault(permission["source_id"], set()).update(
+                item.strip() for item in data_types
+                if isinstance(item, str) and item.strip()
+            )
 
-    if calendar.get("source_id") not in approved_source_ids:
-        blockers.append("calendar.source_id has no reviewed backtest permission record")
-    if universe.get("source_id") not in approved_source_ids:
-        blockers.append("historical_universe.source_id has no reviewed backtest permission record")
+    for section_name, required_type in _REQUIRED_REFERENCE_TYPES.items():
+        section = calendar if section_name == "calendar" else universe
+        source_id = section.get("source_id")
+        if source_id not in approved_source_ids:
+            blockers.append(f"{section_name}.source_id has no reviewed backtest permission record")
+        elif required_type not in approved_source_types.get(source_id, set()):
+            blockers.append(
+                f"{section_name}.source_id permission does not cover data type {required_type!r}"
+            )
+        if section.get("data_type") != required_type:
+            blockers.append(f"{section_name}.data_type must be {required_type!r}")
 
     datasets = payload.get("datasets")
     if not isinstance(datasets, dict):
@@ -203,12 +318,23 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
         if record.get("status") not in {"VERIFIED", "PRESENT_REVIEWED"}:
             blockers.append(f"datasets.{name}.status must be VERIFIED or PRESENT_REVIEWED")
         source_id = record.get("source_id")
+        required_type = _REQUIRED_DATASET_TYPES[name]
+        if record.get("data_type") != required_type:
+            blockers.append(f"datasets.{name}.data_type must be {required_type!r}")
         if not isinstance(source_id, str) or not source_id.strip() or source_id == "REQUIRED":
             blockers.append(f"datasets.{name}.source_id is missing")
         elif source_id not in approved_source_ids:
             blockers.append(f"datasets.{name}.source_id has no reviewed backtest permission record")
+        elif required_type not in approved_source_types.get(source_id, set()):
+            blockers.append(
+                f"datasets.{name}.source_id permission does not cover data type {required_type!r}"
+            )
+        if not isinstance(record.get("sha256"), str) or not _SHA256.fullmatch(record.get("sha256")):
+            blockers.append(f"datasets.{name}.sha256 must be a lowercase SHA-256 digest")
         _audit_artifact(record.get("path"), record.get("sha256"), f"datasets.{name}", root, blockers, artifacts)
         if name == "raw_eod_ohlcv":
+            if not isinstance(record.get("manifest_sha256"), str) or not _SHA256.fullmatch(record.get("manifest_sha256")):
+                blockers.append("datasets.raw_eod_ohlcv.manifest_sha256 must be a lowercase SHA-256 digest")
             _audit_artifact(record.get("manifest"), record.get("manifest_sha256"), "datasets.raw_eod_ohlcv.manifest", root, blockers, artifacts)
         if name == "historical_quotes" and record.get("best_bid_offer_and_size_verified") is not True:
             blockers.append("historical quote best-bid/offer and displayed size are not verified")
@@ -221,6 +347,14 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
         value = assumptions.get(key)
         if not isinstance(value, str) or not value.strip() or value == "REQUIRED":
             blockers.append(f"execution_assumptions.{key} is missing")
+        elif key in _REQUIRED_EXECUTION_TYPES:
+            required_type = _REQUIRED_EXECUTION_TYPES[key]
+            if value not in approved_source_ids:
+                blockers.append(f"execution_assumptions.{key} has no reviewed backtest permission record")
+            elif required_type not in approved_source_types.get(value, set()):
+                blockers.append(
+                    f"execution_assumptions.{key} permission does not cover data type {required_type!r}"
+                )
 
     prereg = payload.get("pre_registration")
     if not isinstance(prereg, dict):
@@ -272,11 +406,10 @@ def _audit_artifact(
     if not isinstance(raw_path, str) or not raw_path.strip():
         blockers.append(f"{label} path is missing")
         return
-    candidate = (root / raw_path).resolve()
     try:
-        candidate.relative_to(root)
-    except ValueError:
-        blockers.append(f"{label} path escapes --repo-root")
+        candidate = _resolve_repo_path(raw_path, root, label)
+    except ValueError as exc:
+        blockers.append(str(exc))
         return
     if not candidate.exists():
         blockers.append(f"{label} artifact does not exist: {raw_path}")
@@ -285,7 +418,11 @@ def _audit_artifact(
     if not files:
         blockers.append(f"{label} artifact is empty: {raw_path}")
         return
-    digest = _sha256_path(candidate, root)
+    try:
+        digest = _sha256_path(candidate, root)
+    except (OSError, ValueError) as exc:
+        blockers.append(f"{label} artifact failed integrity/path audit: {exc}")
+        return
     if declared_sha is not None:
         if not isinstance(declared_sha, str) or not _SHA256.fullmatch(declared_sha):
             blockers.append(f"{label} declared SHA-256 is malformed")
