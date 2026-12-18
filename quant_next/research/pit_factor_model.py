@@ -1,0 +1,409 @@
+"""Point-in-time, sector-aware multi-factor cross-sectional research ranking.
+
+Research-only: produces factor exposures and ranks from immutable PIT feature
+revisions. It does not estimate expected returns, infer probabilities,
+authorize allocations, or promote a strategy.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
+from types import MappingProxyType
+from typing import Mapping, Sequence
+from uuid import UUID
+
+from quant_next.truth.pit_feature_store import PITFeatureValue
+from quant_next.truth.pit_model import TemporalMode
+
+_ZERO = Decimal("0")
+_ONE = Decimal("1")
+_ROBUST_NORMAL_SCALE = Decimal("0.6744897501960817")
+_DEFAULT_CLIP = Decimal("3")
+_SHA256_LENGTH = 64
+
+
+def _aware(name: str, value: datetime) -> None:
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
+
+
+def _sha256(value: object) -> str:
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _median(values: Sequence[Decimal]) -> Decimal:
+    ordered = sorted(values)
+    if not ordered:
+        raise ValueError("median requires at least one value")
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / Decimal("2")
+
+
+@dataclass(frozen=True)
+class FactorFeatureSpec:
+    name: str
+    direction: int = 1
+    weight: Decimal = Decimal("1")
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("factor feature name must be non-empty")
+        if isinstance(self.direction, bool) or self.direction not in (-1, 1):
+            raise ValueError("factor feature direction must be -1 or 1")
+        if not isinstance(self.weight, Decimal) or not self.weight.is_finite() or self.weight <= 0:
+            raise ValueError("factor feature weight must be a positive finite Decimal")
+
+
+@dataclass(frozen=True)
+class FactorGroupSpec:
+    name: str
+    weight: Decimal
+    features: tuple[FactorFeatureSpec, ...]
+    minimum_features: int = 1
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("factor group name must be non-empty")
+        if not isinstance(self.weight, Decimal) or not self.weight.is_finite() or self.weight <= 0:
+            raise ValueError("factor group weight must be a positive finite Decimal")
+        if not isinstance(self.features, tuple) or not self.features:
+            raise ValueError("factor group features must be a non-empty tuple")
+        if any(not isinstance(item, FactorFeatureSpec) for item in self.features):
+            raise TypeError("factor group features must contain FactorFeatureSpec values")
+        names = [item.name for item in self.features]
+        if len(names) != len(set(names)):
+            raise ValueError("factor feature names must be unique inside a group")
+        if isinstance(self.minimum_features, bool) or not isinstance(self.minimum_features, int) or not 1 <= self.minimum_features <= len(self.features):
+            raise ValueError("minimum_features must be between one and the feature count")
+
+
+def default_factor_groups() -> tuple[FactorGroupSpec, ...]:
+    """Transparent starting factors; weights are not optimized on returns."""
+    return (
+        FactorGroupSpec("momentum", Decimal("1"), (
+            FactorFeatureSpec("momentum_12_1", 1, Decimal("1")),
+            FactorFeatureSpec("price_vs_sma_50", 1, Decimal("0.5")),
+        )),
+        FactorGroupSpec("short_term_reversal", Decimal("1"), (
+            FactorFeatureSpec("short_term_reversal_1m", 1),
+        )),
+        FactorGroupSpec("quality", Decimal("1"), (
+            FactorFeatureSpec("return_on_equity", 1),
+            FactorFeatureSpec("return_on_invested_capital", 1),
+            FactorFeatureSpec("accruals_ratio", -1),
+        ), minimum_features=2),
+        FactorGroupSpec("value", Decimal("1"), (
+            FactorFeatureSpec("earnings_yield", 1),
+            FactorFeatureSpec("book_to_price", 1),
+        )),
+        FactorGroupSpec("low_volatility", Decimal("1"), (
+            FactorFeatureSpec("realized_volatility_63", -1),
+        )),
+    )
+
+
+@dataclass(frozen=True)
+class PITFactorObservation:
+    instrument_id: UUID
+    symbol: str
+    sector: str
+    features: Mapping[str, PITFeatureValue]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.instrument_id, UUID):
+            raise TypeError("instrument_id must be a UUID")
+        if not isinstance(self.symbol, str) or not self.symbol.strip():
+            raise ValueError("symbol must be non-empty")
+        if not isinstance(self.sector, str) or not self.sector.strip():
+            raise ValueError("sector must be non-empty; use UNCLASSIFIED explicitly")
+        if not isinstance(self.features, Mapping) or not self.features:
+            raise ValueError("features must be a non-empty mapping")
+        copied: dict[str, PITFeatureValue] = {}
+        for name, value in self.features.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("feature mapping keys must be non-empty strings")
+            if not isinstance(value, PITFeatureValue):
+                raise TypeError(f"feature {name} must be a PITFeatureValue")
+            if name != value.feature_name:
+                raise ValueError("feature mapping key must match PITFeatureValue.feature_name")
+            if value.instrument_id != self.instrument_id:
+                raise ValueError("feature instrument_id does not match its observation")
+            if not value.feature_version or not value.input_snapshot_id:
+                raise ValueError("PIT feature version and input snapshot are required")
+            if not isinstance(value.revision_id, str) or len(value.revision_id) != _SHA256_LENGTH:
+                raise ValueError("PIT feature revision_id must be a SHA-256 identifier")
+            if not isinstance(value.source_hash, str) or len(value.source_hash) != _SHA256_LENGTH or any(c not in "0123456789abcdef" for c in value.source_hash):
+                raise ValueError("PIT feature source_hash must be lowercase SHA-256")
+            copied[name] = value
+        if len({v.feature_version for v in copied.values()}) != 1 or len({v.input_snapshot_id for v in copied.values()}) != 1:
+            raise ValueError("all features for a security must share one version and input snapshot")
+        object.__setattr__(self, "features", MappingProxyType(copied))
+
+
+@dataclass(frozen=True)
+class PITFactorConfig:
+    groups: tuple[FactorGroupSpec, ...] = field(default_factory=default_factor_groups)
+    neutralization: str = "sector"
+    minimum_cross_section: int = 20
+    minimum_sector_members: int = 5
+    minimum_active_groups: int = 2
+    minimum_feature_coverage: Decimal = Decimal("0.60")
+    robust_z_clip: Decimal = _DEFAULT_CLIP
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.groups, tuple) or not self.groups or any(not isinstance(g, FactorGroupSpec) for g in self.groups):
+            raise TypeError("groups must be a non-empty tuple of FactorGroupSpec values")
+        group_names = [g.name for g in self.groups]
+        if len(group_names) != len(set(group_names)):
+            raise ValueError("factor group names must be unique")
+        feature_names = [f.name for g in self.groups for f in g.features]
+        if len(feature_names) != len(set(feature_names)):
+            raise ValueError("a PIT feature may belong to only one factor group")
+        if self.neutralization not in {"sector", "global"}:
+            raise ValueError("neutralization must be 'sector' or 'global'")
+        for name, value in (("minimum_cross_section", self.minimum_cross_section), ("minimum_sector_members", self.minimum_sector_members), ("minimum_active_groups", self.minimum_active_groups)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+                raise ValueError(f"{name} must be an integer of at least 2")
+        if self.minimum_active_groups > len(self.groups):
+            raise ValueError("minimum_active_groups cannot exceed the number of factor groups")
+        if not isinstance(self.minimum_feature_coverage, Decimal) or not self.minimum_feature_coverage.is_finite() or not _ZERO < self.minimum_feature_coverage <= _ONE:
+            raise ValueError("minimum_feature_coverage must be in (0, 1]")
+        if not isinstance(self.robust_z_clip, Decimal) or not self.robust_z_clip.is_finite() or self.robust_z_clip <= 0:
+            raise ValueError("robust_z_clip must be a positive finite Decimal")
+
+
+@dataclass(frozen=True)
+class PITFactorScore:
+    instrument_id: UUID
+    symbol: str
+    sector: str
+    rank: int
+    percentile: Decimal
+    composite_score: Decimal
+    group_scores: tuple[tuple[str, Decimal], ...]
+    active_group_count: int
+    source_revision_ids: tuple[str, ...]
+    input_snapshot_id: str
+    allocation_eligible: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True)
+class PITFactorReport:
+    effective_cutoff: datetime
+    knowledge_cutoff: datetime
+    temporal_mode: str
+    neutralization: str
+    input_observation_count: int
+    scored_observation_count: int
+    active_groups: tuple[str, ...]
+    inactive_group_reasons: tuple[tuple[str, str], ...]
+    active_features: tuple[str, ...]
+    excluded_feature_reasons: tuple[tuple[str, str], ...]
+    input_snapshot_sha256: str
+    allocation_eligible: bool = field(default=False, init=False)
+    profitability_validated: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True)
+class PITFactorResearchResult:
+    scores: tuple[PITFactorScore, ...]
+    report: PITFactorReport
+
+
+class PITFactorInputRejected(ValueError):
+    """PIT factor input cannot be safely used at the requested cutoff."""
+
+
+class PITCrossSectionalFactorRanker:
+    """Robust, sector-neutral factor ranking over immutable PIT revisions.
+
+    The scorer uses median/MAD standardization and bounded z-scores. It never
+    forward-fills, backfills, or imputes missing values. Small sector cohorts
+    remain unscored rather than silently falling back to global values.
+    """
+
+    def __init__(self, config: PITFactorConfig | None = None) -> None:
+        self.config = config or PITFactorConfig()
+
+    def rank(self, observations: Sequence[PITFactorObservation], *, effective_cutoff: datetime, knowledge_cutoff: datetime, mode: TemporalMode) -> PITFactorResearchResult:
+        _aware("effective_cutoff", effective_cutoff)
+        _aware("knowledge_cutoff", knowledge_cutoff)
+        if not isinstance(mode, TemporalMode):
+            raise TypeError("mode must explicitly be a TemporalMode")
+        rows = tuple(observations)
+        if not rows or any(not isinstance(row, PITFactorObservation) for row in rows):
+            raise PITFactorInputRejected("observations must contain PITFactorObservation values")
+        if len(rows) < self.config.minimum_cross_section:
+            raise PITFactorInputRejected(f"cross-section has {len(rows)} rows; requires {self.config.minimum_cross_section}")
+        ids = [row.instrument_id for row in rows]
+        symbols = [row.symbol.strip().upper() for row in rows]
+        if len(ids) != len(set(ids)) or len(symbols) != len(set(symbols)):
+            raise PITFactorInputRejected("duplicate instrument IDs or symbols are not allowed")
+        self._validate_feature_clocks(rows, effective_cutoff, knowledge_cutoff, mode)
+        snapshot = self._snapshot_digest(rows, effective_cutoff, knowledge_cutoff, mode)
+
+        by_id = {row.instrument_id: row for row in rows}
+        group_scores_by_id: dict[UUID, dict[str, Decimal]] = {row.instrument_id: {} for row in rows}
+        active_features: list[str] = []
+        excluded_reasons: list[tuple[str, str]] = []
+        active_groups: list[str] = []
+        inactive_groups: list[tuple[str, str]] = []
+
+        for group in self.config.groups:
+            feature_z: dict[str, dict[UUID, Decimal]] = {}
+            for feature in group.features:
+                values = {row.instrument_id: row.features[feature.name].value for row in rows if feature.name in row.features}
+                coverage = Decimal(len(values)) / Decimal(len(rows))
+                if len(values) < self.config.minimum_cross_section:
+                    excluded_reasons.append((feature.name, "insufficient_cross_section"))
+                    continue
+                if coverage < self.config.minimum_feature_coverage:
+                    excluded_reasons.append((feature.name, "coverage_below_minimum"))
+                    continue
+                z_scores = self._standardize(values, by_id, feature.direction)
+                if len(z_scores) < self.config.minimum_cross_section:
+                    excluded_reasons.append((feature.name, "insufficient_neutralization_cohort_size"))
+                    continue
+                feature_z[feature.name] = z_scores
+                active_features.append(feature.name)
+
+            if len(feature_z) < group.minimum_features:
+                inactive_groups.append((group.name, "insufficient_active_features"))
+                continue
+            group_members = 0
+            for row in rows:
+                available = [(feature, feature_z[feature.name][row.instrument_id]) for feature in group.features if feature.name in feature_z and row.instrument_id in feature_z[feature.name]]
+                if len(available) < group.minimum_features:
+                    continue
+                total_weight = sum((feature.weight for feature, _ in available), _ZERO)
+                group_score = sum((feature.weight * score for feature, score in available), _ZERO) / total_weight
+                group_scores_by_id[row.instrument_id][group.name] = group_score
+                group_members += 1
+            if group_members < self.config.minimum_cross_section:
+                inactive_groups.append((group.name, "insufficient_neutralized_members"))
+                for row in rows:
+                    group_scores_by_id[row.instrument_id].pop(group.name, None)
+                continue
+            active_groups.append(group.name)
+
+        if len(active_groups) < self.config.minimum_active_groups:
+            raise PITFactorInputRejected(f"not enough active factor groups: {len(active_groups)} active, {self.config.minimum_active_groups} required")
+
+        group_specs = {group.name: group for group in self.config.groups}
+        scored: list[tuple[PITFactorObservation, Decimal, dict[str, Decimal]]] = []
+        for row in rows:
+            values = group_scores_by_id[row.instrument_id]
+            if len(values) < self.config.minimum_active_groups:
+                continue
+            total_weight = sum((group_specs[name].weight for name in values), _ZERO)
+            composite = sum((group_specs[name].weight * score for name, score in values.items()), _ZERO) / total_weight
+            scored.append((row, composite, dict(values)))
+        if len(scored) < self.config.minimum_cross_section:
+            raise PITFactorInputRejected(f"only {len(scored)} securities have enough factor coverage; requires {self.config.minimum_cross_section}")
+
+        ordered = sorted(scored, key=lambda item: (-item[1], item[0].instrument_id.hex))
+        count = len(ordered)
+        output: list[PITFactorScore] = []
+        for index, (row, composite, group_values) in enumerate(ordered, start=1):
+            percentile = Decimal(count - index) / Decimal(count - 1) if count > 1 else _ONE
+            revisions = tuple(sorted(value.revision_id for value in row.features.values() if value.feature_name in active_features))
+            snapshot_id = next(iter(row.features.values())).input_snapshot_id
+            output.append(PITFactorScore(row.instrument_id, row.symbol, row.sector, index, percentile, composite, tuple(sorted(group_values.items())), len(group_values), revisions, snapshot_id))
+
+        report = PITFactorReport(
+            effective_cutoff=effective_cutoff,
+            knowledge_cutoff=knowledge_cutoff,
+            temporal_mode=mode.value,
+            neutralization=self.config.neutralization,
+            input_observation_count=len(rows),
+            scored_observation_count=len(output),
+            active_groups=tuple(active_groups),
+            inactive_group_reasons=tuple(inactive_groups),
+            active_features=tuple(sorted(set(active_features))),
+            excluded_feature_reasons=tuple(sorted(excluded_reasons)),
+            input_snapshot_sha256=snapshot,
+        )
+        return PITFactorResearchResult(tuple(output), report)
+
+    def _validate_feature_clocks(self, rows, effective_cutoff, knowledge_cutoff, mode):
+        for row in rows:
+            for name, feature in row.features.items():
+                _aware(f"{row.symbol}.{name}.effective_at", feature.effective_at)
+                _aware(f"{row.symbol}.{name}.system_ingested_at", feature.system_ingested_at)
+                if feature.effective_at > effective_cutoff:
+                    raise PITFactorInputRejected(f"{row.symbol}.{name} is effective after the decision cutoff")
+                if feature.availability_uncertain:
+                    raise PITFactorInputRejected(f"{row.symbol}.{name} has uncertain availability")
+                if mode is TemporalMode.HISTORICAL_PUBLIC:
+                    if feature.public_available_at is None:
+                        raise PITFactorInputRejected(f"{row.symbol}.{name} lacks public availability evidence")
+                    _aware(f"{row.symbol}.{name}.public_available_at", feature.public_available_at)
+                    if feature.public_available_at > knowledge_cutoff:
+                        raise PITFactorInputRejected(f"{row.symbol}.{name} was not public by the knowledge cutoff")
+                elif mode is TemporalMode.SYSTEM_REPLAY:
+                    if feature.system_ingested_at > knowledge_cutoff:
+                        raise PITFactorInputRejected(f"{row.symbol}.{name} was not ingested by the system cutoff")
+                else:
+                    raise TypeError("unsupported PIT temporal mode")
+
+    def _standardize(self, values: Mapping[UUID, Decimal], rows_by_id: Mapping[UUID, PITFactorObservation], direction: int) -> dict[UUID, Decimal]:
+        cohorts: dict[str, dict[UUID, Decimal]] = {}
+        for instrument_id, value in values.items():
+            sector = rows_by_id[instrument_id].sector if self.config.neutralization == "sector" else "__ALL__"
+            cohorts.setdefault(sector, {})[instrument_id] = value
+        output: dict[UUID, Decimal] = {}
+        for members in cohorts.values():
+            if self.config.neutralization == "sector" and len(members) < self.config.minimum_sector_members:
+                continue
+            center = _median(tuple(members.values()))
+            mad = _median(tuple(abs(value - center) for value in members.values()))
+            if mad > _ZERO:
+                scale = mad / _ROBUST_NORMAL_SCALE
+                for instrument_id, value in members.items():
+                    z = (value - center) / scale * Decimal(direction)
+                    output[instrument_id] = max(-self.config.robust_z_clip, min(self.config.robust_z_clip, z))
+                continue
+            unique = sorted(set(members.values()))
+            if len(unique) == 1:
+                output.update({instrument_id: _ZERO for instrument_id in members})
+                continue
+            rank_score = {value: Decimal(i) / Decimal(len(unique) - 1) * Decimal("2") - _ONE for i, value in enumerate(unique)}
+            for instrument_id, value in members.items():
+                output[instrument_id] = rank_score[value] * Decimal(direction)
+        return output
+
+    @staticmethod
+    def _snapshot_digest(rows, effective_cutoff, knowledge_cutoff, mode) -> str:
+        payload = {
+            "effective_cutoff": effective_cutoff.isoformat(),
+            "knowledge_cutoff": knowledge_cutoff.isoformat(),
+            "mode": mode.value,
+            "observations": [
+                {
+                    "instrument_id": str(row.instrument_id),
+                    "symbol": row.symbol,
+                    "sector": row.sector,
+                    "features": {
+                        name: {
+                            "value": str(value.value),
+                            "unit": value.unit,
+                            "feature_version": value.feature_version,
+                            "input_snapshot_id": value.input_snapshot_id,
+                            "revision_id": value.revision_id,
+                            "source_hash": value.source_hash,
+                            "effective_at": value.effective_at.isoformat(),
+                            "public_available_at": value.public_available_at.isoformat() if value.public_available_at else None,
+                            "system_ingested_at": value.system_ingested_at.isoformat(),
+                            "availability_uncertain": value.availability_uncertain,
+                        }
+                        for name, value in sorted(row.features.items())
+                    },
+                }
+                for row in sorted(rows, key=lambda item: item.instrument_id.hex)
+            ],
+        }
+        return _sha256(payload)
