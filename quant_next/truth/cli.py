@@ -2219,10 +2219,74 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
             source_ids.update({security_revision.source_id, issuer_revision.source_id})
             source_hashes.update({security_revision.source_hash, issuer_revision.source_hash})
 
+        return_panel_provenance = None
+        if args.return_panel_json is not None:
+            if not args.return_panel_json.is_file():
+                raise ValueError(f"return-panel JSON does not exist: {args.return_panel_json}")
+            panel_raw = args.return_panel_json.read_bytes()
+            try:
+                panel_doc = json.loads(panel_raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError("return-panel JSON must be valid UTF-8 JSON") from exc
+            if (
+                not isinstance(panel_doc, dict)
+                or type(panel_doc.get("schema_version")) is not int
+                or panel_doc.get("schema_version") != 1
+                or panel_doc.get("operation") != "pit_historical_return_panel"
+                or not isinstance(panel_doc.get("return_panel"), dict)
+            ):
+                raise ValueError("return-panel file must be schema_version 1 pit_historical_return_panel")
+            from quant_next.bot.input_bundle import _parse_panel, PaperBundleError
+            try:
+                panel = _parse_panel(panel_doc["return_panel"])
+            except PaperBundleError as exc:
+                raise ValueError(f"return-panel failed canonical PIT schema validation: {exc}") from exc
+            if panel.cutoff_at != decision_cutoff:
+                raise ValueError("return-panel cutoff_at must exactly match paper_cycle.as_of")
+            expected_ids = {item[1] for item in parsed_ids}
+            if set(panel.instrument_ids) != expected_ids:
+                raise ValueError("return-panel instrument universe must exactly match the session quote universe")
+            return_source_id = panel_doc.get("return_source_id")
+            cash_source_id = panel_doc.get("cash_source_id")
+            return_hash = panel_doc.get("return_file_sha256")
+            cash_hash = panel_doc.get("cash_file_sha256")
+            if not isinstance(return_source_id, str) or not return_source_id:
+                raise ValueError("return-panel source ID is missing")
+            if not isinstance(cash_source_id, str) or not cash_source_id:
+                raise ValueError("cash-return source ID is missing")
+            if not isinstance(return_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", return_hash):
+                raise ValueError("return-panel source hash must be lowercase SHA-256")
+            if not isinstance(cash_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", cash_hash):
+                raise ValueError("cash-return source hash must be lowercase SHA-256")
+            return_permission = authorize(return_source_id, "historical_return_panel")
+            cash_permission = authorize(cash_source_id, "cash_rate")
+            permission_revision_ids.update({
+                return_permission.revision_id,
+                cash_permission.revision_id,
+            })
+            source_ids.update({return_source_id, cash_source_id})
+            source_hashes.update({return_hash, cash_hash})
+            enriched_cycle["return_panel"] = panel_doc["return_panel"]
+            return_panel_provenance = {
+                "snapshot_id": str(panel.snapshot_id),
+                "cutoff_at": panel.cutoff_at.isoformat(),
+                "provenance_ref": panel.provenance_ref,
+                "return_source_id": return_source_id,
+                "cash_source_id": cash_source_id,
+                "return_file_sha256": return_hash,
+                "cash_file_sha256": cash_hash,
+                "return_revision_ids": panel_doc.get("return_revision_ids", []),
+                "cash_revision_ids": panel_doc.get("cash_revision_ids", []),
+                "observation_count": len(panel.observations),
+                "instrument_count": len(panel.instrument_ids),
+            }
+
         enriched = dict(document)
         enriched_cycle = dict(paper_cycle)
         enriched_cycle["quotes"] = enriched_quotes
         enriched_cycle["sectors"] = sectors
+        if return_panel_provenance is not None:
+            enriched_cycle["return_panel"] = panel_doc["return_panel"]
         enriched["paper_cycle"] = enriched_cycle
         prior_metadata = document.get("backtest_metadata", {})
         if not isinstance(prior_metadata, dict):
@@ -2239,12 +2303,17 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
                 "quote_revision_ids": quote_revision_ids,
                 "restriction_revision_ids": restriction_revision_ids,
                 "sector_revision_ids": sector_revision_ids,
+                "return_panel": return_panel_provenance,
                 "permission_revision_ids": sorted(permission_revision_ids),
                 "source_ids": sorted(source_ids),
                 "source_hashes": sorted(source_hashes),
                 "restriction_snapshot_count": len(restriction_revision_ids),
                 "sector_classification_count": len(sector_revision_ids),
-                "status": "ENRICHED_REQUIRES_QUOTES_RETURN_PANEL_BENCHMARK_TAX_AND_COVERAGE_REVIEW",
+                "status": (
+                    "ENRICHED_REQUIRES_BENCHMARK_TAX_AND_COVERAGE_REVIEW"
+                    if return_panel_provenance is not None
+                    else "ENRICHED_REQUIRES_RETURN_PANEL_BENCHMARK_TAX_AND_COVERAGE_REVIEW"
+                ),
             },
         }
         # This is an intermediate market-input stage: forecasts and the
@@ -2294,6 +2363,7 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
             "quote_count": len(quote_revision_ids),
             "restriction_count": len(restriction_revision_ids),
             "sector_count": len(sector_revision_ids),
+            "return_panel_attached": return_panel_provenance is not None,
             "permission_revision_count": len(permission_revision_ids),
         })
         return 0
