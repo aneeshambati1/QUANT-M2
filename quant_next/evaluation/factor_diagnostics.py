@@ -8,13 +8,18 @@ eligibility.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import math
+import os
 import re
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Sequence
 from uuid import UUID
 
@@ -381,6 +386,170 @@ class PITFactorDiagnosticsEvaluator:
             })),
         )
         return PITFactorDiagnosticsResult(tuple(diagnostics), report)
+
+
+
+def _json_decimal(value: object, label: str) -> Decimal:
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be encoded as a decimal string")
+    try:
+        parsed = Decimal(value)
+    except InvalidOperation as exc:
+        raise ValueError(f"{label} must be a valid decimal string") from exc
+    if not parsed.is_finite():
+        raise ValueError(f"{label} must be finite")
+    return parsed
+
+
+def _parse_sample(raw: object, index: int) -> PITFactorEvaluationSample:
+    if not isinstance(raw, dict):
+        raise ValueError(f"samples[{index}] must be a JSON object")
+    required = {
+        "instrument_id", "decision_session", "label_start_session",
+        "label_end_session", "horizon_sessions", "factor_score",
+        "realized_return", "benchmark_return", "sector",
+        "input_snapshot_sha256", "source_revision_ids",
+    }
+    missing = sorted(required - set(raw))
+    extra = sorted(set(raw) - required)
+    if missing or extra:
+        raise ValueError(
+            f"samples[{index}] keys mismatch; missing={missing}, extra={extra}"
+        )
+    revisions = raw["source_revision_ids"]
+    if not isinstance(revisions, list):
+        raise ValueError(f"samples[{index}].source_revision_ids must be an array")
+    try:
+        return PITFactorEvaluationSample(
+            instrument_id=UUID(raw["instrument_id"]),
+            decision_session=date.fromisoformat(raw["decision_session"]),
+            label_start_session=date.fromisoformat(raw["label_start_session"]),
+            label_end_session=date.fromisoformat(raw["label_end_session"]),
+            horizon_sessions=raw["horizon_sessions"],
+            factor_score=_json_decimal(raw["factor_score"], f"samples[{index}].factor_score"),
+            realized_return=_json_decimal(raw["realized_return"], f"samples[{index}].realized_return"),
+            benchmark_return=_json_decimal(raw["benchmark_return"], f"samples[{index}].benchmark_return"),
+            sector=raw["sector"],
+            input_snapshot_sha256=raw["input_snapshot_sha256"],
+            source_revision_ids=tuple(revisions),
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"samples[{index}] is invalid: {exc}") from exc
+
+
+def _result_payload(result: PITFactorDiagnosticsResult) -> dict:
+    report = result.report
+    return {
+        "schema_version": 1,
+        "report": {
+            "evaluation_start": report.evaluation_start.isoformat(),
+            "evaluation_end": report.evaluation_end.isoformat(),
+            "horizon_sessions": report.horizon_sessions,
+            "sample_count": report.sample_count,
+            "sessions_seen": report.sessions_seen,
+            "sessions_used": report.sessions_used,
+            "sessions_excluded_small_cross_section": report.sessions_excluded_small_cross_section,
+            "mean_rank_ic": str(report.mean_rank_ic) if report.mean_rank_ic is not None else None,
+            "median_rank_ic": str(report.median_rank_ic) if report.median_rank_ic is not None else None,
+            "positive_rank_ic_fraction": str(report.positive_rank_ic_fraction) if report.positive_rank_ic_fraction is not None else None,
+            "mean_sector_neutral_rank_ic": str(report.mean_sector_neutral_rank_ic) if report.mean_sector_neutral_rank_ic is not None else None,
+            "mean_top_bucket_return": str(report.mean_top_bucket_return),
+            "mean_bottom_bucket_return": str(report.mean_bottom_bucket_return),
+            "mean_top_bucket_active_return": str(report.mean_top_bucket_active_return),
+            "mean_bottom_bucket_active_return": str(report.mean_bottom_bucket_active_return),
+            "mean_long_short_spread": str(report.mean_long_short_spread),
+            "mean_top_bucket_jaccard_churn": str(report.mean_top_bucket_jaccard_churn) if report.mean_top_bucket_jaccard_churn is not None else None,
+            "input_snapshot_sha256": report.input_snapshot_sha256,
+            "source_revision_ids": list(report.source_revision_ids),
+            "allocation_eligible": report.allocation_eligible,
+            "profitability_validated": report.profitability_validated,
+        },
+        "sessions": [
+            {
+                "decision_session": item.decision_session.isoformat(),
+                "cross_section_count": item.cross_section_count,
+                "rank_ic": str(item.rank_ic) if item.rank_ic is not None else None,
+                "sector_neutral_rank_ic": str(item.sector_neutral_rank_ic) if item.sector_neutral_rank_ic is not None else None,
+                "top_bucket_count": item.top_bucket_count,
+                "bottom_bucket_count": item.bottom_bucket_count,
+                "top_bucket_return": str(item.top_bucket_return),
+                "bottom_bucket_return": str(item.bottom_bucket_return),
+                "top_bucket_active_return": str(item.top_bucket_active_return),
+                "bottom_bucket_active_return": str(item.bottom_bucket_active_return),
+                "long_short_spread": str(item.long_short_spread),
+                "top_bucket_jaccard_churn": str(item.top_bucket_jaccard_churn) if item.top_bucket_jaccard_churn is not None else None,
+            }
+            for item in result.sessions
+        ],
+    }
+
+
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_name, path)
+    except Exception:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Calculate PIT factor rank-IC, bucket and turnover diagnostics."
+    )
+    parser.add_argument("--input", required=True, type=Path, help="JSON file with a samples array")
+    parser.add_argument("--output", required=True, type=Path, help="Atomic JSON report output path")
+    parser.add_argument("--top-bucket-fraction", default="0.20")
+    parser.add_argument("--minimum-cross-section", type=int, default=20)
+    parser.add_argument("--minimum-sector-members", type=int, default=5)
+    parser.add_argument("--minimum-sessions", type=int, default=5)
+    args = parser.parse_args(argv)
+
+    try:
+        payload = json.loads(args.input.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or set(payload) != {"schema_version", "samples"}:
+            raise ValueError("input must contain exactly schema_version and samples")
+        if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
+            raise ValueError("unsupported factor diagnostics input schema_version")
+        if not isinstance(payload["samples"], list):
+            raise ValueError("samples must be a JSON array")
+        samples = tuple(_parse_sample(item, index) for index, item in enumerate(payload["samples"]))
+        config = PITFactorDiagnosticsConfig(
+            top_bucket_fraction=_json_decimal(args.top_bucket_fraction, "top_bucket_fraction"),
+            minimum_cross_section=args.minimum_cross_section,
+            minimum_sector_members=args.minimum_sector_members,
+            minimum_sessions=args.minimum_sessions,
+        )
+        result = PITFactorDiagnosticsEvaluator(config).evaluate(samples)
+        _write_json_atomic(args.output, _result_payload(result))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        print(f"factor diagnostics failed: {exc}", file=sys.stderr)
+        return 2
+
+    print(json.dumps({
+        "status": "completed",
+        "output": str(args.output),
+        "sessions_used": result.report.sessions_used,
+        "sample_count": result.report.sample_count,
+        "allocation_eligible": False,
+        "profitability_validated": False,
+    }, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
 
     @staticmethod
     def _validate_non_overlapping_labels(
