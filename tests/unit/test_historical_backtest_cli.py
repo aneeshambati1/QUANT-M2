@@ -688,3 +688,32 @@ def test_historical_bundle_rejects_invalid_discovery_source_provenance(
 
     with pytest.raises(HistoricalBacktestBundleError, match=message):
         load_historical_backtest_bundle(path)
+
+
+
+def test_historical_bundle_rejects_boolean_strategy_schema_version(tmp_path):
+    data = _document()
+    routing = _strategy_routing(
+        date(2025, 1, 10), "trending_up", ("momentum_cross_sectional",)
+    )
+    routing["schema_version"] = True
+    data["sessions"][0]["backtest_metadata"]["strategy_routing"] = routing
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(HistoricalBacktestBundleError, match="schema_version must be integer 1"):
+        load_historical_backtest_bundle(path)
+
+
+def test_historical_bundle_rejects_boolean_discovery_confidence(tmp_path):
+    data = _document()
+    routing = _strategy_routing(
+        date(2025, 1, 10), "trending_up", ("momentum_cross_sectional",)
+    )
+    routing["discovery_signals"][0]["confidence_score"] = True
+    data["sessions"][0]["backtest_metadata"]["strategy_routing"] = routing
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(HistoricalBacktestBundleError, match="confidence_score must be a JSON number"):
+        load_historical_backtest_bundle(path)
