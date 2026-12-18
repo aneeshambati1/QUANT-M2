@@ -33,9 +33,9 @@ logger = logging.getLogger(__name__)
 
 
 class MomentumFamily(DiscoveryFamily):
-    LOOKBACK_DAYS = 252
-    SKIP_DAYS = 21
-    MIN_VALID_OBS = 200
+    LOOKBACK_SESSIONS = 252
+    SKIP_SESSIONS = 21
+    MIN_VALID_OBS = LOOKBACK_SESSIONS + 1
     LIQUIDITY_FLOOR = Decimal("5000000")
     IPO_SEASONING_DAYS = 120
     CONSISTENCY_THRESHOLD = 0.5
@@ -93,20 +93,24 @@ class MomentumFamily(DiscoveryFamily):
         scores: Dict[str, float] = {}
         for sym in sorted(universe):
             series = adj_prices.get(sym, [])
-            cutoff_end = as_of - timedelta(days=self.SKIP_DAYS)
-            cutoff_start = as_of - timedelta(days=self.LOOKBACK_DAYS + self.SKIP_DAYS)
-            window = ordered_asof_prices(series, as_of=as_of, start=cutoff_start, end=cutoff_end)
+            window = ordered_asof_prices(series, as_of=as_of)
             if len(window) < self.MIN_VALID_OBS:
                 continue
-            ret = float((window[-1][1] - window[0][1]) / window[0][1])
+            # The 12-1 return is measured from t-252 sessions to t-21
+            # sessions. Use the dated observations, not calendar-day slicing.
+            momentum_history = window[:-self.SKIP_SESSIONS]
+            if len(momentum_history) < 2:
+                continue
+            ret = float((momentum_history[-1][1] - momentum_history[0][1]) / momentum_history[0][1])
             # This is a long-only momentum family. A cross-section of losers
             # must not turn its least-bad name into a momentum buy.
-            # Trend consistency: fraction of positive-return months
+            # Trend consistency uses the 11 non-overlapping one-month returns
+            # across the same 12-1 measurement window.
             monthly_returns = []
-            for i in range(12):
-                idx = len(window) - 1 - i * 21
-                if idx >= 21:
-                    mr = float((window[idx][1] - window[idx - 21][1]) / window[idx - 21][1])
+            for i in range(11):
+                idx = len(momentum_history) - 1 - i * self.SKIP_SESSIONS
+                if idx >= self.SKIP_SESSIONS:
+                    mr = float((momentum_history[idx][1] - momentum_history[idx - self.SKIP_SESSIONS][1]) / momentum_history[idx - self.SKIP_SESSIONS][1])
                     monthly_returns.append(mr)
             consistency = sum(1 for r in monthly_returns if r > 0) / max(len(monthly_returns), 1)
             if ret <= 0:
