@@ -13,14 +13,14 @@ import json
 import os
 import sys
 from datetime import date, datetime, timezone, time as dt_time
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 import csv
 import re
 import hashlib
 import math
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from quant_next.truth.canonical_pipeline import CanonicalHistoricalPipeline
@@ -43,6 +43,7 @@ from quant_next.evaluation.pit_feature_forecast_builder import (
 )
 from quant_next.discovery.forecast import DurationDistribution, ForecastDataGrade
 from quant_next.truth.pit_feature_store import PITFeatureStore
+from quant_next.portfolio.scenario_generation import HistoricalReturnObservation, PITHistoricalReturnPanel
 from quant_next.truth.pit_model import PITRevision, TemporalMode, make_revision_id
 from quant_next.paper.market_restrictions import parse_normalized_market_restrictions_csv_by_session
 from quant_next.truth.historical_coverage import (
@@ -273,6 +274,25 @@ def _parser() -> argparse.ArgumentParser:
     quote_ingest.add_argument("--license-tag", default="OPERATOR_SUPPLIED_HISTORICAL_QUOTES")
     quote_ingest.add_argument("--confirm-authorized-use", action="store_true")
     quote_ingest.add_argument("--output", type=Path)
+
+    return_panel_ingest = commands.add_parser(
+        "ingest-pit-return-panel",
+        help="ingest a complete, permission-gated aligned return grid plus a separate cash-return series",
+    )
+    return_panel_ingest.add_argument("--store-dir", type=Path, required=True)
+    return_panel_ingest.add_argument("--instrument-ids-file", type=Path, required=True)
+    return_panel_ingest.add_argument("--returns-csv", type=Path, required=True)
+    return_panel_ingest.add_argument("--cash-returns-csv", type=Path, required=True)
+    return_panel_ingest.add_argument("--return-source-id", required=True)
+    return_panel_ingest.add_argument("--cash-source-id", required=True)
+    return_panel_ingest.add_argument("--start-date", type=_iso_date, required=True)
+    return_panel_ingest.add_argument("--end-date", type=_iso_date, required=True)
+    return_panel_ingest.add_argument("--cutoff-at", type=_iso_datetime, required=True)
+    return_panel_ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    return_panel_ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                                     default=SourceUse.BACKTEST.value)
+    return_panel_ingest.add_argument("--confirm-authorized-use", action="store_true")
+    return_panel_ingest.add_argument("--output", type=Path, required=True)
 
     enrich_market_input = commands.add_parser(
         "enrich-pit-market-input",
