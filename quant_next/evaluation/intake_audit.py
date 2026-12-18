@@ -249,6 +249,9 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
             and permission.get("permission_status") in {"research_only", "paper_allowed", "production_allowed"}
             and isinstance(uses, list)
             and "backtest" in uses
+            and isinstance(data_types, list)
+            and data_types
+            and all(isinstance(item, str) and item.strip() for item in data_types)
             and isinstance(digest, str)
             and _SHA256.fullmatch(digest)
             and _aware_datetime(permission.get("reviewed_at"))
