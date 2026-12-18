@@ -337,4 +337,4 @@ def test_permission_valid_to_must_not_precede_valid_from(tmp_path):
     report = audit_experiment_intake(manifest, tmp_path)
     assert report["status"] == "BLOCKED"
     assert any("valid_from is after" in item for item in report["blockers"])
-    assert any("valid_to precedes" in item for item in report["blockers"])
+    assert any("valid_to must not precede valid_from" in item for item in report["blockers"])
