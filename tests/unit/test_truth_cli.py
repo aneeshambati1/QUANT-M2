@@ -504,6 +504,57 @@ def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys)
 
 
 
+def test_ingest_security_master_cli_requires_permission_and_imports_effective_dated_rows(tmp_path):
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:security-master", "security_master")
+    store.close()
+
+    csv_file = tmp_path / "security-master.csv"
+    csv_file.write_text(
+        "exchange,symbol,instrument_id,series,effective_from,listing_date,delisting_date,"
+        "issuer_id,public_available_at,availability_uncertain\n"
+        "NSE,ACTIVE,00000000-0000-0000-0000-000000000001,EQ,2020-01-01,2020-01-01,,,"
+        "2024-12-20T09:00:00+05:30,false\n"
+        "NSE,DELISTED,00000000-0000-0000-0000-000000000002,EQ,2020-01-01,2020-01-01,"
+        "2024-12-01,,2024-12-20T09:00:00+05:30,false\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "import.json"
+    rc = main([
+        "ingest-security-master",
+        "--store-dir", str(store_dir),
+        "--security-master-csv", str(csv_file),
+        "--source-id", "fixture:security-master",
+        "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+        "--use", "backtest",
+        "--confirm-authorized-use",
+        "--output", str(output),
+    ])
+    assert rc == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["operation"] == "pit_security_master_import"
+    assert report["rows_imported"] == 2
+    assert report["nse_rows"] == 2
+    assert report["availability_uncertain_rows"] == 0
+    assert len(report["archive_file_sha256"]) == 64
+    assert len(report["security_revision_ids"]) == 2
+
+    store = PersistentPITStore(store_dir)
+    try:
+        master = PITSecurityMaster(store)
+        active = master.list_securities(
+            "NSE",
+            datetime(2025, 1, 10, 15, 30, tzinfo=timezone.utc),
+            date(2025, 1, 10),
+            allowed_series={"EQ"},
+        )
+        assert len(active) == 1
+        assert active[0].symbol == "ACTIVE"
+    finally:
+        store.close()
+
+
 def test_export_pit_universe_cli_uses_pit_security_master_and_permissions(tmp_path):
     from datetime import time
     from uuid import uuid4

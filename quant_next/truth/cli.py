@@ -197,6 +197,21 @@ def _parser() -> argparse.ArgumentParser:
                         help="CSV with trade_date,public_available_at; archived and linked by SHA-256")
     ingest.add_argument("--output", type=Path)
 
+    master_ingest = commands.add_parser(
+        "ingest-security-master",
+        help="append dated issuer/instrument security-master rows from a source-authorized CSV",
+    )
+    master_ingest.add_argument("--store-dir", type=Path, required=True)
+    master_ingest.add_argument("--security-master-csv", type=Path, required=True)
+    master_ingest.add_argument("--source-id", required=True)
+    master_ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    master_ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                               default=SourceUse.BACKTEST.value)
+    master_ingest.add_argument("--license-tag", default="OPERATOR_SUPPLIED_REQUIRES_REVIEW")
+    master_ingest.add_argument("--confirm-authorized-use", action="store_true",
+                               help="attest entitlement to use the supplied security-master file; this does not grant rights")
+    master_ingest.add_argument("--output", type=Path)
+
     ca_ingest = commands.add_parser(
         "ingest-corporate-actions",
         help="append source-attributed corporate-action revisions from an operator-supplied JSON file",
@@ -2266,6 +2281,197 @@ def _ingest_local(args: argparse.Namespace) -> int:
         store.close()
 
 
+def _ingest_security_master(args: argparse.Namespace) -> int:
+    """Append a fully validated local PIT security-master CSV after permission review."""
+    if not args.confirm_authorized_use:
+        raise ValueError(
+            "security-master import requires --confirm-authorized-use; "
+            "the flag records operator attestation but does not validate licence terms"
+        )
+    if not args.security_master_csv.exists() or not args.security_master_csv.is_file():
+        raise ValueError(f"security-master CSV does not exist: {args.security_master_csv}")
+    raw = args.security_master_csv.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        decoded = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("security-master CSV must be UTF-8") from exc
+    reader = csv.DictReader(decoded.splitlines())
+    if not reader.fieldnames:
+        raise ValueError("security-master CSV has no header")
+    columns = {str(name).strip().lower(): name for name in reader.fieldnames if name}
+    required = {"exchange", "symbol", "effective_from"}
+    missing = sorted(required - set(columns))
+    if missing:
+        raise ValueError("security-master CSV is missing required columns: " + ", ".join(missing))
+
+    def cell(row, field):
+        name = columns.get(field)
+        return (row.get(name) or "").strip() if name else ""
+
+    def parse_date(value, field):
+        if not value:
+            return None
+        try:
+            return date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError(f"{field} must use YYYY-MM-DD; got {value!r}") from exc
+
+    def parse_availability(value, field):
+        if not value:
+            return None
+        try:
+            return _iso_datetime(value)
+        except ValueError as exc:
+            raise ValueError(f"{field} must be timezone-aware ISO-8601: {value!r}") from exc
+
+    records = []
+    seen = set()
+    for line_number, row in enumerate(reader, start=2):
+        if not any((value or "").strip() for value in row.values()):
+            continue
+        exchange = cell(row, "exchange").upper()
+        symbol = cell(row, "symbol").upper()
+        if exchange not in {"NSE", "BSE"} or not symbol:
+            raise ValueError(f"invalid exchange/symbol at CSV line {line_number}")
+        effective_from = parse_date(cell(row, "effective_from"), "effective_from")
+        if effective_from is None:
+            raise ValueError(f"effective_from is required at CSV line {line_number}")
+        isin = cell(row, "isin") or None
+        instrument_id = cell(row, "instrument_id") or None
+        if not isin and not instrument_id:
+            raise ValueError(
+                f"CSV line {line_number} needs a checksum-valid ISIN or a previously verified instrument_id"
+            )
+        issuer_id = cell(row, "issuer_id") or None
+        series = cell(row, "series").upper() or None
+        listing_date = parse_date(cell(row, "listing_date"), "listing_date")
+        delisting_date = parse_date(cell(row, "delisting_date"), "delisting_date")
+        public_available_at = parse_availability(
+            cell(row, "public_available_at"), "public_available_at"
+        )
+        uncertainty_text = cell(row, "availability_uncertain").lower()
+        if uncertainty_text in {"", "true", "1", "yes"}:
+            availability_uncertain = True
+        elif uncertainty_text in {"false", "0", "no"}:
+            availability_uncertain = False
+        else:
+            raise ValueError(
+                f"availability_uncertain at CSV line {line_number} must be true/false"
+            )
+        if public_available_at is None and not availability_uncertain:
+            raise ValueError(
+                f"CSV line {line_number} claims verified availability without public_available_at"
+            )
+        row_hash = cell(row, "source_hash") or digest
+        if not re.fullmatch(r"[0-9a-f]{64}", row_hash):
+            raise ValueError(f"source_hash at CSV line {line_number} must be lowercase SHA-256")
+        revision_reason = cell(row, "revision_reason") or "security_master_import"
+        identity_key = (
+            f"{exchange}:{isin.strip().upper()}" if isin
+            else f"{exchange}:{instrument_id.strip().lower()}"
+        )
+        revision_key = (identity_key, effective_from)
+        if revision_key in seen:
+            raise ValueError(
+                f"duplicate instrument/effective_from security-master row at CSV line {line_number}"
+            )
+        seen.add(revision_key)
+        records.append({
+            "exchange": exchange,
+            "symbol": symbol,
+            "isin": isin,
+            "instrument_id": instrument_id,
+            "issuer_id": issuer_id,
+            "series": series,
+            "effective_from": effective_from,
+            "listing_date": listing_date,
+            "delisting_date": delisting_date,
+            "delisting_reason": cell(row, "delisting_reason") or None,
+            "public_available_at": public_available_at,
+            "availability_uncertain": availability_uncertain,
+            "source_hash": row_hash,
+            "revision_reason": revision_reason,
+            "line_number": line_number,
+        })
+    if not records:
+        raise ValueError("security-master CSV contains no records")
+
+    store = PersistentPITStore(args.store_dir)
+    try:
+        use = SourceUse(args.use)
+        authorization = SourceRegistry(store).authorize(
+            args.source_id,
+            "security_master",
+            use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        archive_hash = store.store_raw_file(
+            raw,
+            args.source_id,
+            args.security_master_csv.name,
+            license_tag=args.license_tag,
+            acquired_method="operator_supplied_local",
+        )
+        master = PITSecurityMaster(store)
+        ingested_at = datetime.now(timezone.utc)
+        revision_ids = []
+        instrument_ids = []
+        for record in records:
+            instrument_id = master.register_security(
+                exchange=record["exchange"],
+                symbol=record["symbol"],
+                effective_from=record["effective_from"],
+                public_available_at=record["public_available_at"],
+                source_id=args.source_id,
+                isin=record["isin"],
+                instrument_id=record["instrument_id"],
+                issuer_id=record["issuer_id"],
+                series=record["series"],
+                listing_date=record["listing_date"],
+                delisting_date=record["delisting_date"],
+                delisting_reason=record["delisting_reason"],
+                system_ingested_at=ingested_at,
+                source_hash=record["source_hash"],
+                revision_reason=record["revision_reason"],
+                availability_uncertain=record["availability_uncertain"],
+            )
+            revision = store.con.execute(
+                "SELECT revision_id FROM pit_revisions WHERE entity_key=? "
+                "AND record_type='security_master' AND source_id=? "
+                "AND source_hash=? ORDER BY system_ingested_at DESC LIMIT 1",
+                [instrument_id, args.source_id, record["source_hash"]],
+            ).fetchone()
+            revision_ids.append(revision[0] if revision else None)
+            instrument_ids.append(instrument_id)
+        payload = {
+            "schema_version": 1,
+            "operation": "pit_security_master_import",
+            "source_id": args.source_id,
+            "permission_use": use.value,
+            "permission_cutoff": args.permission_cutoff.isoformat(),
+            "source_permission_revision_id": authorization.revision_id,
+            "operator_authorized_use_attested": True,
+            "licence_validation": "NOT_INDEPENDENTLY_PERFORMED",
+            "archive_file_sha256": archive_hash,
+            "input_file_sha256": digest,
+            "rows_imported": len(records),
+            "nse_rows": sum(1 for row in records if row["exchange"] == "NSE"),
+            "bse_rows": sum(1 for row in records if row["exchange"] == "BSE"),
+            "unresolved_issuer_rows": sum(1 for row in records if row["issuer_id"] is None),
+            "availability_uncertain_rows": sum(1 for row in records if row["availability_uncertain"]),
+            "instrument_ids": instrument_ids,
+            "security_revision_ids": revision_ids,
+            "status": "IMPORTED_REQUIRES_COVERAGE_AND_IDENTITY_REVIEW",
+        }
+        _write_json(args.output, payload)
+        return 0
+    finally:
+        store.close()
+
+
 def _read_store(args: argparse.Namespace) -> int:
     if not (args.store_dir / "pit.duckdb").exists():
         raise ValueError(f"PIT store does not exist: {args.store_dir}")
@@ -2295,6 +2501,8 @@ def main(argv: list[str] | None = None) -> int:
             return _download_bse_range(args)
         if args.command == "ingest-local":
             return _ingest_local(args)
+        if args.command == "ingest-security-master":
+            return _ingest_security_master(args)
         if args.command == "ingest-corporate-actions":
             return _ingest_corporate_actions(args)
         if args.command == "run-pit-discovery":

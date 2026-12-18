@@ -475,6 +475,27 @@ The instrument list should be generated from a reviewed PIT security-master
 snapshot rather than today's index constituents when materializing a historical
 date. Export it from the PIT master first:
 
+Use the security-master importer for a reviewed, dated vendor/exchange CSV,
+then export a PIT instrument list and batch materialize adjusted bars/features.
+The importer expects columns: exchange, symbol, effective_from, and either a
+checksum-valid ISIN or a previously verified instrument_id. Optional fields
+are issuer_id, series, listing_date, delisting_date, delisting_reason,
+public_available_at, availability_uncertain, source_hash and revision_reason.
+It preserves the original CSV, checks the exact security_master source
+permission, and never guesses issuer or listing identity. An imported file
+does not automatically become a complete or verified exchange universe.
+
+~~~bash
+quant-m2-data ingest-security-master \\
+  --store-dir data/pit \\
+  --security-master-csv data/vendor-security-master.csv \\
+  --source-id vendor:pit:security-master \\
+  --permission-cutoff 2026-12-18T01:00:00+00:00 \\
+  --use backtest \\
+  --confirm-authorized-use \\
+  --output reports/security-master-import.json
+~~~
+
 ~~~bash
 quant-m2-data export-pit-universe \\
   --store-dir data/pit \\
