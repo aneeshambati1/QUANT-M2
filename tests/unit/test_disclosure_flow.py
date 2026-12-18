@@ -9,7 +9,7 @@ from quant_next.discovery.disclosure_flow import (
     DisclosureFlowFamily, EarningsSurprise, OrderWin
 )
 from quant_next.discovery.base import SignalStrength
-from quant_next.discovery.test_fixtures import (
+from tests.fixtures.discovery import (
     create_synthetic_universe, create_synthetic_earnings,
     create_synthetic_orders, create_test_market_data,
     create_test_fundamental_data

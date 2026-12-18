@@ -1,4 +1,4 @@
-"""Scenario-based shared-capital portfolio optimization (research-only).
+"""Scenario-based shared-capital portfolio optimization for research and paper simulation.
 
 Consumes calibrated point-in-time forecasts plus an externally generated,
 aligned joint-return scenario set. It does not generate forecasts or scenarios,
@@ -26,6 +26,7 @@ from typing import Dict, Mapping, Optional, Tuple
 from uuid import UUID
 
 from quant_next.discovery.forecast import DistributionalForecast
+from quant_next.execution.cost_model import ExecutionCostModel
 
 
 _ZERO = Decimal("0")
@@ -213,6 +214,10 @@ class PortfolioCandidate:
     max_weight: Decimal = Decimal("1")
     tax_cost_rate_on_sales: Optional[Decimal] = None
     annual_occupation_drag_rate: Decimal = Decimal("0")
+    reference_price: Optional[Decimal] = None
+    average_daily_volume: Optional[Decimal] = None
+    volatility: Optional[Decimal] = None
+    observed_spread_bps: Optional[Decimal] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.forecast, DistributionalForecast):
@@ -235,6 +240,21 @@ class PortfolioCandidate:
                 maximum=Decimal("1"),
             )
         _require_decimal("annual_occupation_drag_rate", self.annual_occupation_drag_rate, minimum=Decimal("0"), maximum=Decimal("1"))
+        for name, value, strict in (
+            ("reference_price", self.reference_price, True),
+            ("average_daily_volume", self.average_daily_volume, True),
+            ("volatility", self.volatility, False),
+            ("observed_spread_bps", self.observed_spread_bps, False),
+        ):
+            if value is not None:
+                _require_decimal(name, value, minimum=_ZERO, strict_minimum=strict)
+        liquidity_values = (self.reference_price, self.average_daily_volume, self.volatility, self.observed_spread_bps)
+        if self.average_daily_volume is not None and any(
+            value is None for value in (
+                self.reference_price, self.volatility, self.observed_spread_bps
+            )
+        ):
+            raise ValueError("ADV requires matching price, volatility and spread inputs")
         object.__setattr__(self, "sector", self.sector.strip())
 
     @property
@@ -295,10 +315,10 @@ class ScenarioStabilityAssessment:
 class ScenarioPortfolioOptimizer:
     """Deterministic long-only joint optimizer using supplied scenarios.
 
-    The caller must provide every incumbent and challenger, calibrated PIT
-    forecasts, tax-on-sale estimates from accounting, and one common joint
-    scenario distribution. This class is not wired into the orchestrator until
-    a verified scenario generator and production forecast feed are available.
+    The paper bot supplies calibrated PIT forecasts, forecast-conditioned
+    joint scenarios, current holdings and independent risk-derived limits.
+    Liquidity inputs are optional for legacy research calls; strict callers
+    can require ADV, price, volatility and spread evidence for every candidate.
     """
 
     def __init__(
@@ -312,6 +332,8 @@ class ScenarioPortfolioOptimizer:
         cvar_level: Decimal = Decimal("0.05"),
         minimum_calibration_samples: int = 100,
         maximum_ood_score: Decimal = Decimal("0.20"),
+        execution_cost_model: Optional[ExecutionCostModel] = None,
+        require_capacity_inputs: bool = False,
         step_sizes: Tuple[Decimal, ...] = (
             Decimal("0.10"), Decimal("0.05"), Decimal("0.02"),
             Decimal("0.01"), Decimal("0.0025"),
@@ -344,6 +366,17 @@ class ScenarioPortfolioOptimizer:
             raise ValueError("step_sizes must be sorted largest-to-smallest")
         if isinstance(iterations_per_step, bool) or not isinstance(iterations_per_step, int) or iterations_per_step < 1:
             raise ValueError("iterations_per_step must be a positive integer")
+        if execution_cost_model is not None and not isinstance(execution_cost_model, ExecutionCostModel):
+            raise TypeError("execution_cost_model must be ExecutionCostModel or None")
+        if not isinstance(require_capacity_inputs, bool):
+            raise TypeError("require_capacity_inputs must be a boolean")
+        if require_capacity_inputs and (
+            execution_cost_model is None
+            or execution_cost_model.max_participation_rate is None
+        ):
+            raise ValueError(
+                "strict capacity checks require an ExecutionCostModel with an explicit participation cap"
+            )
 
         self.min_cash_reserve = min_cash_reserve
         self.max_sector_weight = max_sector_weight
@@ -353,6 +386,8 @@ class ScenarioPortfolioOptimizer:
         self.cvar_level = cvar_level
         self.minimum_calibration_samples = minimum_calibration_samples
         self.maximum_ood_score = maximum_ood_score
+        self.execution_cost_model = execution_cost_model
+        self.require_capacity_inputs = require_capacity_inputs
         self.step_sizes = step_sizes
         self.iterations_per_step = iterations_per_step
 
@@ -362,6 +397,7 @@ class ScenarioPortfolioOptimizer:
         scenarios: JointScenarioSet,
         *,
         initial_weights: Optional[Tuple[Decimal, ...]] = None,
+        portfolio_value: Optional[Decimal] = None,
     ) -> ScenarioOptimizationResult:
         """Optimize all candidates and incumbents together against cash."""
         if not isinstance(scenarios, JointScenarioSet):
@@ -373,6 +409,18 @@ class ScenarioPortfolioOptimizer:
         items = tuple(sorted(candidates, key=lambda item: item.instrument_id.hex))
         if len({item.instrument_id for item in items}) != len(items):
             raise ValueError("duplicate instrument IDs in portfolio candidates")
+        if portfolio_value is not None:
+            _require_decimal("portfolio_value", portfolio_value, minimum=_ZERO, strict_minimum=True)
+        if self.require_capacity_inputs:
+            if portfolio_value is None:
+                raise ScenarioOptimizationRejected("portfolio value is required for optimizer capacity checks")
+            missing_liquidity = [
+                str(item.instrument_id) for item in items
+                if item.reference_price is None or item.average_daily_volume is None
+                or item.volatility is None or item.observed_spread_bps is None
+            ]
+            if missing_liquidity:
+                raise ScenarioOptimizationRejected("ADV/price/volatility/spread inputs are missing for " + ", ".join(missing_liquidity[:10]))
 
         required_ids = {item.instrument_id for item in items}
         for candidate in items:
@@ -418,9 +466,9 @@ class ScenarioPortfolioOptimizer:
                 for value in weights
             ):
                 raise ValueError("initial_weights must contain finite Decimals in [0, 1]")
-            if not self._is_feasible(items, weights):
+            if not self._is_feasible(items, weights, portfolio_value):
                 raise ScenarioOptimizationRejected("supplied optimizer starting weights are infeasible")
-        metrics = self._evaluate(items, scenarios, weights)
+        metrics = self._evaluate(items, scenarios, weights, portfolio_value)
         if metrics is None:
             raise ScenarioOptimizationRejected(
                 "initial feasible portfolio has non-positive terminal wealth in a scenario"
@@ -465,9 +513,9 @@ class ScenarioPortfolioOptimizer:
                                     trial = list(weights)
                                     trial[left_index] = proposed_left
                                     trial[right_index] = proposed_right
-                                    if not self._is_feasible(items, trial):
+                                    if not self._is_feasible(items, trial, portfolio_value):
                                         continue
-                                    trial_metrics = self._evaluate(items, scenarios, trial)
+                                    trial_metrics = self._evaluate(items, scenarios, trial, portfolio_value)
                                     if trial_metrics is not None and (
                                         trial_metrics["objective"]
                                         > best_metrics["objective"] + Decimal("0.000000000001")
@@ -496,9 +544,9 @@ class ScenarioPortfolioOptimizer:
                             continue
                         trial = list(weights)
                         trial[index] = proposed
-                        if not self._is_feasible(items, trial):
+                        if not self._is_feasible(items, trial, portfolio_value):
                             continue
-                        trial_metrics = self._evaluate(items, scenarios, trial)
+                        trial_metrics = self._evaluate(items, scenarios, trial, portfolio_value)
                         if trial_metrics is not None and (
                             trial_metrics["objective"]
                             > best_metrics["objective"] + Decimal("0.000000000001")
@@ -556,6 +604,7 @@ class ScenarioPortfolioOptimizer:
         *,
         maximum_objective_spread: Decimal = Decimal("0.0025"),
         maximum_target_weight_deviation: Decimal = Decimal("0.05"),
+        portfolio_value: Optional[Decimal] = None,
     ) -> ScenarioStabilityAssessment:
         """Run deterministic multi-start optimization and report path sensitivity.
 
@@ -579,8 +628,10 @@ class ScenarioPortfolioOptimizer:
         items = tuple(sorted(candidates, key=lambda item: item.instrument_id.hex))
         if any(not isinstance(item, PortfolioCandidate) for item in items):
             raise TypeError("candidates must contain PortfolioCandidate values")
+        if self.require_capacity_inputs and portfolio_value is None:
+            raise ScenarioOptimizationRejected("portfolio value is required for capacity-aware stability assessment")
         if not items:
-            result = self.optimize((), scenarios)
+            result = self.optimize((), scenarios, portfolio_value=portfolio_value)
             run = ScenarioStabilityRun((), (), result.objective_value, result)
             return ScenarioStabilityAssessment(
                 stable=True,
@@ -595,7 +646,7 @@ class ScenarioPortfolioOptimizer:
             tuple(_ZERO for _ in items),
         ]
         incumbent = tuple(item.current_weight for item in items)
-        if self._is_feasible(items, list(incumbent)):
+        if self._is_feasible(items, list(incumbent), portfolio_value):
             starts.append(incumbent)
 
         equal_count = len(items) if self.max_positions is None else min(len(items), self.max_positions)
@@ -606,14 +657,14 @@ class ScenarioPortfolioOptimizer:
             trial = [_ZERO for _ in items]
             for index in selected:
                 trial[index] = mid
-            if self._is_feasible(items, trial):
+            if self._is_feasible(items, trial, portfolio_value):
                 low = mid
             else:
                 high = mid
         equal_seed = [_ZERO for _ in items]
         for index in selected:
             equal_seed[index] = low
-        if self._is_feasible(items, equal_seed):
+        if self._is_feasible(items, equal_seed, portfolio_value):
             starts.append(tuple(equal_seed))
 
         unique_starts: list[Tuple[Decimal, ...]] = []
@@ -623,7 +674,7 @@ class ScenarioPortfolioOptimizer:
 
         runs: list[ScenarioStabilityRun] = []
         for start in unique_starts:
-            result = self.optimize(items, scenarios, initial_weights=start)
+            result = self.optimize(items, scenarios, initial_weights=start, portfolio_value=portfolio_value)
             targets = tuple(row.target_weight for row in result.allocations)
             runs.append(ScenarioStabilityRun(
                 initial_weights=start,
@@ -727,7 +778,10 @@ class ScenarioPortfolioOptimizer:
         return weights
 
     def _is_feasible(
-        self, candidates: Tuple[PortfolioCandidate, ...], weights: list[Decimal]
+        self,
+        candidates: Tuple[PortfolioCandidate, ...],
+        weights: list[Decimal],
+        portfolio_value: Optional[Decimal] = None,
     ) -> bool:
         if len(weights) != len(candidates):
             return False
@@ -740,6 +794,20 @@ class ScenarioPortfolioOptimizer:
             for candidate, weight in zip(candidates, weights)
         ):
             return False
+        if self.execution_cost_model is not None and portfolio_value is not None:
+            for candidate, target in zip(candidates, weights):
+                change = abs(target - candidate.current_weight)
+                if change <= _EPSILON:
+                    continue
+                if candidate.average_daily_volume is None or candidate.reference_price is None:
+                    if self.require_capacity_inputs:
+                        return False
+                    continue
+                capacity = self.execution_cost_model.max_order_quantity(candidate.average_daily_volume)
+                if capacity is not None:
+                    quantity = change * portfolio_value / candidate.reference_price
+                    if quantity > capacity + _EPSILON:
+                        return False
         if sum(weights, _ZERO) > Decimal("1") - self.min_cash_reserve + _EPSILON:
             return False
         if (
@@ -760,6 +828,7 @@ class ScenarioPortfolioOptimizer:
         candidates: Tuple[PortfolioCandidate, ...],
         scenarios: JointScenarioSet,
         weights: list[Decimal],
+        portfolio_value: Optional[Decimal] = None,
     ) -> Optional[Dict[str, Decimal]]:
         cash_weight = Decimal("1") - sum(weights, _ZERO)
         transaction_cost = _ZERO
@@ -770,7 +839,21 @@ class ScenarioPortfolioOptimizer:
             change = abs(target - candidate.current_weight)
             sold = max(_ZERO, candidate.current_weight - target)
             duration = candidate.forecast.horizon(scenarios.horizon_sessions).duration.expected_sessions
-            transaction_cost += change * candidate.forecast.estimated_round_trip_cost
+            cost_rate = candidate.forecast.estimated_round_trip_cost
+            if (
+                self.execution_cost_model is not None and portfolio_value is not None
+                and candidate.reference_price is not None and candidate.average_daily_volume is not None
+                and candidate.volatility is not None and candidate.observed_spread_bps is not None
+                and change > _ZERO
+            ):
+                quantity = change * portfolio_value / candidate.reference_price
+                estimate = self.execution_cost_model.estimate_cost(
+                    quantity=quantity, reference_price=candidate.reference_price,
+                    volume=candidate.average_daily_volume, volatility=candidate.volatility,
+                    observed_spread_bps=candidate.observed_spread_bps,
+                )
+                cost_rate = max(cost_rate, estimate.cost_rate * Decimal("2"))
+            transaction_cost += change * cost_rate
             tax_cost += sold * candidate.tax_cost_rate_on_sales
             occupation_drag += (
                 target * candidate.annual_occupation_drag_rate

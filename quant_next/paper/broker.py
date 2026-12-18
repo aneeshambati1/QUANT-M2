@@ -1,7 +1,7 @@
 """Paper broker with realistic fill simulation."""
 
 from datetime import date, datetime
-from decimal import Decimal, ROUND_DOWN, ROUND_UP
+from decimal import Decimal
 from typing import Dict, Optional, List, Tuple
 from uuid import UUID
 from dataclasses import dataclass
@@ -9,6 +9,7 @@ import random
 import logging
 
 from quant_next.execution.events import OrderSide, OrderType, OrderStatus
+from quant_next.execution.cost_model import ExecutionCostModel
 from quant_next.execution.simulator import ExecutionSimulator, SimulatorConfig
 from quant_next.accounting.fee_schedule import (
     FeeSchedule, FeeScheduleError, FeeScheduleGrade, FeeSide,
@@ -153,7 +154,19 @@ class PaperBroker:
         self._circuit_locked: Dict[UUID, bool] = {}
         
         logger.info("PaperBroker initialized")
-    
+
+    @property
+    def cost_model(self) -> ExecutionCostModel:
+        """Return shared cost equations from the broker's current configuration."""
+        return ExecutionCostModel(
+            base_spread_bps=self.config.base_spread_bps,
+            spread_vol_multiplier=self.config.spread_vol_multiplier,
+            base_slippage_bps=self.config.base_slippage_bps,
+            impact_coefficient=self.config.impact_coefficient,
+            impact_exponent=self.config.impact_exponent,
+            max_participation_rate=self.config.max_participation_rate,
+        )
+
     def set_circuit_lock(self, security_id: UUID, locked: bool) -> None:
         """Set circuit lock status for a security."""
         self._circuit_locked[security_id] = locked
@@ -233,13 +246,12 @@ class PaperBroker:
         if restriction_reason is not None:
             return self._no_fill(restriction_reason)
 
-        if self.config.require_participation_limit and self.config.max_participation_rate is None:
+        shared_cost_model = self.cost_model
+        if self.config.require_participation_limit and shared_cost_model.max_participation_rate is None:
             return self._no_fill("Explicit maximum participation rate is required")
         eligible_quantity = quantity
-        if self.config.max_participation_rate is not None:
-            participation_capacity = (
-                Decimal(daily_volume) * self.config.max_participation_rate
-            ).to_integral_value(rounding=ROUND_DOWN)
+        participation_capacity = shared_cost_model.max_order_quantity(daily_volume)
+        if participation_capacity is not None:
             eligible_quantity = min(quantity, participation_capacity)
             if eligible_quantity <= 0:
                 return self._no_fill("Daily volume is insufficient for the configured participation limit")
@@ -395,50 +407,36 @@ class PaperBroker:
         
         return result
     
-    def _calculate_fill_price(self, side: OrderSide, order_type: OrderType,
-                             limit_price: Optional[Decimal],
-                             reference_price: Decimal,
-                             quantity: Decimal, daily_volume: int,
-                             volatility: Decimal,
-                             tick_size: Optional[Decimal] = None,
-                             reference_price_is_executable_quote: bool = False) -> Decimal:
-        """Calculate realistic fill price using pure Decimal arithmetic."""
-        # Execution cost is formed from the current reference market, not from
-        # the trader's limit. The limit is a constraint checked by simulate_fill.
-        base_price = reference_price
-        
-        # Spread component — pure Decimal
-        vol_factor = Decimal('1') + volatility * self.config.spread_vol_multiplier
-        spread_bps = self.config.base_spread_bps * vol_factor
-        spread = (
-            Decimal('0') if reference_price_is_executable_quote
-            else base_price * spread_bps / Decimal('10000')
-        )
-        
-        # Impact component
-        participation = quantity / Decimal(str(daily_volume))
-        part_float = float(participation)
-        exp_float = float(self.config.impact_exponent)
-        impact_factor = Decimal(str(part_float ** exp_float))
-        impact = base_price * self.config.impact_coefficient * impact_factor
-        
-        # Slippage (random)
-        slippage_bps = self._rng.gauss(
+    def _calculate_fill_price(
+        self,
+        side: OrderSide,
+        order_type: OrderType,
+        limit_price: Optional[Decimal],
+        reference_price: Decimal,
+        quantity: Decimal,
+        daily_volume: int,
+        volatility: Decimal,
+        tick_size: Optional[Decimal] = None,
+        reference_price_is_executable_quote: bool = False,
+    ) -> Decimal:
+        """Calculate a paper fill using the shared deterministic cost equations."""
+        # Randomness is limited to the configured slippage draw. Spread, impact,
+        # participation and tick rounding are shared with optimizer estimates.
+        slippage_bps = Decimal(str(abs(self._rng.gauss(
             float(self.config.base_slippage_bps),
-            float(self.config.slippage_uncertainty_bps)
+            float(self.config.slippage_uncertainty_bps),
+        ))))
+        return self.cost_model.execution_price(
+            side="buy" if side == OrderSide.BUY else "sell",
+            reference_price=reference_price,
+            quantity=quantity,
+            daily_volume=daily_volume,
+            volatility=volatility,
+            slippage_bps=slippage_bps,
+            executable_quote=reference_price_is_executable_quote,
+            tick_size=tick_size,
         )
-        slippage = base_price * Decimal(str(abs(slippage_bps))) / Decimal('10000')
-        
-        if side == OrderSide.BUY:
-            fill_price = base_price + spread / 2 + impact + slippage
-        else:
-            fill_price = base_price - spread / 2 - impact - slippage
-        
-        effective_tick = tick_size or Decimal("0.05")
-        rounding = ROUND_DOWN if side == OrderSide.SELL else ROUND_UP
-        units = (fill_price / effective_tick).to_integral_value(rounding=rounding)
-        return max(effective_tick, units * effective_tick)
-    
+
     def _calculate_fees(self, quantity: Decimal, price: Decimal) -> Decimal:
         """Calculate transaction fees."""
         notional = quantity * price

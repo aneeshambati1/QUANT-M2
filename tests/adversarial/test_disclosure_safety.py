@@ -8,7 +8,7 @@ from uuid import uuid4
 from quant_next.discovery.disclosure_flow import (
     DisclosureFlowFamily, EarningsSurprise
 )
-from quant_next.discovery.test_fixtures import (
+from tests.fixtures.discovery import (
     create_synthetic_universe, create_test_market_data
 )
 
@@ -141,7 +141,7 @@ class TestDisclosureFlowSafety:
     
     def test_all_signals_have_required_fields(self):
         """Test that every signal has all required fields populated."""
-        from quant_next.discovery.test_fixtures import create_synthetic_earnings
+        from tests.fixtures.discovery import create_synthetic_earnings
         
         earnings = create_synthetic_earnings(self.universe, num_events=10)
         market_data = create_test_market_data(self.universe, self.price_data)

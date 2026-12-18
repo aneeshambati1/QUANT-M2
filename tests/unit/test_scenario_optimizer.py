@@ -13,6 +13,7 @@ from quant_next.discovery.forecast import (
     HorizonForecast,
     QuantileEstimate,
 )
+from quant_next.execution.cost_model import ExecutionCostModel
 from quant_next.portfolio.scenario_optimizer import (
     JointReturnScenario,
     JointScenarioSet,
@@ -485,3 +486,72 @@ def test_optimizer_rejects_infeasible_or_untyped_custom_start_weights():
     with pytest.raises(ScenarioOptimizationRejected, match="starting weights are infeasible"):
         optimizer.optimize(items, scenarios, initial_weights=(Decimal("0.30"),))
 
+
+
+
+def test_optimizer_capacity_constraint_rejects_orders_above_adv_participation():
+    security = UUID(int=71)
+    optimizer = ScenarioPortfolioOptimizer(
+        min_cash_reserve=Decimal("0"),
+        max_position_weight=Decimal("0.30"),
+        max_sector_weight=Decimal("1"),
+        risk_aversion=Decimal("0"),
+        cvar_level=Decimal("0.5"),
+        execution_cost_model=ExecutionCostModel(
+            max_participation_rate=Decimal("0.01")
+        ),
+        require_capacity_inputs=True,
+    )
+    instrument = candidate(security, max_weight=Decimal("0.30"))
+    instrument = PortfolioCandidate(
+        forecast=instrument.forecast,
+        sector=instrument.sector,
+        current_weight=Decimal("0"),
+        max_weight=Decimal("0.30"),
+        tax_cost_rate_on_sales=Decimal("0"),
+        reference_price=Decimal("100"),
+        average_daily_volume=Decimal("100000"),
+        volatility=Decimal("0.02"),
+        observed_spread_bps=Decimal("5"),
+    )
+    scenarios = make_scenario_set({
+        security: [Decimal("0.10"), Decimal("0.12")]
+    })
+    # A 10% target at ₹10m AUM means 10,000 shares. One percent of
+    # ADV allows only 1,000 shares, so the proposed order is infeasible.
+    with pytest.raises(ScenarioOptimizationRejected, match="starting weights are infeasible"):
+        optimizer.optimize(
+            (instrument,), scenarios,
+            initial_weights=(Decimal("0.10"),),
+            portfolio_value=Decimal("10000000"),
+        )
+
+
+def test_strict_optimizer_capacity_requires_adv_and_portfolio_value():
+    security = UUID(int=72)
+    optimizer = ScenarioPortfolioOptimizer(
+        execution_cost_model=ExecutionCostModel(
+            max_participation_rate=Decimal("0.01")
+        ),
+        require_capacity_inputs=True,
+    )
+    instrument = candidate(security)
+    with pytest.raises(ScenarioOptimizationRejected, match="portfolio value"):
+        optimizer.optimize(
+            (instrument,),
+            make_scenario_set({security: [Decimal("0.05"), Decimal("0.06")]}),
+        )
+    with pytest.raises(ScenarioOptimizationRejected, match="ADV/price/volatility/spread"):
+        optimizer.optimize(
+            (instrument,),
+            make_scenario_set({security: [Decimal("0.05"), Decimal("0.06")]}),
+            portfolio_value=Decimal("1000000"),
+        )
+
+
+def test_strict_capacity_optimizer_rejects_a_model_without_participation_cap():
+    with pytest.raises(ValueError, match="explicit participation cap"):
+        ScenarioPortfolioOptimizer(
+            execution_cost_model=ExecutionCostModel(),
+            require_capacity_inputs=True,
+        )
