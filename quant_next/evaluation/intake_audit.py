@@ -252,6 +252,16 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
                 blockers.append(f"{prefix}.{key} must be timezone-aware ISO-8601")
         if permission.get("valid_to") is not None and not _aware_datetime(permission.get("valid_to")):
             blockers.append(f"{prefix}.valid_to must be null or timezone-aware ISO-8601")
+        reviewed_at_dt = _parse_aware_datetime(permission.get("reviewed_at"))
+        valid_from_dt = _parse_aware_datetime(permission.get("valid_from"))
+        valid_to_dt = _parse_aware_datetime(permission.get("valid_to")) if permission.get("valid_to") is not None else None
+        if permission_evaluation_at is not None:
+            if valid_from_dt is not None and valid_from_dt > permission_evaluation_at:
+                blockers.append(f"{prefix}.valid_from is after experiment.permission_evaluation_at")
+            if valid_to_dt is not None and valid_to_dt < permission_evaluation_at:
+                blockers.append(f"{prefix}.valid_to precedes experiment.permission_evaluation_at")
+            if reviewed_at_dt is not None and reviewed_at_dt > permission_evaluation_at:
+                blockers.append(f"{prefix}.reviewed_at is after experiment.permission_evaluation_at")
         if (
             isinstance(permission.get("source_id"), str)
             and permission.get("source_id").strip()
