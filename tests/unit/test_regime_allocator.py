@@ -118,6 +118,65 @@ class TestPositionScaling:
         assert len(buys) <= 12
 
 
+class TestPortfolioHardCaps:
+    def test_default_single_name_cap_is_never_exceeded(self):
+        sig = _sig("X", edge="0.10", strength=SignalStrength.STRONG)
+        alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
+        result = alloc.optimize(
+            [sig], [], _ms(MarketRegime.TRENDING_UP),
+            prices={"X": Decimal("100")},
+        )
+        buy = next(item for item in result.allocations if item.action == "BUY")
+        assert buy.target_weight <= Decimal("0.05")
+
+    def test_sector_cap_includes_all_new_allocations(self):
+        signals = [
+            _sig(f"S{i}", edge="0.10")
+            for i in range(12)
+        ]
+        sector_map = {f"S{i}": "TECH" for i in range(12)}
+        alloc = RegimeAwareAllocator(
+            Decimal("1000000"), Decimal("1000000"), {},
+            sector_map=sector_map,
+        )
+        result = alloc.optimize(
+            signals, [], _ms(MarketRegime.TRENDING_UP),
+            prices={f"S{i}": Decimal("100") for i in range(12)},
+        )
+        buys = [item for item in result.allocations if item.action == "BUY"]
+        assert sum((item.target_weight for item in buys), Decimal("0")) <= Decimal("0.25")
+
+    def test_sector_cap_counts_marked_existing_positions(self):
+        existing_id = UUID(int=999)
+        candidate = _sig("NEW", edge="0.10")
+        alloc = RegimeAwareAllocator(
+            Decimal("1000000"), Decimal("1000000"),
+            {existing_id: {"quantity": Decimal("2000"), "symbol": "OLD"}},
+            sector_map={"OLD": "TECH", "NEW": "TECH"},
+        )
+        result = alloc.optimize(
+            [candidate], [], _ms(MarketRegime.TRENDING_UP),
+            prices={"OLD": Decimal("100"), "NEW": Decimal("100")},
+        )
+        buy = next(item for item in result.allocations if item.action == "BUY")
+        assert buy.target_weight <= Decimal("0.05")
+        assert result.total_deployed_weight <= Decimal("0.25")
+
+    def test_actual_available_cash_limits_new_notional(self):
+        sig = _sig("X", edge="0.10")
+        available_cash = Decimal("60000")
+        alloc = RegimeAwareAllocator(
+            Decimal("1000000"), available_cash, {}
+        )
+        result = alloc.optimize(
+            [sig], [], _ms(MarketRegime.TRENDING_UP),
+            prices={"X": Decimal("100")},
+        )
+        assert result.optimization_diagnostics["buy_budget_rupees"] == 10000.0
+        assert result.optimization_diagnostics["allocated_notional_rupees"] <= 10000.0
+        assert result.cash_weight >= Decimal("0.05")
+
+
 class TestDiagnostics:
     def test_regime_in_diagnostics(self):
         sig = _sig("X", edge="0.05")
