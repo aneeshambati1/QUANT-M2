@@ -174,6 +174,19 @@ class RiskAuthority:
             return value.strip().upper()
 
         candidate_sector = sector_key(order_state.security_id)
+        missing_sector_ids = sorted(
+            {
+                security_id
+                for security_id in (
+                    list(quantities)
+                    + [pending_security_id for pending_security_id, _, _ in pending_buys]
+                    + [order_state.security_id]
+                )
+                if not isinstance((sector_by_security or {}).get(security_id), str)
+                or not (sector_by_security or {}).get(security_id, "").strip()
+            },
+            key=str,
+        )
         for limit in limits:
             if not limit.is_active_at(datetime.utcnow()):
                 continue
@@ -218,6 +231,13 @@ class RiskAuthority:
 
                 if nav <= 0:
                     results.append(rejected_check(limit, "Sector exposure cannot be checked: NAV is unavailable"))
+                    continue
+                if missing_sector_ids:
+                    results.append(rejected_check(
+                        limit,
+                        "Sector exposure cannot be verified because PIT sector classifications are missing for: "
+                        + ", ".join(str(item) for item in missing_sector_ids[:10]),
+                    ))
                     continue
                 if missing_marks:
                     results.append(rejected_check(
@@ -368,11 +388,7 @@ class RiskAuthority:
         )
         if missing_pending_marks:
             for limit in active_limits:
-                if limit.limit_type in {
-                    LimitType.CASH_RESERVE,
-                    LimitType.GROSS_EXPOSURE,
-                    LimitType.SECTOR_CONCENTRATION,
-                }:
+                if limit.limit_type == LimitType.CASH_RESERVE:
                     check_results.append(CheckResult(
                         passed=False,
                         limit=limit,
