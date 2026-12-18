@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from dataclasses import replace
 from decimal import Decimal
 from uuid import UUID
 
@@ -89,18 +90,11 @@ def test_duplicate_samples_and_overlapping_label_windows_are_rejected():
         PITFactorDiagnosticsEvaluator(_config()).evaluate(rows + [rows[0]])
 
     overlapping = list(rows)
-    first = overlapping[0]
-    overlapping[10] = PITFactorEvaluationSample(
-        instrument_id=overlapping[10].instrument_id,
-        decision_session=overlapping[10].decision_session,
-        label_start_session=first.label_start_session + timedelta(days=1),
-        label_end_session=first.label_end_session + timedelta(days=1),
-        factor_score=overlapping[10].factor_score,
-        realized_return=overlapping[10].realized_return,
-        benchmark_return=overlapping[10].benchmark_return,
-        sector=overlapping[10].sector,
-        input_snapshot_sha256=SNAPSHOT,
-        source_revision_ids=(REVISION,),
+    # Extend the first observation's known label window so it crosses the
+    # next decision's otherwise-valid label start for the same instrument.
+    overlapping[0] = replace(
+        overlapping[0],
+        label_end_session=overlapping[0].label_end_session + timedelta(days=20),
     )
     with pytest.raises(PITFactorDiagnosticsRejected, match="overlapping"):
         PITFactorDiagnosticsEvaluator(_config()).evaluate(overlapping)
