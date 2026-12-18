@@ -96,7 +96,6 @@ class RotationFamily(DiscoveryFamily):
             return []
 
         sector_rets: Dict[str, List[float]] = {}
-        sector_rank = {sector: index for index, (sector, _) in enumerate(ranked_sectors)}
         for sym, ret in sorted(stock_returns.items()):
             sec = sector_map.get(sym)
             if sec:
@@ -111,6 +110,7 @@ class RotationFamily(DiscoveryFamily):
             return []
 
         ranked_sectors = sorted(sector_avg.items(), key=lambda x: x[1], reverse=True)
+        sector_rank = {sector: index for index, (sector, _) in enumerate(ranked_sectors)}
         n_sec = len(ranked_sectors)
         top_n = max(int(n_sec * self.TOP_SECTOR_PCTILE), 1)
         strong_sectors = {s for s, _ in ranked_sectors[:top_n]}
