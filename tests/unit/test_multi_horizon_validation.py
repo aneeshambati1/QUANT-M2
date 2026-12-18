@@ -23,6 +23,31 @@ def _dataset(horizon: int) -> dict:
     return payload
 
 
+def _fold_reports() -> list[dict]:
+    return [
+        {
+            "fold": 1,
+            "model_id": "model-1",
+            "model_version": "version-1",
+            "model_artifact_sha256": "a" * 64,
+            "evaluation_report_sha256": "b" * 64,
+            "evaluation_sample_count": 6,
+            "approval_required": True,
+            "allocation_eligible": False,
+        },
+        {
+            "fold": 2,
+            "model_id": "model-2",
+            "model_version": "version-2",
+            "model_artifact_sha256": "c" * 64,
+            "evaluation_report_sha256": "d" * 64,
+            "evaluation_sample_count": 6,
+            "approval_required": True,
+            "allocation_eligible": False,
+        },
+    ]
+
+
 def _splits() -> list[dict]:
     return [
         {
@@ -78,7 +103,7 @@ def test_multi_horizon_validation_runs_independent_walk_forward_jobs(tmp_path, m
             "dataset_bundle_sha256": dataset["dataset_bundle_sha256"],
             "split_manifest_sha256": hashlib.sha256(split_raw).hexdigest(),
             "fold_count": len(json.loads(split_raw)),
-            "folds": [],
+            "folds": _fold_reports(),
             "total_oos_observations": 12,
             "allocation_eligible": False,
             "promotion": "NOT_PERFORMED",
@@ -152,7 +177,8 @@ def test_bad_second_horizon_cleans_partial_outputs(tmp_path, monkeypatch, capsys
             "dataset_bundle_sha256": dataset["dataset_bundle_sha256"],
             "split_manifest_sha256": hashlib.sha256(split_raw).hexdigest(),
             "fold_count": 2,
-            "total_oos_observations": 4,
+            "folds": _fold_reports(),
+            "total_oos_observations": 12,
             "allocation_eligible": False,
             "promotion": "NOT_PERFORMED",
             "real_money_execution": "NOT_PERFORMED",
