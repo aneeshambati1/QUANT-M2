@@ -200,6 +200,8 @@ class CanonicalBacktestSession:
     aggregate_market_state_knowledge_cutoff: Optional[datetime] = None
     aggregate_market_state_source_ref: Optional[str] = None
     aggregate_market_state_source_sha256: Optional[str] = None
+    discovery_source_ref: Optional[str] = None
+    discovery_source_sha256: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.decision_at, datetime) or self.decision_at.tzinfo is None or self.decision_at.utcoffset() is None:
@@ -296,8 +298,16 @@ class CanonicalBacktestSession:
             self.aggregate_market_state_source_ref,
             self.aggregate_market_state_source_sha256,
         )
+        discovery_provenance = (
+            self.discovery_source_ref,
+            self.discovery_source_sha256,
+        )
         if self.aggregate_market_state is None:
-            if self.discovery_signals or any(value is not None for value in routing_provenance):
+            if (
+                self.discovery_signals
+                or any(value is not None for value in routing_provenance)
+                or any(value is not None for value in discovery_provenance)
+            ):
                 raise CanonicalBacktestRejected(
                     "strategy discovery signals/provenance require an aggregate market-state snapshot"
                 )
@@ -338,6 +348,20 @@ class CanonicalBacktestSession:
                 raise CanonicalBacktestRejected(
                     "aggregate market-state source SHA-256 must be lowercase hexadecimal"
                 )
+            if any(value is not None for value in discovery_provenance):
+                discovery_ref, discovery_digest = discovery_provenance
+                if not isinstance(discovery_ref, str) or not discovery_ref.strip():
+                    raise CanonicalBacktestRejected(
+                        "discovery source reference must be non-empty when discovery provenance is supplied"
+                    )
+                if (
+                    not isinstance(discovery_digest, str)
+                    or len(discovery_digest) != 64
+                    or any(character not in "0123456789abcdef" for character in discovery_digest)
+                ):
+                    raise CanonicalBacktestRejected(
+                        "discovery source SHA-256 must be lowercase hexadecimal"
+                    )
             seen_signal_ids = set()
             seen_family_instruments = set()
             for signal in self.discovery_signals:
@@ -410,6 +434,8 @@ class CanonicalBacktestSession:
             "market_state_knowledge_cutoff": self.aggregate_market_state_knowledge_cutoff.isoformat(),
             "market_state_source_ref": self.aggregate_market_state_source_ref,
             "market_state_source_sha256": self.aggregate_market_state_source_sha256,
+            "discovery_source_ref": self.discovery_source_ref,
+            "discovery_source_sha256": self.discovery_source_sha256,
             "selected_strategy_family": route.family_name,
             "route_action": (
                 "allocate" if route.allow_new_entries
@@ -448,6 +474,8 @@ class CanonicalBacktestSession:
             "aggregate_market_state_knowledge_cutoff": self.aggregate_market_state_knowledge_cutoff,
             "aggregate_market_state_source_ref": self.aggregate_market_state_source_ref,
             "aggregate_market_state_source_sha256": self.aggregate_market_state_source_sha256,
+            "discovery_source_ref": self.discovery_source_ref,
+            "discovery_source_sha256": self.discovery_source_sha256,
             "strategy_route": self.strategy_route_manifest,
         })
 
