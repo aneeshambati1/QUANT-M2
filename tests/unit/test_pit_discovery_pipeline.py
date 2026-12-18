@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from quant_next.evaluation.backtest_cli import _parse_strategy_routing
 from quant_next.discovery.pit_pipeline import (
     PITDiscoveryPipeline,
     PITDiscoveryScanRejected,
@@ -288,3 +289,21 @@ def test_sector_classification_provenance_changes_pit_discovery_hash():
     )
 
     assert first.report.input_sha256 != second.report.input_sha256
+
+
+
+def test_strategy_routing_payload_round_trips_through_backtest_parser():
+    _, rows = _price_history()
+    result = _scan(rows)
+
+    parsed = _parse_strategy_routing(
+        result.strategy_routing_payload(),
+        "synthetic-pit-discovery",
+    )
+
+    assert parsed["aggregate_market_state"] == result.aggregate_market_state
+    assert parsed["discovery_signals"] == result.signals
+    assert parsed["aggregate_market_state_knowledge_cutoff"] == result.report.knowledge_cutoff
+    assert parsed["aggregate_market_state_source_ref"] == result.source_ref
+    assert parsed["discovery_source_ref"] == result.source_ref
+    assert parsed["aggregate_market_state_source_sha256"] == result.report.input_sha256

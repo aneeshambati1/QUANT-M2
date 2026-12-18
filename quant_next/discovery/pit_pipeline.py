@@ -75,6 +75,32 @@ class PITDiscoveryScanResult:
             "discovery_source_sha256": self.report.input_sha256,
         }
 
+    def strategy_routing_payload(self) -> dict[str, object]:
+        """Return the JSON-compatible strategy_routing object for quant-m2-backtest."""
+        state = self.aggregate_market_state
+        return {
+            "schema_version": 1,
+            "aggregate_market_state": {
+                "as_of": state.as_of.isoformat(),
+                "regime": state.regime.value,
+                "advance_decline_ratio": state.advance_decline_ratio,
+                "pct_above_50dma": state.pct_above_50dma,
+                "pct_above_200dma": state.pct_above_200dma,
+                "median_realized_vol_20d": state.median_realized_vol_20d,
+                "vol_regime_percentile": state.vol_regime_percentile,
+                "cross_sectional_return_std_20d": state.cross_sectional_return_std_20d,
+                "universe_median_return_60d": state.universe_median_return_60d,
+                "n_securities": state.n_securities,
+                "data_quality_flag": state.data_quality_flag,
+            },
+            "discovery_signals": [_signal_payload(item) for item in self.signals],
+            "knowledge_cutoff": self.report.knowledge_cutoff.astimezone(IST).isoformat(),
+            "source_ref": self.source_ref,
+            "source_sha256": self.report.input_sha256,
+            "discovery_source_ref": self.source_ref,
+            "discovery_source_sha256": self.report.input_sha256,
+        }
+
 
 def _canonical_hash(value: object) -> str:
     encoded = json.dumps(
