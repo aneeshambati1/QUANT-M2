@@ -125,6 +125,26 @@ The connected Firecrawl Alexandria catalogue exposes provider capabilities again
 
 These capabilities are useful for symbol resolution, targeted corroboration, recent company context and limited data experiments. They do not replace a bulk licensed exchange archive. Per-security API queries also need careful rate/volume management and terms review before automated collection.
 
+### 3.1 Live provider pilot (18 December 2026)
+
+The connected structured-data provider was exercised against both exchanges for Reliance Industries (NSE symbol `RELIANCE`; BSE scrip `500325`) over the requested 18 December 2025–18 December 2026 window:
+
+| Test | Observed result | Engineering implication |
+|---|---|---|
+| NSE historical prices | HTTP 200; 70 daily rows returned for the requested one-year window | The 366-day per-call limit is not the same as guaranteed full trading-session coverage. Reconcile expected exchange sessions and page/window completeness. |
+| NSE corporate actions | 28 actions returned; includes dividend, bonus and demerger events, with ISIN and event dates | Useful for a targeted action cross-check, but event publication/availability timestamps still need separate evidence. |
+| BSE daily history | HTTP 200; 31 rows in the returned page, with pagination indicated; includes WAP, turnover, trade count, delivery quantity and delivery percentage | Pagination must be followed to completion and coverage reconciled. BSE delivery fields are useful but cannot be inferred for NSE where not returned. |
+| BSE corporate actions | Action records plus annual-report links, with records reaching back decades | Useful for primary-document discovery and targeted checks; report availability and action coverage still need validation. |
+
+The same date's NSE and BSE OHLC values were not identical (for example, the returned close was 1,246.00 on the NSE response and 1,245.75 on the BSE response). Do not silently average or overwrite exchange-specific observations. Preserve exchange, source, timestamp, file/response hash and the source's own field semantics; reconcile only under a documented cross-venue rule.
+
+This was a one-security provider smoke test, not a full data acquisition. No broad universe download or historical bulk import was performed. The connected provider returned the data through the Firecrawl/Alexandria integration; this does not establish that QUANT-M2's source licence registry has authorized persistent storage, automated collection, backtesting, or redistribution. Do not insert these records into the PIT store until those rights and the required archival/provenance contract have been reviewed.
+
+### 3.2 Provider not selected: EODHD
+
+The connected catalogue's live `eodhd/exchanges/list` call returned 70 exchanges but did not include India, NSE or BSE. Although its generic documentation describes global EOD, corporate-action and delisted-ticker capabilities, this observed exchange list is insufficient evidence of Indian cash-equity coverage. EODHD is therefore **not selected** for the initial NSE/BSE dataset unless it later supplies explicit exchange codes, sample ISIN/symbol coverage and written licence terms for the intended use.
+
+
 ## 4. Required QUANT-M2 dataset matrix
 
 | Data family | Required fields/evidence | Preferred acquisition route |
