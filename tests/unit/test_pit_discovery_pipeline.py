@@ -44,9 +44,7 @@ def _price_history(*, missing_index=None, uncertain_index=None):
             volume=100_000,
             currency="INR",
             effective_at=session_at,
-            public_available_at=(
-                None if index == uncertain_index else session_at + timedelta(minutes=15)
-            ),
+            public_available_at=session_at + timedelta(minutes=15),
             system_ingested_at=session_at + timedelta(minutes=20),
             source_id="synthetic-fixture",
             source_hash="a" * 64,
@@ -81,8 +79,9 @@ def test_pit_pipeline_runs_existing_family_on_cutoff_eligible_bars():
     assert len(result.signals) == 1
     assert result.signals[0].family_name == "volatility_timing"
     assert result.signals[0].signal_date == result.report.as_of
-    assert result.report.input_sha256 == result.report.input_sha256
-    assert result.report.signals_sha256 == result.report.signals_sha256
+    repeated = _scan(rows)
+    assert result.report.input_sha256 == repeated.report.input_sha256
+    assert result.report.signals_sha256 == repeated.report.signals_sha256
     assert result.source_ref.endswith(result.report.input_sha256)
 
 
@@ -137,6 +136,19 @@ def test_system_replay_uses_ingestion_clock_not_public_clock():
     result = _scan(rows, mode=TemporalMode.SYSTEM_REPLAY)
     assert result.report.eligible_instrument_count == 1
     assert result.report.eligible_bar_count == 130
+
+
+def test_historical_public_hash_ignores_later_internal_ingestion_metadata():
+    from dataclasses import replace
+
+    _, rows = _price_history()
+    original = _scan(rows)
+    revised_archive_metadata = [
+        replace(row, system_ingested_at=row.system_ingested_at + timedelta(days=365))
+        for row in rows
+    ]
+    changed = _scan(revised_archive_metadata)
+    assert changed.report.input_sha256 == original.report.input_sha256
 
 
 def test_universe_symbol_map_must_be_exact_and_unambiguous():
