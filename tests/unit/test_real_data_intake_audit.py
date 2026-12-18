@@ -21,8 +21,8 @@ def _valid_manifest(root: Path) -> Path:
     (root / "evidence" / "licence.pdf").write_bytes(licence_bytes)
     licence_sha = hashlib.sha256(licence_bytes).hexdigest()
     dataset_names = (
-        "raw_eod_ohlcv", "corporate_actions", "historical_quotes", "volume_adv",
-        "market_restrictions", "sectors", "nifty_500_tri",
+        "raw_eod_ohlcv", "corporate_actions", "historical_quotes", "return_panel",
+        "cash_returns", "volume_adv", "market_restrictions", "sectors", "nifty_500_tri",
         "investable_universe_benchmark", "broker_fee_schedule", "tax_policy_schedule",
     )
     datasets = {}
@@ -36,6 +36,8 @@ def _valid_manifest(root: Path) -> Path:
                 "raw_eod_ohlcv": "eod_ohlcv",
                 "corporate_actions": "corporate_actions",
                 "historical_quotes": "historical_quotes",
+                "return_panel": "historical_return_panel",
+                "cash_returns": "cash_rate",
                 "volume_adv": "derived_volume_adv",
                 "market_restrictions": "market_restrictions",
                 "sectors": "sector_classification",
@@ -70,7 +72,8 @@ def _valid_manifest(root: Path) -> Path:
             "source_id": "fixture:approved", "provider": "Fixture",
             "data_types": [
                 "eod_ohlcv", "corporate_actions", "historical_quotes",
-                "derived_volume_adv", "market_restrictions", "sector_classification",
+                "historical_return_panel", "cash_rate", "derived_volume_adv",
+                "market_restrictions", "sector_classification",
                 "benchmark_tri", "universe_benchmark", "broker_fee_schedule",
                 "tax_policy_schedule", "exchange_calendar", "historical_universe",
                 "round_trip_cost_assumptions", "duration_model_calibration", "ood_calibration_data"
