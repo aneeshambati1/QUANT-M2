@@ -227,7 +227,10 @@ class RiskAuthority:
             elif limit.limit_type == LimitType.SECTOR_CONCENTRATION:
                 if limit.scope_identifier:
                     target_sector = limit.scope_identifier.strip().upper()
-                    if candidate_sector != target_sector:
+                    # An unclassified candidate may belong to this scoped
+                    # sector; count it conservatively instead of bypassing
+                    # the check because its PIT label is missing.
+                    if candidate_sector not in {target_sector, "UNCLASSIFIED"}:
                         continue
                 else:
                     target_sector = candidate_sector
@@ -254,7 +257,9 @@ class RiskAuthority:
                     Decimal("0"),
                 )
                 proposed_sector_value = (
-                    proposed_value if candidate_sector == target_sector else Decimal("0")
+                    proposed_value
+                    if candidate_sector in {target_sector, "UNCLASSIFIED"}
+                    else Decimal("0")
                 )
                 sector_ratio = (
                     held_sector + pending_sector + proposed_sector_value
@@ -265,7 +270,7 @@ class RiskAuthority:
                 max_quantity = max(
                     Decimal("0"),
                     (remaining_capacity / current_price).to_integral_value(rounding="ROUND_FLOOR"),
-                ) if candidate_sector == target_sector else order_state.remaining_quantity
+                ) if candidate_sector in {target_sector, "UNCLASSIFIED"} else order_state.remaining_quantity
                 results.append(CheckResult(
                     passed=sector_ratio <= limit.threshold,
                     limit=limit,
