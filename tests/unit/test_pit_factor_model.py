@@ -115,7 +115,7 @@ def test_mixed_feature_snapshots_for_one_instrument_are_rejected():
     row = _observations()[0]
     features = dict(row.features)
     features["short_term_reversal_1m"] = _feature(row.instrument_id, "short_term_reversal_1m", 2, snapshot="b" * 64)
-    with pytest.raises(ValueError, match="same version and input snapshot"):
+    with pytest.raises(ValueError, match="share one version and input snapshot"):
         PITFactorObservation(row.instrument_id, row.symbol, row.sector, features)
 
 
@@ -137,7 +137,15 @@ def test_uncertain_availability_is_rejected():
 
 def test_duplicate_securities_are_rejected():
     rows = _observations()
-    rows[-1] = PITFactorObservation(rows[0].instrument_id, "DUPLICATE", rows[-1].sector, rows[-1].features, rows[-1].sector_evidence)
+    duplicate_instrument = rows[0].instrument_id
+    duplicate_features = {
+        name: _feature(duplicate_instrument, name, feature.value)
+        for name, feature in rows[-1].features.items()
+    }
+    rows[-1] = PITFactorObservation(
+        duplicate_instrument, "DUPLICATE", rows[-1].sector, duplicate_features,
+        _sector(rows[-1].sector),
+    )
     with pytest.raises(PITFactorInputRejected, match="duplicate"):
         PITCrossSectionalFactorRanker(_config()).rank(rows, effective_cutoff=EFFECTIVE, knowledge_cutoff=KNOWLEDGE, mode=TemporalMode.HISTORICAL_PUBLIC)
 
