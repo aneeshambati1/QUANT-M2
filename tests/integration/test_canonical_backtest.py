@@ -534,7 +534,7 @@ def test_canonical_backtest_keeps_cash_in_watch_only_volatility_regime(tmp_path)
             bot_config=config,
             execution_journal_dir=tmp_path / "journals",
         ).run_grid(
-            (session,),
+            (session, next_session),
             aum_levels=(Decimal("1000000"), Decimal("2000000")),
             cost_multipliers=(Decimal("1"), Decimal("2"), Decimal("3")),
             manifest=manifest,
@@ -711,6 +711,17 @@ def test_canonical_backtest_active_uptrend_route_opens_momentum_candidate(tmp_pa
         MarketRegime.TRENDING_UP,
         (_strategy_signal(security_id, "momentum_cross_sectional", day),),
     )
+    next_day = date(2025, 1, 13)
+    next_session = _routed_session(
+        security_id,
+        next_day,
+        MarketRegime.TRENDING_UP,
+        (_strategy_signal(security_id, "momentum_cross_sectional", next_day),),
+    )
+    next_session = replace(
+        next_session,
+        tax_cost_rate_on_sales={security_id: Decimal("0.001")},
+    )
     ledger = SQLiteTrialLedger(":memory:")
     manifest = ExperimentManifest(
         experiment_name="canonical-active-momentum-route",
@@ -762,6 +773,7 @@ def test_canonical_backtest_active_uptrend_route_opens_momentum_candidate(tmp_pa
         assert sum(result.fills for result in report.results) >= 1
         assert all(Path(result.execution_journal_ref).exists() for result in report.results)
         assert session.strategy_entry_eligible_security_ids == (security_id,)
+        assert next_session.strategy_entry_eligible_security_ids == (security_id,)
         assert ledger.total_trials() == 6
     finally:
         ledger.close()
