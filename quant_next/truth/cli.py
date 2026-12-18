@@ -57,6 +57,7 @@ from quant_next.truth.providers.bse_bhav import BSEBhavcopyProvider
 from quant_next.truth.providers.nse_bhav import NSEBhavcopyProvider
 from quant_next.truth.providers.nse_ingestion import NSEIngestionEngine
 from quant_next.truth.providers.nse_downloader import NSEArchiveDownloader
+from quant_next.truth.providers.bse_downloader import BSEUDiffArchiveDownloader
 from quant_next.truth.universe_instrument import PITInstrumentUniverseBuilder
 from quant_next.discovery.runner import run_pit_discovery
 
@@ -140,6 +141,33 @@ def _parser() -> argparse.ArgumentParser:
     download_nse.add_argument("--confirm-public-report-use", action="store_true",
                               help="attest that this download is within the terms for the selected public reports")
     download_nse.add_argument("--output", type=Path)
+
+    download_bse = commands.add_parser(
+        "download-bse-range",
+        help="download official BSE UDiFF equity bhavcopy files for explicit exchange sessions",
+    )
+    download_bse.add_argument("--start-date", type=_iso_date, required=True)
+    download_bse.add_argument("--end-date", type=_iso_date, required=True)
+    download_bse.add_argument("--directory", type=Path, required=True)
+    download_bse.add_argument("--store-dir", type=Path, required=True,
+                              help="PIT store containing reviewed BSE data and calendar permissions")
+    download_bse.add_argument("--source-id", default="bse:cm:public_reports:udiff_bhavcopy",
+                              help="exact registered source ID for this BSE public-report product")
+    download_bse.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    download_bse.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                              default=SourceUse.BACKTEST.value)
+    download_bse.add_argument("--calendar-sessions-csv", type=Path, required=True,
+                              help="CSV of actual BSE exchange sessions, including special sessions")
+    download_bse.add_argument("--calendar-sessions-date-column", default="session_date")
+    download_bse.add_argument("--calendar-source-id", required=True)
+    download_bse.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                              default=CalendarGrade.VERIFIED_OFFICIAL.value)
+    download_bse.add_argument("--delay-seconds", type=float, default=1.5)
+    download_bse.add_argument("--max-retries", type=int, default=3)
+    download_bse.add_argument("--timeout-seconds", type=int, default=30)
+    download_bse.add_argument("--confirm-public-report-use", action="store_true",
+                              help="attest that the intended download/use is within applicable BSE terms")
+    download_bse.add_argument("--output", type=Path)
 
     ingest = commands.add_parser(
         "ingest-local",
@@ -888,6 +916,110 @@ def _download_nse_range(args: argparse.Namespace) -> int:
                 for item in report.results
             ],
             "next_step": "Import with the same --source-id and a valid permission cutoff; supply actual publication-time evidence before strict historical-public materialization.",
+        })
+        return 0 if report.failed == 0 else 1
+    finally:
+        store.close()
+
+
+def _download_bse_range(args: argparse.Namespace) -> int:
+    if not args.confirm_public_report_use:
+        raise ValueError(
+            "download requires --confirm-public-report-use; the flag records "
+            "your attestation and does not grant rights to chargeable bulk data"
+        )
+    if args.end_date < args.start_date:
+        raise ValueError("--end-date must be on or after --start-date")
+    if (
+        not isinstance(args.delay_seconds, (int, float))
+        or isinstance(args.delay_seconds, bool)
+        or not math.isfinite(args.delay_seconds)
+        or args.delay_seconds < 0
+        or isinstance(args.max_retries, bool)
+        or not isinstance(args.max_retries, int)
+        or args.max_retries < 1
+        or isinstance(args.timeout_seconds, bool)
+        or not isinstance(args.timeout_seconds, int)
+        or args.timeout_seconds < 1
+    ):
+        raise ValueError("delay must be finite/non-negative; retries and timeout must be positive")
+
+    calendar, calendar_sha, calendar_mode = _load_exchange_calendar(
+        args, "BSE", require_explicit_sessions=True,
+    )
+    sessions = tuple(calendar.trading_days(args.start_date, args.end_date))
+    if not sessions:
+        raise ValueError("the requested date range contains no BSE sessions in the supplied calendar")
+
+    permission_use = SourceUse(args.use)
+    store = PersistentPITStore(args.store_dir)
+    try:
+        registry = SourceRegistry(store)
+        eod_authorization = registry.authorize(
+            args.source_id,
+            "eod_ohlcv",
+            permission_use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        calendar_authorization = registry.authorize(
+            args.calendar_source_id,
+            "exchange_calendar",
+            permission_use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        downloader = BSEUDiffArchiveDownloader(
+            args.directory,
+            delay_sec=args.delay_seconds,
+            max_retries=args.max_retries,
+            timeout_sec=args.timeout_seconds,
+        )
+        report = downloader.download_sessions(sessions)
+        _write_json(args.output, {
+            "schema_version": 1,
+            "operation": "bse_public_report_download",
+            "exchange": "BSE",
+            "format": "UDIFF_EQUITY",
+            "start_date": args.start_date.isoformat(),
+            "end_date": args.end_date.isoformat(),
+            "source_id": args.source_id,
+            "permission_use": permission_use.value,
+            "permission_cutoff": args.permission_cutoff.isoformat(),
+            "source_permission_revision_id": eod_authorization.revision_id,
+            "calendar_source_id": args.calendar_source_id,
+            "calendar_permission_revision_id": calendar_authorization.revision_id,
+            "calendar_grade": calendar.grade.value,
+            "calendar_mode": calendar_mode,
+            "calendar_session_count": len(sessions),
+            "calendar_file_sha256": calendar_sha,
+            "operator_use_attestation": "CONFIRMED_NOT_INDEPENDENTLY_VERIFIED",
+            "requested_sessions": report.requested,
+            "downloaded": report.downloaded,
+            "failed": report.failed,
+            "skipped_existing": report.skipped_existing,
+            "failed_dates": [day.isoformat() for day in report.failed_dates],
+            "files": [
+                {
+                    "trade_date": item.trade_date.isoformat(),
+                    "status": item.status,
+                    "csv_path": item.file_path,
+                    "bytes_downloaded": item.bytes_downloaded,
+                    "row_count": item.row_count,
+                    "error": item.error,
+                    "archive_path": item.archive_path,
+                    "archive_sha256": item.archive_sha256,
+                    "csv_sha256": item.csv_sha256,
+                }
+                for item in report.results
+            ],
+            "next_step": (
+                "Import with quant-m2-data ingest-local --exchange BSE and the same "
+                "--source-id; supply actual publication-time evidence before strict "
+                "historical-public materialization."
+            ),
         })
         return 0 if report.failed == 0 else 1
     finally:
@@ -1818,6 +1950,8 @@ def main(argv: list[str] | None = None) -> int:
             return _register_source(args)
         if args.command == "download-nse-range":
             return _download_nse_range(args)
+        if args.command == "download-bse-range":
+            return _download_bse_range(args)
         if args.command == "ingest-local":
             return _ingest_local(args)
         if args.command == "ingest-corporate-actions":

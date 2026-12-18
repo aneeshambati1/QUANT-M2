@@ -847,6 +847,129 @@ def test_download_nse_range_cli_reports_failed_dates_with_nonzero_exit(tmp_path,
     assert report["failed"] == 1
     assert report["failed_dates"] == ["2024-01-01"]
 
+def test_download_bse_range_cli_requires_permissions_and_attestation(tmp_path, monkeypatch, capsys):
+    from quant_next.truth.providers.bse_downloader import BSEDownloadReport, BSEDownloadResult
+    from quant_next.truth.cli import BSEUDiffArchiveDownloader
+
+    captured = {}
+    def fake_download_sessions(self, sessions):
+        captured["sessions"] = sessions
+        day = sessions[0]
+        return BSEDownloadReport(
+            requested=len(sessions),
+            downloaded=1,
+            failed=0,
+            skipped_existing=len(sessions) - 1,
+            results=[
+                BSEDownloadResult(
+                    day,
+                    "downloaded",
+                    str(tmp_path / "BhavCopy_BSE_CM_0_0_0_20261218_F_0000.CSV"),
+                    1024,
+                    archive_path=str(tmp_path / "archives" / "source.raw"),
+                    archive_sha256="a" * 64,
+                    csv_sha256="b" * 64,
+                    row_count=1,
+                )
+            ],
+        )
+    monkeypatch.setattr(BSEUDiffArchiveDownloader, "download_sessions", fake_download_sessions)
+
+    sessions_file = tmp_path / "bse-sessions.csv"
+    sessions_file.write_text("session_date\n2026-12-18\n", encoding="utf-8")
+    store_dir = tmp_path / "pit"
+    output = tmp_path / "bse-download.json"
+    common = [
+        "download-bse-range",
+        "--start-date", "2026-12-18",
+        "--end-date", "2026-12-18",
+        "--directory", str(tmp_path / "downloads"),
+        "--store-dir", str(store_dir),
+        "--source-id", "fixture:bse-eod",
+        "--permission-cutoff", "2026-12-17T09:00:00+00:00",
+        "--use", "backtest",
+        "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:bse-calendar",
+        "--calendar-grade", "verified_official",
+        "--output", str(output),
+    ]
+
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 2
+    assert "no source permission revision" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    _register_source(store_dir, "fixture:bse-eod", "eod_ohlcv")
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 2
+    assert "no source permission revision" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    _register_source(store_dir, "fixture:bse-calendar", "exchange_calendar")
+    rc = main(common)
+    assert rc == 2
+    assert "requires --confirm-public-report-use" in capsys.readouterr().err
+    assert "sessions" not in captured
+
+    rc = main(common + ["--confirm-public-report-use"])
+    assert rc == 0
+    assert captured["sessions"] == (date(2026, 12, 18),)
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["operation"] == "bse_public_report_download"
+    assert report["exchange"] == "BSE"
+    assert report["format"] == "UDIFF_EQUITY"
+    assert report["operator_use_attestation"] == "CONFIRMED_NOT_INDEPENDENTLY_VERIFIED"
+    assert report["source_permission_revision_id"]
+    assert report["calendar_permission_revision_id"]
+    assert report["files"][0]["row_count"] == 1
+    assert report["files"][0]["archive_sha256"] == "a" * 64
+    assert report["files"][0]["csv_sha256"] == "b" * 64
+
+
+def test_download_bse_range_cli_reports_failed_dates_with_nonzero_exit(tmp_path, monkeypatch):
+    from quant_next.truth.providers.bse_downloader import BSEDownloadReport, BSEDownloadResult
+    from quant_next.truth.cli import BSEUDiffArchiveDownloader
+
+    def fake_download_sessions(self, sessions):
+        return BSEDownloadReport(
+            requested=len(sessions),
+            downloaded=0,
+            failed=len(sessions),
+            skipped_existing=0,
+            failed_dates=list(sessions),
+            results=[
+                BSEDownloadResult(day, "failed", None, 0, "fixture failure")
+                for day in sessions
+            ],
+        )
+    monkeypatch.setattr(BSEUDiffArchiveDownloader, "download_sessions", fake_download_sessions)
+    store_dir = tmp_path / "pit"
+    _register_source(store_dir, "fixture:bse-eod", "eod_ohlcv")
+    _register_source(store_dir, "fixture:bse-calendar", "exchange_calendar")
+    sessions_file = tmp_path / "bse-sessions.csv"
+    sessions_file.write_text("session_date\n2026-12-18\n", encoding="utf-8")
+
+    rc = main([
+        "download-bse-range",
+        "--start-date", "2026-12-18",
+        "--end-date", "2026-12-18",
+        "--directory", str(tmp_path / "downloads"),
+        "--store-dir", str(store_dir),
+        "--source-id", "fixture:bse-eod",
+        "--permission-cutoff", "2026-12-17T09:00:00+00:00",
+        "--use", "backtest",
+        "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:bse-calendar",
+        "--confirm-public-report-use",
+        "--output", str(tmp_path / "report.json"),
+    ])
+
+    assert rc == 1
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert report["failed"] == 1
+    assert report["failed_dates"] == ["2026-12-18"]
+
+
 def test_forecast_pit_session_cli_builds_paper_compatible_forecasts(tmp_path):
     from datetime import time
     from zoneinfo import ZoneInfo

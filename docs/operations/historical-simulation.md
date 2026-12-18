@@ -309,10 +309,9 @@ purchased or downloaded by this work.
 ## Raw EOD to PIT feature preparation
 
 The canonical raw-data layer has an operator-driven path into adjusted
-bars and per-session point-in-time features. NSE public-report download is
-available as an optional acquisition step; BSE files remain operator-supplied.
-Downloading does not register source permissions, verify licence rights, or
-ingest data.
+bars and per-session point-in-time features. NSE and BSE public-report
+downloaders are available as optional acquisition steps. Downloading does not
+register source permissions, verify licence rights, or ingest data.
 
 ### 0. Download NSE daily reports (optional)
 
@@ -338,6 +337,36 @@ The confirmation flag is an operator attestation, not a licence or independent
 rights check. NSE may block automated downloads from cloud IPs; failed dates
 are reported and never filled with fabricated rows. Keep the original
 `archives/` directory with the extracted CSVs for audit.
+
+### 0B. Download BSE UDiFF equity reports (optional)
+
+Use the BSE downloader only with an explicit BSE exchange-session CSV and
+source-registry permission for the exact data product. The downloader writes
+the current BSE UDiFF equity filename and retains the original response bytes
+in a content-addressed `archives/` subdirectory.
+
+```bash
+quant-m2-data download-bse-range \\
+  --start-date 2026-12-01 \\
+  --end-date 2026-12-18 \\
+  --directory data/bse_bhavcopy \\
+  --store-dir data/pit \\
+  --calendar-sessions-csv data/bse-sessions.csv \\
+  --calendar-source-id bse-calendar-2026 \\
+  --source-id bse:cm:public_reports:udiff_bhavcopy \\
+  --permission-cutoff 2026-12-18T01:00:00+00:00 \\
+  --use backtest \\
+  --confirm-public-report-use \\
+  --output reports/bse-download.json
+```
+
+The example is a command template, not a claim that its source permission is
+already registered. The source and calendar permissions must be registered
+and reviewed first. The confirmation flag is only an operator attestation.
+BSE responses may deny automated access; failed dates remain explicit. The
+downloader checks UDiFF headers and the internal `TradDt` value against the
+requested session before writing the CSV. It does not backfill missing dates,
+infer a calendar, or establish permission to archive or backtest on the data.
 
 ### 1. Ingest EOD with publication evidence
 
