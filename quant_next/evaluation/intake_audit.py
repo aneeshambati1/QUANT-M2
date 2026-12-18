@@ -51,10 +51,17 @@ def _aware_datetime(value: Any) -> bool:
     return parsed.tzinfo is not None and parsed.utcoffset() is not None
 
 
-def _sha256_path(path: Path) -> str:
+def _sha256_path(path: Path, root: Path) -> str:
     digest = hashlib.sha256()
     files = (path,) if path.is_file() else tuple(sorted(p for p in path.rglob("*") if p.is_file()))
     for item in files:
+        resolved_item = item.resolve()
+        try:
+            resolved_item.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"artifact contains a path outside --repo-root: {item}") from exc
+        if item.is_symlink():
+            raise ValueError(f"artifact contains a symlink and cannot be audited safely: {item}")
         if path.is_dir():
             relative = item.relative_to(path).as_posix().encode("utf-8")
             digest.update(len(relative).to_bytes(8, "big"))
@@ -255,7 +262,7 @@ def _audit_artifact(
     if not files:
         blockers.append(f"{label} artifact is empty: {raw_path}")
         return
-    digest = _sha256_path(candidate)
+    digest = _sha256_path(candidate, root)
     if declared_sha is not None:
         if not isinstance(declared_sha, str) or not _SHA256.fullmatch(declared_sha):
             blockers.append(f"{label} declared SHA-256 is malformed")
