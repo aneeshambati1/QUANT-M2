@@ -2063,6 +2063,291 @@ def _ingest_pit_return_panel(args: argparse.Namespace) -> int:
 
 
 
+
+def _ingest_benchmark_returns(args: argparse.Namespace) -> int:
+    """Persist daily benchmark return revisions from source-authorized TRI levels."""
+    if args.output.exists():
+        raise ValueError(f"benchmark output already exists; refusing overwrite: {args.output}")
+    if not args.confirm_authorized_use:
+        raise ValueError(
+            "benchmark import requires --confirm-authorized-use; "
+            "the flag records an operator attestation and does not grant data rights"
+        )
+    if not args.benchmark_csv.is_file():
+        raise ValueError(f"benchmark CSV does not exist: {args.benchmark_csv}")
+    if args.end_date < args.start_date:
+        raise ValueError("--end-date must be on or after --start-date")
+    if args.cutoff_at.astimezone(ZoneInfo("Asia/Kolkata")).date() < args.end_date:
+        raise ValueError("--cutoff-at must fall on or after --end-date in Asia/Kolkata")
+
+    calendar, calendar_sha, calendar_mode = _load_exchange_calendar(
+        args,
+        args.exchange,
+        require_explicit_sessions=True,
+        require_verified_grade=True,
+    )
+    expected_sessions = tuple(calendar.trading_days(args.start_date, args.end_date))
+    if not expected_sessions:
+        raise ValueError("verified exchange calendar has no benchmark sessions in the requested period")
+    first_prior_session = calendar.shift_trading_days(args.start_date, -1)
+    raw = args.benchmark_csv.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    calendar_raw = args.calendar_sessions_csv.read_bytes()
+
+    try:
+        decoded = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("benchmark CSV must be UTF-8") from exc
+    reader = csv.DictReader(decoded.splitlines())
+    if not reader.fieldnames:
+        raise ValueError("benchmark CSV has no header")
+    columns = {str(name).strip().lower(): name for name in reader.fieldnames if name}
+    required = {
+        "session_date", "benchmark_level", "previous_session_date",
+        "previous_benchmark_level", "public_available_at",
+        "vendor_available_at", "source_ref",
+    }
+    missing = sorted(required - set(columns))
+    if missing:
+        raise ValueError("benchmark CSV is missing columns: " + ", ".join(missing))
+
+    def cell(row: dict[str, Any], name: str) -> str:
+        column = columns.get(name)
+        return (row.get(column) or "").strip() if column else ""
+
+    rows: dict[date, dict[str, Any]] = {}
+    previous_level_by_date: dict[date, Decimal] = {}
+    for line_number, row in enumerate(reader, start=2):
+        if None in row or any(value is None for value in row.values()):
+            raise ValueError(f"benchmark CSV row {line_number} is malformed")
+        try:
+            session_date = date.fromisoformat(cell(row, "session_date"))
+            previous_session_date = date.fromisoformat(cell(row, "previous_session_date"))
+            level = Decimal(cell(row, "benchmark_level"))
+            previous_level = Decimal(cell(row, "previous_benchmark_level"))
+            public_available_at = _iso_datetime(cell(row, "public_available_at"))
+            vendor_available_at = _iso_datetime(cell(row, "vendor_available_at"))
+        except (TypeError, ValueError, InvalidOperation) as exc:
+            raise ValueError(f"invalid benchmark CSV row {line_number}: {exc}") from exc
+        if session_date not in expected_sessions:
+            raise ValueError(f"benchmark CSV row {line_number} is not an expected exchange session")
+        if session_date in rows:
+            raise ValueError(f"duplicate benchmark session {session_date}")
+        expected_previous = calendar.shift_trading_days(session_date, -1)
+        if previous_session_date != expected_previous:
+            raise ValueError(
+                f"benchmark CSV row {line_number} has previous_session_date={previous_session_date}; "
+                f"expected {expected_previous}"
+            )
+        if (
+            not level.is_finite() or level <= 0
+            or not previous_level.is_finite() or previous_level <= 0
+        ):
+            raise ValueError(f"benchmark levels at row {line_number} must be positive finite decimals")
+        if public_available_at > args.cutoff_at or vendor_available_at > args.cutoff_at:
+            raise ValueError(f"benchmark row {line_number} was not available by --cutoff-at")
+        source_ref = cell(row, "source_ref")
+        if not source_ref:
+            raise ValueError(f"source_ref is required at benchmark CSV row {line_number}")
+        simple_return = (level / previous_level) - Decimal("1")
+        if not simple_return.is_finite() or simple_return <= Decimal("-1"):
+            raise ValueError(f"computed benchmark return at row {line_number} must be finite and greater than -100%")
+        rows[session_date] = {
+            "level": level,
+            "previous_level": previous_level,
+            "previous_session_date": previous_session_date,
+            "simple_return": simple_return,
+            "public_available_at": public_available_at,
+            "vendor_available_at": vendor_available_at,
+            "source_ref": source_ref,
+        }
+        previous_level_by_date[session_date] = level
+
+    if set(rows) != set(expected_sessions):
+        missing_sessions = sorted(set(expected_sessions) - set(rows))
+        raise ValueError(
+            f"benchmark TRI must cover every verified exchange session; missing={missing_sessions[:10]}"
+        )
+    ordered_sessions = tuple(sorted(rows))
+    for previous_day, current_day in zip(ordered_sessions, ordered_sessions[1:]):
+        current_previous_level = rows[current_day]["previous_level"]
+        prior_level = rows[previous_day]["level"]
+        if current_previous_level != prior_level:
+            raise ValueError(
+                f"benchmark level chain is discontinuous: previous level for {current_day} "
+                f"does not equal the TRI level at {previous_day}"
+            )
+    if first_prior_session is None:
+        raise ValueError("verified exchange calendar must include the session immediately before start-date")
+    if rows[ordered_sessions[0]]["previous_session_date"] != first_prior_session:
+        raise ValueError("first benchmark row does not link to the prior exchange session")
+
+    use = SourceUse(args.use)
+    required_type = (
+        "benchmark_tri" if args.benchmark_kind == "nifty_500_tri"
+        else "universe_benchmark"
+    )
+    benchmark_id = (
+        "NIFTY_500_TRI" if args.benchmark_kind == "nifty_500_tri"
+        else "INVESTABLE_UNIVERSE"
+    )
+    store = PersistentPITStore(args.store_dir)
+    ingested_at = datetime.now(timezone.utc)
+    try:
+        registry = SourceRegistry(store)
+        benchmark_authorization = registry.authorize(
+            args.source_id,
+            required_type,
+            use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        calendar_authorization = registry.authorize(
+            args.calendar_source_id,
+            "exchange_calendar",
+            use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        store.con.execute("BEGIN TRANSACTION")
+        try:
+            benchmark_archive_hash = store.store_raw_file(
+                raw,
+                args.source_id,
+                args.benchmark_csv.name,
+                license_tag="OPERATOR_SUPPLIED_BENCHMARK_TRI",
+                acquired_method="operator_supplied_local",
+            )
+            calendar_archive_hash = store.store_raw_file(
+                calendar_raw,
+                args.calendar_source_id,
+                args.calendar_sessions_csv.name,
+                license_tag="OPERATOR_SUPPLIED_VERIFIED_EXCHANGE_CALENDAR",
+                acquired_method="operator_supplied_local",
+            )
+            revision_ids = []
+            skipped_existing = 0
+            ist = ZoneInfo("Asia/Kolkata")
+            for session_date in ordered_sessions:
+                row = rows[session_date]
+                entity_key = f"{benchmark_id}|{session_date.isoformat()}"
+                effective_from = datetime.combine(session_date, dt_time.min, tzinfo=ist)
+                existing = store.con.execute(
+                    "SELECT revision_id FROM pit_revisions WHERE entity_key=? "
+                    "AND record_type='benchmark_return_observation' AND source_id=? "
+                    "AND source_hash=? AND effective_from=? LIMIT 1",
+                    [entity_key, "benchmark_return_observation", args.source_id, digest, effective_from],
+                ).fetchone()
+                if existing:
+                    revision_ids.append(existing[0])
+                    skipped_existing += 1
+                    continue
+                previous = store.query_at(
+                    entity_key,
+                    "benchmark_return_observation",
+                    knowledge_cutoff=ingested_at,
+                    effective_at=effective_from,
+                    mode=TemporalMode.SYSTEM_REPLAY,
+                )
+                payload = {
+                    "benchmark_id": benchmark_id,
+                    "benchmark_kind": args.benchmark_kind,
+                    "exchange": args.exchange,
+                    "session_date": session_date.isoformat(),
+                    "benchmark_level": str(row["level"]),
+                    "previous_session_date": row["previous_session_date"].isoformat(),
+                    "previous_benchmark_level": str(row["previous_level"]),
+                    "simple_return": str(row["simple_return"]),
+                    "source_ref": row["source_ref"],
+                    "source_file_sha256": digest,
+                    "source_archive_sha256": benchmark_archive_hash,
+                    "public_available_at": row["public_available_at"].isoformat(),
+                    "vendor_available_at": row["vendor_available_at"].isoformat(),
+                    "permission_revision_id": benchmark_authorization.revision_id,
+                    "calendar_source_id": args.calendar_source_id,
+                    "calendar_sha256": calendar_sha,
+                    "calendar_archive_sha256": calendar_archive_hash,
+                    "calendar_permission_revision_id": calendar_authorization.revision_id,
+                }
+                revision_id = make_revision_id(
+                    entity_key,
+                    "benchmark_return_observation",
+                    digest,
+                    ingested_at,
+                    nonce=json.dumps(payload, sort_keys=True, separators=(",", ":")),
+                )
+                store.append_revision(PITRevision(
+                    revision_id=revision_id,
+                    entity_key=entity_key,
+                    record_type="benchmark_return_observation",
+                    payload=payload,
+                    effective_from=effective_from,
+                    public_available_at=row["public_available_at"],
+                    vendor_available_at=row["vendor_available_at"],
+                    system_ingested_at=ingested_at,
+                    revision_recorded_at=ingested_at,
+                    source_published_at=row["public_available_at"],
+                    source_timezone=str(row["public_available_at"].tzinfo),
+                    supersedes_revision_id=previous.revision_id if previous else None,
+                    source_id=args.source_id,
+                    source_hash=digest,
+                    revision_reason="benchmark_total_return_observation_import",
+                    availability_uncertain=False,
+                ))
+                revision_ids.append(revision_id)
+            store.con.execute("COMMIT")
+        except Exception:
+            store.con.execute("ROLLBACK")
+            raise
+    finally:
+        store.close()
+
+    observations = [
+        {
+            "session_date": day.isoformat(),
+            "benchmark_level": str(rows[day]["level"]),
+            "previous_session_date": rows[day]["previous_session_date"].isoformat(),
+            "previous_benchmark_level": str(rows[day]["previous_level"]),
+            "simple_return": str(rows[day]["simple_return"]),
+            "public_available_at": rows[day]["public_available_at"].isoformat(),
+            "vendor_available_at": rows[day]["vendor_available_at"].isoformat(),
+            "source_ref": rows[day]["source_ref"],
+            "revision_id": revision_id,
+        }
+        for day, revision_id in zip(ordered_sessions, revision_ids)
+    ]
+    _write_json(args.output, {
+        "schema_version": 1,
+        "operation": "pit_benchmark_return_series",
+        "benchmark_id": benchmark_id,
+        "benchmark_kind": args.benchmark_kind,
+        "exchange": args.exchange,
+        "source_id": args.source_id,
+        "source_data_type": required_type,
+        "source_permission_revision_id": benchmark_authorization.revision_id,
+        "source_file_sha256": digest,
+        "source_archive_sha256": benchmark_archive_hash,
+        "calendar_source_id": args.calendar_source_id,
+        "calendar_permission_revision_id": calendar_authorization.revision_id,
+        "calendar_grade": calendar.grade.value,
+        "calendar_sha256": calendar_sha,
+        "calendar_archive_sha256": calendar_archive_hash,
+        "start_date": args.start_date.isoformat(),
+        "end_date": args.end_date.isoformat(),
+        "cutoff_at": args.cutoff_at.isoformat(),
+        "permission_cutoff": args.permission_cutoff.isoformat(),
+        "observation_count": len(observations),
+        "revision_ids": revision_ids,
+        "already_imported_rows": skipped_existing,
+        "status": "IMPORTED_REQUIRES_INDEPENDENT_BENCHMARK_METHOD_AND_COVERAGE_REVIEW",
+        "observations": observations,
+    })
+    return 0
+
+
+
 def _enrich_pit_market_input(args: argparse.Namespace) -> int:
     """Attach PIT restrictions and PIT issuer sectors to a new session input file.
 
