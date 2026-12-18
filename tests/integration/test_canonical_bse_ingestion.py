@@ -204,7 +204,9 @@ def test_bse_udiff_download_output_flows_into_canonical_pit_store(tmp_path, serv
     persisted = store.con.execute(
         "SELECT symbol, isin, series, close FROM fact_eod_ohlcv_raw WHERE exchange='BSE'"
     ).fetchone()
-    assert persisted == ("ABB", "INE117A01022", "A", "7507.85")
+    assert persisted is not None
+    assert persisted[:3] == ("ABB", "INE117A01022", "A")
+    assert Decimal(persisted[3]) == Decimal("7507.85")
 
 
 def test_bse_duplicate_file_is_skipped_and_not_double_counted(tmp_path, service):

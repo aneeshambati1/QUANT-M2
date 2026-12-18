@@ -30,7 +30,7 @@ The risk-hardening code commit `0d1547f8f02f58c91d3cc9e4b7e4ced570f48cbd` passed
 |---|---|---|---|
 | W0 | Repository consolidation | Partial | Reconcile the stacked draft PRs, one canonical run path, retire/quarantine superseded paths, test the integrated branch, update the implementation snapshot. |
 | W1 | Source permissions and data acquisition | Open / external gate | Written permission for each dataset/use, verified source documents, date coverage, delivery format and licence scope. |
-| W2 | NSE/BSE raw EOD and security universe | Partial | BSE legacy and UDiFF parsers now have unit/integration coverage. Obtain complete historical archives and effective-dated security/series files; include suspensions, delistings, dual listings and symbol/ISIN lineage. |
+| W2 | NSE/BSE raw EOD and security universe | Partial | BSE legacy and UDiFF parsers have unit/integration coverage; a permission-gated BSE UDiFF session downloader and CLI are implemented, with original-byte hashing, internal-date checks and explicit calendar/source permissions. Obtain complete historical archives and effective-dated security/series files; include suspensions, delistings, dual listings and symbol/ISIN lineage. |
 | W3 | Corporate actions and adjusted history | Partial | Verify splits, bonuses, rights, dividends, mergers/demergers and adjustment conventions against primary-source cases; publish adjusted-price coverage. |
 | W4 | Quotes, liquidity and restrictions | Open / external gate | Source-backed historical bid/ask and size or an explicitly approved alternative execution specification; prior-only ADV; dated circuits, price bands, surveillance and side permissions. |
 | W5 | PIT fundamentals, filings and sectors | Partial | Complete source-attributed, point-in-time financial statements, estimate history, event timestamps, sector revisions and coverage for the selected research universe. |
@@ -47,7 +47,7 @@ The risk-hardening code commit `0d1547f8f02f58c91d3cc9e4b7e4ced570f48cbd` passed
 The development branch contains substantial implementations that should be completed or validated, not casually replaced:
 
 - Bitemporal PIT records, persistent PIT store, instrument identity/security master and universe builder.
-- NSE/BSE local EOD ingestion, raw-file hashing/archival and parser/quarantine paths.
+- NSE/BSE local EOD ingestion, raw-file hashing/archival and parser/quarantine paths; optional permission-gated NSE and BSE UDiFF public-report downloaders.
 - Source permission registry and historical coverage audit contracts.
 - PIT feature store and price-based discovery handoff.
 - Momentum, reversal and volatility-timing discovery families; PIT earnings-surprise/PEAD research.

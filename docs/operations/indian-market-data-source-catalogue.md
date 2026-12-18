@@ -180,7 +180,7 @@ A historical feature is eligible only when its effective time, public-availabili
 
 Already present on the latest development branch:
 
-- Versioned NSE/BSE local-file parsing and ingestion entry points.
+- Versioned NSE/BSE local-file parsing and ingestion entry points, plus explicit-session NSE and BSE UDiFF public-report downloader commands guarded by source-registry and operator-attestation checks.
 - Raw archive/provenance and parser error/quarantine records.
 - PIT security identity, source registry and effective/public/ingestion clocks.
 - PIT universe builder and historical coverage auditor.
@@ -191,7 +191,7 @@ The follow-on engineering branch now supports both legacy BSE cash bhavcopy colu
 
 Still required:
 
-- A source-approved acquisition schedule/connector for each archive.
+- Operate the available public-report downloaders only after the exact source permissions and exchange calendars are registered; add connectors only for products not covered by those public-report routes.
 - Complete delisted-inclusive security master and session universe.
 - Independently validated corporate-action adjustment factors.
 - Complete benchmark and historical quote/restriction/fee/tax archives.
