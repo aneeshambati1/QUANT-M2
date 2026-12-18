@@ -120,6 +120,25 @@ class TestMomentumSignalGeneration:
             assert signals[0].raw_features["momentum_score"] > 0
 
 
+    def test_unsorted_series_and_future_prices_do_not_change_asof_signal(self):
+        prices = _synth_prices_dense(self.as_of, trend_up=True)
+        base = _with_test_instrument_ids({"adjusted_prices": {"X": prices}, "universe": {"X"}})
+        unsorted_future = list(reversed(prices)) + [(self.as_of + timedelta(days=1), Decimal("999999"))]
+        changed = _with_test_instrument_ids({"adjusted_prices": {"X": unsorted_future}, "universe": {"X"}})
+        first = self.family.scan(base, {}, self.as_of)
+        second = self.family.scan(changed, {}, self.as_of)
+        assert [item.signal_id for item in first] == [item.signal_id for item in second]
+        assert first[0].raw_features == second[0].raw_features
+
+    def test_all_negative_cross_section_emits_no_long_momentum_buys(self):
+        prices = {
+            "A": _synth_prices_dense(self.as_of, trend_up=False, seed_offset=5),
+            "B": _synth_prices_dense(self.as_of, trend_up=False, seed_offset=55),
+        }
+        md = _with_test_instrument_ids({"adjusted_prices": prices, "universe": set(prices)})
+        assert self.family.scan(md, {}, self.as_of) == []
+
+
 class TestMechanismSpecIntegration:
     def test_get_mechanism_spec_valid(self):
         family = MomentumFamily()
