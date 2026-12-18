@@ -336,6 +336,7 @@ class PaperTradingBot:
         market_snapshot_id: Optional[str] = None,
         market_provenance_ref: Optional[str] = None,
         market_state_axes: Optional[MarketStateAxes] = None,
+        entry_eligible_security_ids: Optional[Tuple[UUID, ...]] = None,
     ) -> PaperBotCycleResult:
         """Mark the portfolio, settle prior orders, optimize, and submit orders.
 
@@ -413,6 +414,22 @@ class PaperTradingBot:
             raise PaperBotCycleRejected(
                 "fresh quote coverage must match the forecast/scenario universe exactly"
             )
+        entry_filter_enabled = entry_eligible_security_ids is not None
+        if entry_filter_enabled:
+            if not isinstance(entry_eligible_security_ids, tuple):
+                raise TypeError("entry_eligible_security_ids must be a tuple of UUID values or None")
+            if any(not isinstance(item, UUID) for item in entry_eligible_security_ids):
+                raise TypeError("entry_eligible_security_ids must contain only UUID values")
+            if len(set(entry_eligible_security_ids)) != len(entry_eligible_security_ids):
+                raise PaperBotCycleRejected("entry_eligible_security_ids contains duplicate instruments")
+            unknown_eligible = set(entry_eligible_security_ids) - panel_ids
+            if unknown_eligible:
+                raise PaperBotCycleRejected(
+                    "strategy entry-eligible instruments must be within the complete PIT quote/forecast universe"
+                )
+            eligible_entry_ids = set(entry_eligible_security_ids)
+        else:
+            eligible_entry_ids = panel_ids
         if self.config.require_optimizer_capacity and any(
             quote.average_daily_volume is None for quote in quote_by_id.values()
         ):
@@ -533,11 +550,29 @@ class PaperTradingBot:
         candidates = []
         sector_map = sector_by_security
         for security_id in sorted(forecast_by_id, key=lambda item: item.hex):
-            quote = quote_by_id[security_id]
             position = current_positions.get(security_id, {})
+            is_incumbent = security_id in current_positions
+            if (
+                entry_filter_enabled
+                and security_id not in eligible_entry_ids
+                and not is_incumbent
+            ):
+                continue
+            quote = quote_by_id[security_id]
             quantity = position.get("quantity", _ZERO)
             current_weight = quantity * quote.last_price / nav
             sector = sector_map.get(security_id, "UNKNOWN")
+            # An incumbent outside the selected discovery family remains in
+            # the risk optimizer so it may be held or reduced, but this
+            # session's selected family cannot add to that position.
+            incumbent_max_weight = (
+                current_weight
+                if entry_filter_enabled and is_incumbent
+                and security_id not in eligible_entry_ids
+                else Decimal("1")
+            )
+            if incumbent_max_weight <= 0:
+                continue
             if not isinstance(sector, str) or not sector.strip():
                 raise PaperBotCycleRejected(
                     f"invalid sector classification for {quote.symbol}"
@@ -547,6 +582,7 @@ class PaperTradingBot:
                     forecast=forecast_by_id[security_id],
                     sector=sector.strip().upper(),
                     current_weight=current_weight,
+                    max_weight=incumbent_max_weight,
                     tax_cost_rate_on_sales=sale_tax.get(security_id, _ZERO),
                     reference_price=quote.last_price,
                     average_daily_volume=quote.average_daily_volume,
