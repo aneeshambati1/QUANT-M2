@@ -257,7 +257,7 @@ class NSEBhavcopyProvider(MarketDataProvider):
             prev_close = _opt_decimal(normalized.get("PRVSCLSGPRIC") or normalized.get("PREV_CLOSE") or normalized.get("PREVCLOSE"))
             trades = _opt_int(normalized.get("TTLNBOFTXSEXCTD") or normalized.get("TOTAL_TRADES") or normalized.get("NO_OF_TRADES"))
             delivery_qty = _opt_int(normalized.get("DLVRYQTY") or normalized.get("DELIV_QTY"))
-            delivery_pct = _opt_decimal(normalized.get("DLVRYPRCNT") or normalized.get("DLVRYPRCT") or normalized.get("DELIV_PER"))
+            delivery_pct = _opt_decimal(normalized.get("DLVRYPCT") or normalized.get("DLVRYPRCT") or normalized.get("DELIV_PER"))
             try:
                 validate_cash_equity_ohlcv(
                     open_price=o, high_price=h, low_price=l, close_price=c,
