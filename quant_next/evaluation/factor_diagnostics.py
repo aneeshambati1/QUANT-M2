@@ -18,7 +18,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from pathlib import Path
 from typing import Sequence
 from uuid import UUID
@@ -193,7 +193,7 @@ class PITFactorDiagnosticsReport:
     mean_bottom_bucket_active_return: Decimal
     mean_long_short_spread: Decimal
     mean_top_bucket_jaccard_churn: Decimal | None
-    input_snapshot_sha256: str
+    evaluation_samples_sha256: str
     source_revision_ids: tuple[str, ...]
     allocation_eligible: bool = field(default=False, init=False)
     profitability_validated: bool = field(default=False, init=False)
@@ -277,7 +277,7 @@ class PITFactorDiagnosticsEvaluator:
 
             bucket_size = max(
                 1,
-                int(math.ceil(len(cross_section) * float(self.config.top_bucket_fraction))),
+                int((Decimal(len(cross_section)) * self.config.top_bucket_fraction).to_integral_value(rounding=ROUND_CEILING)),
             )
             ordered = sorted(cross_section, key=lambda row: (-row.factor_score, row.instrument_id.hex))
             top_cutoff = ordered[bucket_size - 1].factor_score
@@ -380,7 +380,7 @@ class PITFactorDiagnosticsEvaluator:
             mean_bottom_bucket_active_return=mean_metric("bottom_bucket_active_return") or _ZERO,
             mean_long_short_spread=mean_metric("long_short_spread") or _ZERO,
             mean_top_bucket_jaccard_churn=mean_metric("top_bucket_jaccard_churn"),
-            input_snapshot_sha256=_sha256(input_payload),
+            evaluation_samples_sha256=_sha256(input_payload),
             source_revision_ids=tuple(sorted({
                 revision for row in rows for revision in row.source_revision_ids
             })),
@@ -475,7 +475,7 @@ def _result_payload(result: PITFactorDiagnosticsResult) -> dict:
             "mean_bottom_bucket_active_return": str(report.mean_bottom_bucket_active_return),
             "mean_long_short_spread": str(report.mean_long_short_spread),
             "mean_top_bucket_jaccard_churn": str(report.mean_top_bucket_jaccard_churn) if report.mean_top_bucket_jaccard_churn is not None else None,
-            "input_snapshot_sha256": report.input_snapshot_sha256,
+            "evaluation_samples_sha256": report.evaluation_samples_sha256,
             "source_revision_ids": list(report.source_revision_ids),
             "allocation_eligible": report.allocation_eligible,
             "profitability_validated": report.profitability_validated,
