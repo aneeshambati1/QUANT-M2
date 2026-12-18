@@ -26,7 +26,7 @@ def test_paper_workflow_refuses_public_repository_before_checkout():
 
     assert guard < checkout
     assert "if: ${{ github.event.repository.private != true }}" in workflow
-    assert "Anyone with repository read access can download workflow artifacts" in workflow
+    assert "Anyone with repository read access can download them." in workflow
     assert "exit 1" in workflow[guard:checkout]
 
 
