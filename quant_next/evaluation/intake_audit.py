@@ -213,6 +213,7 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
 
     permissions = payload.get("source_permissions")
     approved_source_ids: set[str] = set()
+    approved_source_types: dict[str, set[str]] = {}
     if not isinstance(permissions, list) or not permissions:
         blockers.append("at least one reviewed source permission record is required")
         permissions = []
@@ -254,11 +255,22 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
             and _aware_datetime(permission.get("valid_from"))
         ):
             approved_source_ids.add(permission["source_id"])
+            approved_source_types.setdefault(permission["source_id"], set()).update(
+                item.strip() for item in data_types
+                if isinstance(item, str) and item.strip()
+            )
 
-    if calendar.get("source_id") not in approved_source_ids:
-        blockers.append("calendar.source_id has no reviewed backtest permission record")
-    if universe.get("source_id") not in approved_source_ids:
-        blockers.append("historical_universe.source_id has no reviewed backtest permission record")
+    for section_name, required_type in _REQUIRED_REFERENCE_TYPES.items():
+        section = calendar if section_name == "calendar" else universe
+        source_id = section.get("source_id")
+        if source_id not in approved_source_ids:
+            blockers.append(f"{section_name}.source_id has no reviewed backtest permission record")
+        elif required_type not in approved_source_types.get(source_id, set()):
+            blockers.append(
+                f"{section_name}.source_id permission does not cover data type {required_type!r}"
+            )
+        if section.get("data_type") != required_type:
+            blockers.append(f"{section_name}.data_type must be {required_type!r}")
 
     datasets = payload.get("datasets")
     if not isinstance(datasets, dict):
