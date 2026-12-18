@@ -12,7 +12,7 @@ import json
 import re
 import sys
 from datetime import date, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -39,6 +39,27 @@ _REQUIRED_GATES = (
     "source_coverage_audit_passed",
     "sealed_holdout_reserved",
 )
+_REQUIRED_DATASET_TYPES = {
+    "raw_eod_ohlcv": "eod_ohlcv",
+    "corporate_actions": "corporate_actions",
+    "historical_quotes": "historical_quotes",
+    "volume_adv": "derived_volume_adv",
+    "market_restrictions": "market_restrictions",
+    "sectors": "sector_classification",
+    "nifty_500_tri": "benchmark_tri",
+    "investable_universe_benchmark": "universe_benchmark",
+    "broker_fee_schedule": "broker_fee_schedule",
+    "tax_policy_schedule": "tax_policy_schedule",
+}
+_REQUIRED_REFERENCE_TYPES = {
+    "calendar": "exchange_calendar",
+    "historical_universe": "historical_universe",
+}
+_REQUIRED_EXECUTION_TYPES = {
+    "round_trip_cost_source_id": "round_trip_cost_assumptions",
+    "duration_distribution_source_id": "duration_model_calibration",
+    "ood_calibration_source_id": "ood_calibration_data",
+}
 
 
 def _aware_datetime(value: Any) -> bool:
