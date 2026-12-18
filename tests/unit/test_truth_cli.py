@@ -1969,11 +1969,11 @@ def test_ingest_nifty_500_tri_requires_complete_official_calendar_and_stores_dai
     benchmark_file = tmp_path / "nifty500-tri.csv"
     benchmark_file.write_text(
         "session_date,benchmark_level,previous_session_date,previous_benchmark_level,"
-        "public_available_at,vendor_available_at,source_ref\\n"
+        "public_available_at,vendor_available_at,source_ref\n"
         "2026-12-16,100.00,2026-12-15,99.00,2026-12-16T18:00:00+05:30,"
-        "2026-12-16T18:01:00+05:30,nse-indices:tri:2026-12-16\\n"
+        "2026-12-16T18:01:00+05:30,nse-indices:tri:2026-12-16\n"
         "2026-12-17,101.00,2026-12-16,100.00,2026-12-17T18:00:00+05:30,"
-        "2026-12-17T18:01:00+05:30,nse-indices:tri:2026-12-17\\n",
+        "2026-12-17T18:01:00+05:30,nse-indices:tri:2026-12-17\n",
         encoding="utf-8",
     )
     output = tmp_path / "nifty-tri-import.json"
