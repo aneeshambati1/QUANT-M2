@@ -102,7 +102,7 @@ risk/operating parameters are in `configs/paper_bot.yaml`.
 
 ## Canonical historical simulations
 
-Historical evaluation uses the quant-m2-backtest command, which reuses the paper bot's scenario, optimizer, independent risk, paper broker and accounting stack across prepared point-in-time sessions. Each AUM/cost trial is stored in an append-only SQLite ledger and a JSON result report is generated.
+Historical evaluation uses the quant-m2-backtest command, which reuses the paper bot's scenario, optimizer, independent risk, paper broker and accounting stack across prepared point-in-time sessions. Each AUM/cost trial is stored in an append-only SQLite ledger and a JSON result report is generated. Prepared sessions may also supply a source-attributed categorical market state and same-session discovery signals: the routed family gates new entries while the complete PIT forecast/scenario universe and incumbent positions remain available to risk optimization. See [the route input contract](docs/operations/historical-simulation.md#optional-regime-to-strategy-entry-routing).
 
 ~~~bash
 quant-m2-backtest \
