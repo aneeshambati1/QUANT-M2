@@ -176,3 +176,50 @@ def test_normalized_market_restriction_csv_rejects_bad_permissions_duplicate_row
     with pytest.raises(ValueError, match="duplicate market restriction"):
         parse_normalized_market_restrictions_csv((header + good + good).encode())
 
+
+
+def test_normalized_market_restriction_csv_supports_multiple_instrument_sessions():
+    from quant_next.paper.market_restrictions import parse_normalized_market_restrictions_csv_by_session
+
+    first = uuid4()
+    second = uuid4()
+    header = (
+        "instrument_id,trade_date,market_status,buy_allowed,sell_allowed,source_ref,"
+        "public_available_at,system_ingested_at,lower_price_band,upper_price_band,"
+        "auction_only,surveillance_code\n"
+    )
+    rows = [
+        f"{first},2026-12-16,OPEN,true,true,exchange:circular-1,2026-12-16T09:00:00+05:30,2026-12-16T09:01:00+05:30,,,false,NONE\n",
+        f"{first},2026-12-17,SUSPENDED,false,false,exchange:circular-2,2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30,,,false,GSM\n",
+        f"{second},2026-12-17,OPEN,true,true,exchange:circular-2,2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30,,,false,NONE\n",
+    ]
+    records, digest = parse_normalized_market_restrictions_csv_by_session(
+        (header + "".join(rows)).encode("utf-8")
+    )
+
+    assert len(records) == 3
+    assert records[(first, date(2026, 12, 16))].market_status == "OPEN"
+    assert records[(first, date(2026, 12, 17))].market_status == "SUSPENDED"
+    assert records[(second, date(2026, 12, 17))].buy_allowed is True
+    assert all(row.source_sha256 == digest for row in records.values())
+
+
+def test_single_session_restriction_parser_rejects_mixed_session_archive():
+    from quant_next.paper.market_restrictions import parse_normalized_market_restrictions_csv
+
+    instrument = uuid4()
+    header = (
+        "instrument_id,trade_date,market_status,buy_allowed,sell_allowed,source_ref,"
+        "public_available_at,system_ingested_at,lower_price_band,upper_price_band,"
+        "auction_only,surveillance_code\n"
+    )
+    first = (
+        f"{instrument},2026-12-16,OPEN,true,true,exchange:circular-1,"
+        "2026-12-16T09:00:00+05:30,2026-12-16T09:01:00+05:30,,,false,NONE\n"
+    )
+    second = (
+        f"{instrument},2026-12-17,OPEN,true,true,exchange:circular-2,"
+        "2026-12-17T09:00:00+05:30,2026-12-17T09:01:00+05:30,,,false,NONE\n"
+    )
+    with pytest.raises(ValueError, match="multiple trade dates"):
+        parse_normalized_market_restrictions_csv((header + first + second).encode("utf-8"))
