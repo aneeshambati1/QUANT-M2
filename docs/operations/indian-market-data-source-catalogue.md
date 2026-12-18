@@ -167,6 +167,8 @@ Already present on the latest development branch:
 - Corporate-action data structures and a separate adjustment/research boundary.
 - Historical discovery handoff and canonical prepared-session backtester.
 
+The follow-on engineering branch now supports both legacy BSE cash bhavcopy columns and the current BSE UDiFF equity schema in `BSEBhavcopyProvider`. The adapter maps `TradDt`, `ISIN`, `TckrSymb`, `SctySrs`, OHLC, volume, turnover and trade-count fields separately; `FinInstrmId` is retained as an exchange instrument identifier and is never treated as an ISIN. Unit tests cover the current sample layout and canonical PIT ingestion. This parser support does not establish source permission or full historical coverage.
+
 Still required:
 
 - A source-approved acquisition schedule/connector for each archive.
