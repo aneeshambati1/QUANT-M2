@@ -362,3 +362,35 @@ quant-m2-data enrich-pit-market-input \
 ~~~
 
 The enrichment manifest records quote, restriction, sector and permission revision IDs plus source IDs and hashes. It rejects missing/stale/future/unavailable quote and restriction revisions, uncertain sector evidence, symbol/exchange identity conflicts and missing permissions. It deliberately does not produce forecasts, return panels, benchmark TRI or tax assumptions; those remain separate required sources for `quant-m2-assemble-backtest`.
+### Aligned PIT total-return panel and cash-return series
+
+The return panel is a separate source family from EOD closes. Prepare two normalized UTF-8 CSVs: an asset-return grid and a session-level cash-return series. Asset returns must be explicit simple returns derived using the source-approved corporate-action/total-return methodology; a raw close-to-close return that omits dividends, splits or other distributions is not equivalent to a total-return series. Never replace missing returns with zero.
+
+The asset CSV requires `session_date`, `instrument_id`, `simple_return`, `public_available_at`, `vendor_available_at` and `source_ref`. It must have exactly one row for every instrument in the supplied instrument-ID file on every official exchange session in the range. The cash CSV requires `session_date`, `cash_return`, both availability timestamps and `source_ref`, with exactly the same dates as the asset panel. Both simple-return series must be finite and greater than -100%.
+
+Register three separate source IDs with explicit `backtest` permission: `historical_return_panel`, `cash_rate` and `exchange_calendar`. The calendar must be an explicit complete `VERIFIED_OFFICIAL` session CSV; the importer rejects any missing or unexpected session. Every asset instrument must resolve to the chosen exchange in the PIT security master for each effective session.
+
+~~~bash
+quant-m2-data ingest-pit-return-panel \
+  --store-dir state/pit \
+  --exchange NSE \
+  --instrument-ids-file data/universe/instrument-ids.csv \
+  --returns-csv evidence/nse-adjusted-total-returns.csv \
+  --cash-returns-csv evidence/cash-return-series.csv \
+  --return-source-id ACTUAL_REGISTERED_TOTAL_RETURN_SOURCE_ID \
+  --cash-source-id ACTUAL_REGISTERED_CASH_RETURN_SOURCE_ID \
+  --start-date 2021-12-01 \
+  --end-date 2026-11-30 \
+  --calendar-sessions-csv evidence/nse-sessions.csv \
+  --calendar-source-id ACTUAL_REGISTERED_CALENDAR_SOURCE_ID \
+  --calendar-grade verified_official \
+  --cutoff-at 2026-11-30T23:59:00+05:30 \
+  --permission-cutoff ACTUAL_REVIEWED_PERMISSION_CUTOFF_ISO8601 \
+  --use backtest \
+  --confirm-authorized-use \
+  --output reports/nse-pit-return-panel.json
+~~~
+
+The output includes a `PITHistoricalReturnPanel` JSON bundle with a content fingerprint, asset/cash file hashes, source permission revision IDs and per-session availability clocks. It is still a source-backed input requiring independent total-return methodology and universe/calendar reconciliation; successful ingestion is not a profitability or completeness finding.
+
+Attach this aligned panel while enriching a session market-input file by adding `--return-panel-json reports/nse-pit-return-panel.json` to `enrich-pit-market-input`. The panel cutoff and complete instrument universe must match the session decision cutoff and quote universe exactly.
