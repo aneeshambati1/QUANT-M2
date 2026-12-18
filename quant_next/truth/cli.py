@@ -1241,6 +1241,243 @@ def _ingest_sector_classifications(args: argparse.Namespace) -> int:
 
 
 
+
+def _enrich_pit_market_input(args: argparse.Namespace) -> int:
+    """Attach PIT restrictions and PIT issuer sectors to a new session input file.
+
+    Every quote must resolve to (1) one restriction revision for the exact
+    instrument/session, available by the decision cutoff, and (2) a source-
+    attributed PIT issuer-sector link available at the same cutoff. No default
+    OPEN state or UNCLASSIFIED sector is fabricated here.
+    """
+    if not args.market_input.is_file():
+        raise ValueError(f"market input file does not exist: {args.market_input}")
+    if args.output.exists():
+        raise ValueError(f"output already exists; refusing overwrite: {args.output}")
+    if args.output.resolve() == args.market_input.resolve():
+        raise ValueError("output must be a new file distinct from the original market input")
+
+    raw = args.market_input.read_bytes()
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("market input must be valid UTF-8 JSON") from exc
+    if (
+        not isinstance(document, dict)
+        or type(document.get("schema_version")) is not int
+        or document["schema_version"] != 1
+        or document.get("operation") != "paper_session_market_inputs"
+    ):
+        raise ValueError("market input must use schema_version 1 and operation paper_session_market_inputs")
+    paper_cycle = document.get("paper_cycle")
+    if not isinstance(paper_cycle, dict):
+        raise ValueError("market input paper_cycle must be a JSON object")
+    raw_as_of = paper_cycle.get("as_of")
+    if not isinstance(raw_as_of, str):
+        raise ValueError("paper_cycle.as_of must be a timezone-aware ISO-8601 timestamp")
+    decision_cutoff = _iso_datetime(raw_as_of)
+    ist = ZoneInfo("Asia/Kolkata")
+    session_date = decision_cutoff.astimezone(ist).date()
+    exchange = str(paper_cycle.get("exchange", document.get("exchange", ""))).upper()
+    if exchange not in {"NSE", "BSE"}:
+        raise ValueError("paper_cycle.exchange or market-input exchange must be NSE or BSE")
+    quotes = paper_cycle.get("quotes")
+    if not isinstance(quotes, list) or not quotes:
+        raise ValueError("paper_cycle.quotes must be a non-empty array")
+
+    parsed_ids = []
+    seen_ids = set()
+    for index, quote in enumerate(quotes):
+        if not isinstance(quote, dict):
+            raise ValueError(f"paper_cycle.quotes[{index}] must be an object")
+        try:
+            instrument_id = UUID(quote["security_id"])
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError(f"paper_cycle.quotes[{index}].security_id must be a UUID") from exc
+        if instrument_id in seen_ids:
+            raise ValueError(f"duplicate quote instrument in paper-cycle input: {instrument_id}")
+        seen_ids.add(instrument_id)
+        if str(quote.get("exchange", "")).upper() != exchange:
+            raise ValueError(f"paper_cycle.quotes[{index}].exchange does not match {exchange}")
+        parsed_ids.append((index, instrument_id, quote))
+
+    use = SourceUse(args.use)
+    store = PersistentPITStore(args.store_dir)
+    try:
+        registry = SourceRegistry(store)
+        security_master = PITSecurityMaster(store)
+        permission_cache = {}
+        def authorize(source_id: str, data_type: str):
+            key = (source_id, data_type)
+            if key not in permission_cache:
+                permission_cache[key] = registry.authorize(
+                    source_id,
+                    data_type,
+                    use,
+                    knowledge_cutoff=args.permission_cutoff,
+                    effective_at=args.permission_cutoff,
+                    mode=TemporalMode.SYSTEM_REPLAY,
+                )
+            return permission_cache[key]
+
+        restriction_revision_ids = []
+        sector_revision_ids = []
+        source_ids = set()
+        source_hashes = set()
+        permission_revision_ids = set()
+        enriched_quotes = [dict(item) for item in quotes]
+        sectors = {}
+        effective_at = datetime.combine(session_date, dt_time.min, tzinfo=ist)
+
+        for index, instrument_id, original_quote in parsed_ids:
+            entity_key = f"{instrument_id}|{session_date.isoformat()}"
+            restriction_revision = store.query_at(
+                entity_key,
+                "market_execution_restrictions",
+                knowledge_cutoff=decision_cutoff,
+                effective_at=effective_at,
+                mode=TemporalMode.HISTORICAL_PUBLIC,
+                require_vendor=True,
+            )
+            if restriction_revision is None or restriction_revision.availability_uncertain:
+                raise ValueError(
+                    f"no verified, decision-time market restriction revision for "
+                    f"{instrument_id} on {session_date}"
+                )
+            restriction_payload = restriction_revision.payload
+            restriction_authorization = authorize(restriction_revision.source_id, "market_restrictions")
+            permission_revision_ids.add(restriction_authorization.revision_id)
+            for required in ("market_status", "buy_allowed", "sell_allowed", "source_ref"):
+                if required not in restriction_payload:
+                    raise ValueError(f"market restriction revision {restriction_revision.revision_id} lacks {required}")
+            if restriction_revision.public_available_at is None:
+                raise ValueError(f"market restriction revision {restriction_revision.revision_id} lacks public availability")
+            if restriction_revision.vendor_available_at is None:
+                raise ValueError(f"market restriction revision {restriction_revision.revision_id} lacks vendor availability")
+            enriched_quotes[index]["market_restrictions"] = {
+                "trade_date": session_date.isoformat(),
+                "market_status": restriction_payload["market_status"],
+                "buy_allowed": restriction_payload["buy_allowed"],
+                "sell_allowed": restriction_payload["sell_allowed"],
+                "source_ref": restriction_payload["source_ref"],
+                "source_sha256": restriction_payload["source_file_sha256"],
+                "public_available_at": restriction_revision.public_available_at.isoformat(),
+                "system_ingested_at": restriction_revision.vendor_available_at.isoformat(),
+                "lower_price_band": restriction_payload.get("lower_price_band"),
+                "upper_price_band": restriction_payload.get("upper_price_band"),
+                "auction_only": restriction_payload.get("auction_only", False),
+                "surveillance_code": restriction_payload.get("surveillance_code"),
+            }
+            restriction_revision_ids.append(restriction_revision.revision_id)
+            source_ids.add(restriction_revision.source_id)
+            source_hashes.add(restriction_revision.source_hash)
+
+            sector_classification = security_master.get_sector_classification(
+                str(instrument_id),
+                knowledge_cutoff=decision_cutoff,
+                effective_at=session_date,
+                mode=TemporalMode.HISTORICAL_PUBLIC,
+            )
+            if sector_classification is None or sector_classification.availability_uncertain:
+                raise ValueError(
+                    f"no verified, decision-time PIT issuer-sector classification for "
+                    f"{instrument_id} on {session_date}"
+                )
+            security_revision = store.query_at(
+                str(instrument_id),
+                PITSecurityMaster.SECURITY_RECORD,
+                knowledge_cutoff=decision_cutoff,
+                effective_at=effective_at,
+                mode=TemporalMode.HISTORICAL_PUBLIC,
+            )
+            if security_revision is None or not security_revision.payload.get("issuer_id"):
+                raise ValueError(f"security {instrument_id} has no PIT issuer link at {session_date}")
+            issuer_id = security_revision.payload["issuer_id"]
+            issuer_revision = store.query_at(
+                issuer_id,
+                PITSecurityMaster.ISSUER_RECORD,
+                knowledge_cutoff=decision_cutoff,
+                effective_at=effective_at,
+                mode=TemporalMode.HISTORICAL_PUBLIC,
+            )
+            if issuer_revision is None or issuer_revision.availability_uncertain:
+                raise ValueError(f"issuer {issuer_id} has no verified PIT sector revision at {session_date}")
+            security_authorization = authorize(security_revision.source_id, "security_master")
+            sector_authorization = authorize(issuer_revision.source_id, "sector_classification")
+            permission_revision_ids.update({
+                security_authorization.revision_id,
+                sector_authorization.revision_id,
+            })
+            sectors[str(instrument_id)] = sector_classification.sector
+            sector_revision_ids.append(sector_classification.revision_id)
+            source_ids.update({security_revision.source_id, issuer_revision.source_id})
+            source_hashes.update({security_revision.source_hash, issuer_revision.source_hash})
+
+        enriched = dict(document)
+        enriched_cycle = dict(paper_cycle)
+        enriched_cycle["quotes"] = enriched_quotes
+        enriched_cycle["sectors"] = sectors
+        enriched["paper_cycle"] = enriched_cycle
+        prior_metadata = document.get("backtest_metadata", {})
+        if not isinstance(prior_metadata, dict):
+            raise ValueError("backtest_metadata must be an object when supplied")
+        enriched["backtest_metadata"] = {
+            **prior_metadata,
+            "pit_enrichment": {
+                "operation": "pit_restrictions_and_sector_enrichment",
+                "input_file_sha256": hashlib.sha256(raw).hexdigest(),
+                "decision_cutoff": decision_cutoff.isoformat(),
+                "session_date": session_date.isoformat(),
+                "permission_cutoff": args.permission_cutoff.isoformat(),
+                "permission_use": use.value,
+                "restriction_revision_ids": restriction_revision_ids,
+                "sector_revision_ids": sector_revision_ids,
+                "permission_revision_ids": sorted(permission_revision_ids),
+                "source_ids": sorted(source_ids),
+                "source_hashes": sorted(source_hashes),
+                "restriction_snapshot_count": len(restriction_revision_ids),
+                "sector_classification_count": len(sector_revision_ids),
+                "status": "ENRICHED_REQUIRES_QUOTES_RETURN_PANEL_BENCHMARK_TAX_AND_COVERAGE_REVIEW",
+            },
+        }
+        # Validate the enriched paper cycle before writing; this checks that all
+        # restriction clocks fit the decision cutoff and the sector map covers
+        # exactly the supplied quote universe.
+        from quant_next.bot.input_bundle import parse_paper_cycle_bundle, PaperBundleError
+        try:
+            parse_paper_cycle_bundle(enriched_cycle)
+        except PaperBundleError as exc:
+            raise ValueError(f"enriched paper_cycle failed canonical schema validation: {exc}") from exc
+
+        rendered = json.dumps(enriched, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = args.output.with_name(f".{args.output.name}.{uuid4().hex}.tmp")
+        try:
+            with temporary.open("x", encoding="utf-8") as handle:
+                handle.write(rendered)
+                handle.flush()
+                os.fsync(handle.fileno())
+            if args.output.exists():
+                raise ValueError(f"output appeared during enrichment; refusing overwrite: {args.output}")
+            os.replace(temporary, args.output)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
+        _write_json(None, {
+            "operation": "pit_market_input_enrichment",
+            "status": "completed_requires_other_data_families",
+            "output": str(args.output),
+            "input_sha256": hashlib.sha256(raw).hexdigest(),
+            "restriction_count": len(restriction_revision_ids),
+            "sector_count": len(sector_revision_ids),
+            "permission_revision_count": len(permission_revision_ids),
+        })
+        return 0
+    finally:
+        store.close()
+
+
+
 def _load_exchange_calendar(
     args: argparse.Namespace,
     exchange: str,
