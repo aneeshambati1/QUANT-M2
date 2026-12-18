@@ -122,8 +122,6 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
     for key in ("source_id", "path"):
         if not isinstance(calendar.get(key), str) or not calendar[key].strip() or calendar[key] == "REQUIRED":
             blockers.append(f"calendar.{key} is missing")
-    if calendar.get("source_id") not in approved_source_ids:
-        blockers.append("calendar.source_id has no reviewed backtest permission record")
     if not isinstance(calendar.get("sha256"), str) or not _SHA256.fullmatch(calendar.get("sha256")):
         blockers.append("calendar.sha256 must be a lowercase SHA-256 digest")
     if calendar.get("grade") != "verified_official":
@@ -145,6 +143,7 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
     _audit_artifact(universe.get("path"), universe.get("sha256"), "historical_universe", root, blockers, artifacts)
 
     permissions = payload.get("source_permissions")
+    approved_source_ids: set[str] = set()
     if not isinstance(permissions, list) or not permissions:
         blockers.append("at least one reviewed source permission record is required")
         permissions = []
@@ -186,6 +185,11 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
             and _aware_datetime(permission.get("valid_from"))
         ):
             approved_source_ids.add(permission["source_id"])
+
+    if calendar.get("source_id") not in approved_source_ids:
+        blockers.append("calendar.source_id has no reviewed backtest permission record")
+    if universe.get("source_id") not in approved_source_ids:
+        blockers.append("historical_universe.source_id has no reviewed backtest permission record")
 
     datasets = payload.get("datasets")
     if not isinstance(datasets, dict):
