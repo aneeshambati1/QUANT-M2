@@ -284,7 +284,11 @@ class CanonicalHistoricalPipeline:
                     issue.category == "mixed_internal_dates"
                     for issue in parsed.parse_errors
                 )
-                mismatch = mixed_dates or (
+                invalid_internal_dates = any(
+                    issue.category == "invalid_internal_date"
+                    for issue in parsed.parse_errors
+                )
+                mismatch = mixed_dates or invalid_internal_dates or (
                     parsed.internal_date is not None
                     and parsed.internal_date != requested_date
                 )
@@ -298,12 +302,15 @@ class CanonicalHistoricalPipeline:
                         raw_row=issue.raw_row,
                     )
                 if mismatch:
-                    detail = (
-                        f"BSE internal date {parsed.internal_date} != requested "
-                        f"{requested_date}; file quarantined"
-                        if not mixed_dates else
-                        "BSE file contains multiple internal trade dates; file quarantined"
-                    )
+                    if mixed_dates:
+                        detail = "BSE file contains multiple internal trade dates; file quarantined"
+                    elif invalid_internal_dates:
+                        detail = "BSE UDiFF file contains rows with missing or invalid TradDt; file quarantined"
+                    else:
+                        detail = (
+                            f"BSE internal date {parsed.internal_date} != requested "
+                            f"{requested_date}; file quarantined"
+                        )
                     self.store.record_quality_issue(
                         entity_key=f"bse_date_mismatch:{file_hash[:16]}",
                         severity="error",
