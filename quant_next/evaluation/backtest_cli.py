@@ -122,6 +122,8 @@ def _parse_strategy_routing(raw: Any, label: str) -> dict:
             "aggregate_market_state_knowledge_cutoff": None,
             "aggregate_market_state_source_ref": None,
             "aggregate_market_state_source_sha256": None,
+            "discovery_source_ref": None,
+            "discovery_source_sha256": None,
         }
     obj = _obj(raw, f"{label}.strategy_routing")
     if obj.get("schema_version") != 1:
@@ -280,9 +282,30 @@ def _parse_strategy_routing(raw: Any, label: str) -> dict:
         raise HistoricalBacktestBundleError(
             f"{label}.strategy_routing.source_sha256 must be lowercase SHA-256"
         )
+    discovery_source_ref_raw = obj.get("discovery_source_ref")
+    discovery_source_sha_raw = obj.get("discovery_source_sha256")
+    if discovery_source_ref_raw is None and discovery_source_sha_raw is None:
+        discovery_source_ref = None
+        discovery_source_sha = None
+    else:
+        discovery_source_ref = _str(
+            _req(obj, "discovery_source_ref", f"{label}.strategy_routing"),
+            f"{label}.strategy_routing.discovery_source_ref",
+        )
+        discovery_source_sha = _str(
+            _req(obj, "discovery_source_sha256", f"{label}.strategy_routing"),
+            f"{label}.strategy_routing.discovery_source_sha256",
+        )
+        if not re.fullmatch(r"[0-9a-f]{64}", discovery_source_sha):
+            raise HistoricalBacktestBundleError(
+                f"{label}.strategy_routing.discovery_source_sha256 must be lowercase SHA-256"
+            )
+
     return {
         "aggregate_market_state": state,
         "discovery_signals": tuple(signals),
+        "discovery_source_ref": discovery_source_ref,
+        "discovery_source_sha256": discovery_source_sha,
         "aggregate_market_state_knowledge_cutoff": _aware_datetime(
             _req(obj, "knowledge_cutoff", f"{label}.strategy_routing"),
             f"{label}.strategy_routing.knowledge_cutoff",
