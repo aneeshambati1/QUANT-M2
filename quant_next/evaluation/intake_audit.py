@@ -72,17 +72,53 @@ def _aware_datetime(value: Any) -> bool:
     return parsed.tzinfo is not None and parsed.utcoffset() is not None
 
 
+def _resolve_repo_path(raw_path: Any, root: Path, label: str) -> Path:
+    """Resolve a manifest-relative path without accepting symlink components."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ValueError(f"{label} path is missing")
+    relative = Path(raw_path)
+    if relative.is_absolute() or any(part in {"..", "."} for part in relative.parts):
+        raise ValueError(f"{label} path escapes --repo-root or is not canonical")
+    cursor = root
+    for part in relative.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError(f"{label} path contains a symlink: {cursor}")
+    resolved = cursor.resolve(strict=False)
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"{label} path escapes --repo-root") from exc
+    return resolved
+
+
 def _sha256_path(path: Path, root: Path) -> str:
+    """Hash a regular file or directory tree; reject symlinks and special files."""
+    if path.is_symlink():
+        raise ValueError(f"artifact contains a symlink and cannot be audited safely: {path}")
     digest = hashlib.sha256()
-    files = (path,) if path.is_file() else tuple(sorted(p for p in path.rglob("*") if p.is_file()))
+    if path.is_file():
+        files = (path,)
+    elif path.is_dir():
+        entries = tuple(sorted(path.rglob("*")))
+        for entry in entries:
+            if entry.is_symlink():
+                raise ValueError(f"artifact contains a symlink and cannot be audited safely: {entry}")
+            if not (entry.is_file() or entry.is_dir()):
+                raise ValueError(f"artifact contains a non-regular filesystem entry: {entry}")
+        files = tuple(entry for entry in entries if entry.is_file())
+    else:
+        raise ValueError(f"artifact is not a regular file or directory: {path}")
+    if not files:
+        raise ValueError(f"artifact is empty: {path}")
     for item in files:
+        if item.is_symlink():
+            raise ValueError(f"artifact contains a symlink and cannot be audited safely: {item}")
         resolved_item = item.resolve()
         try:
             resolved_item.relative_to(root)
         except ValueError as exc:
             raise ValueError(f"artifact contains a path outside --repo-root: {item}") from exc
-        if item.is_symlink():
-            raise ValueError(f"artifact contains a symlink and cannot be audited safely: {item}")
         if path.is_dir():
             relative = item.relative_to(path).as_posix().encode("utf-8")
             digest.update(len(relative).to_bytes(8, "big"))
