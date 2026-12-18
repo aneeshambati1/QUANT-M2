@@ -3,7 +3,7 @@ import json
 import hashlib
 from pathlib import Path
 
-from quant_next.evaluation.intake_audit import audit_experiment_intake
+from quant_next.evaluation.intake_audit import audit_experiment_intake, _sha256_path
 
 
 def _valid_manifest(root: Path) -> Path:
@@ -27,9 +27,27 @@ def _valid_manifest(root: Path) -> Path:
     )
     datasets = {}
     for name in dataset_names:
-        path = "data/eod.csv" if name == "raw_eod_ohlcv" else "data/eod.jsonl" if name == "raw_eod_ohlcv_manifest" else "data"
-        datasets[name] = {"status": "PRESENT_REVIEWED", "source_id": "fixture:approved", "path": path}
+        path = "data/eod.csv" if name == "raw_eod_ohlcv" else "data"
+        datasets[name] = {
+            "status": "PRESENT_REVIEWED",
+            "source_id": "fixture:approved",
+            "path": path,
+            "data_type": {
+                "raw_eod_ohlcv": "eod_ohlcv",
+                "corporate_actions": "corporate_actions",
+                "historical_quotes": "historical_quotes",
+                "volume_adv": "derived_volume_adv",
+                "market_restrictions": "market_restrictions",
+                "sectors": "sector_classification",
+                "nifty_500_tri": "benchmark_tri",
+                "investable_universe_benchmark": "universe_benchmark",
+                "broker_fee_schedule": "broker_fee_schedule",
+                "tax_policy_schedule": "tax_policy_schedule",
+            }[name],
+            "sha256": _sha256_path(root / path, root),
+        }
     datasets["raw_eod_ohlcv"]["manifest"] = "data/eod.jsonl"
+    datasets["raw_eod_ohlcv"]["manifest_sha256"] = _sha256_path(root / "data/eod.jsonl", root)
     datasets["historical_quotes"]["best_bid_offer_and_size_verified"] = True
     payload = {
         "schema_version": 1,
@@ -41,15 +59,21 @@ def _valid_manifest(root: Path) -> Path:
         },
         "calendar": {
             "source_id": "fixture:approved", "sha256": hashlib.sha256((root / "evidence" / "calendar.csv").read_bytes()).hexdigest(), "path": "evidence/calendar.csv",
-            "grade": "verified_official", "sessions_complete_and_special_sessions_checked": True,
+            "data_type": "exchange_calendar", "grade": "verified_official", "sessions_complete_and_special_sessions_checked": True,
         },
         "historical_universe": {
             "source_id": "fixture:approved", "sha256": hashlib.sha256((root / "evidence" / "universe.csv").read_bytes()).hexdigest(), "path": "evidence/universe.csv",
-            "delisted_included": True, "listing_delisting_effective_dates_verified": True,
+            "data_type": "historical_universe", "delisted_included": True, "listing_delisting_effective_dates_verified": True,
         },
         "source_permissions": [{
             "source_id": "fixture:approved", "provider": "Fixture",
-            "data_types": ["eod_ohlcv"], "permitted_uses": ["research", "backtest"],
+            "data_types": [
+                "eod_ohlcv", "corporate_actions", "historical_quotes",
+                "derived_volume_adv", "market_restrictions", "sector_classification",
+                "benchmark_tri", "universe_benchmark", "broker_fee_schedule",
+                "tax_policy_schedule", "exchange_calendar", "historical_universe",
+                "round_trip_cost_assumptions", "duration_model_calibration", "ood_calibration_data"
+            ], "permitted_uses": ["research", "backtest"],
             "permission_status": "research_only", "terms_reference": "reviewed terms",
             "licence_document_sha256": licence_sha, "licence_document_path": "evidence/licence.pdf", "review_reference": "review-1",
             "reviewed_by": "reviewer", "reviewed_at": "2024-01-01T00:00:00Z",
@@ -57,8 +81,8 @@ def _valid_manifest(root: Path) -> Path:
         }],
         "datasets": datasets,
         "execution_assumptions": {
-            "round_trip_cost_source_id": "fee-source", "cost_model_review_reference": "cost-review",
-            "duration_distribution_source_id": "duration-source", "ood_calibration_source_id": "ood-source",
+            "round_trip_cost_source_id": "fixture:approved", "cost_model_review_reference": "cost-review",
+            "duration_distribution_source_id": "fixture:approved", "ood_calibration_source_id": "fixture:approved",
         },
         "pre_registration": {
             "benchmark": "NIFTY_500_TRI", "minimum_net_excess_return": "0",
