@@ -302,6 +302,46 @@ class TestRiskAuthority:
         assert not auth.authorized
         assert "cash reserve" in auth.reason.lower() or "buying power" in auth.reason.lower()
 
+    def test_unmarked_pending_buy_is_rejected_without_optional_cash_limit(self):
+        """Unknown pending commitments are a veto even when no cash floor is configured."""
+        from quant_next.execution.order_manager import OrderManager
+        from quant_next.execution.event_store import EventStore
+
+        cash = CashLedger(initial_balance=Decimal("100000"))
+        lots = TaxLotLedger()
+        authority = RiskAuthority(
+            lots, cash, NAVCalculator(cash, lots), initial_limits=[]
+        )
+        event_store = EventStore()
+        manager = OrderManager(event_store)
+        pending_security = uuid4()
+        pending_id = manager.create_order(
+            security_id=pending_security,
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("900"),
+            price=Decimal("100"),
+        )
+        manager.submit_order(pending_id)
+        proposed_id = manager.create_order(
+            security_id=uuid4(),
+            side=OrderSide.BUY,
+            order_type=OrderType.LIMIT,
+            quantity=Decimal("10"),
+            price=Decimal("100"),
+        )
+        authority.order_manager = manager
+
+        auth = authority.authorize_order(
+            manager.get_order(proposed_id),
+            Decimal("100"),
+            security_prices=None,
+        )
+
+        assert not auth.authorized
+        assert "pending buy commitments lack current marks" in auth.reason.lower()
+        event_store.close()
+
     def test_same_security_pending_buy_uses_current_decision_price_as_mark(self):
         """The proposed security's current price also marks its earlier pending buys."""
         from quant_next.execution.order_manager import OrderManager

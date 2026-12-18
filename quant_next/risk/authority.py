@@ -390,6 +390,21 @@ class RiskAuthority:
             (quantity * cash_price for _, quantity, _, cash_price in pending_buys),
             Decimal("0"),
         )
+        if missing_pending_marks:
+            # A pending buy without a current mark cannot safely contribute
+            # to aggregate gross/sector exposure or be valued for buying
+            # power. Do not make this conditional on an optional cash-reserve
+            # or gross-exposure limit: the commitment exists regardless of
+            # which portfolio limits an operator has configured.
+            missing_ids = ", ".join(
+                str(item) for item in missing_pending_marks[:10]
+            )
+            return self._create_rejection(
+                order_state,
+                Decimal("0"),
+                "Cannot safely authorize a new buy: active pending buy "
+                f"commitments lack current marks for {missing_ids}",
+            )
         check_results = self.checker.run_all_pre_trade_checks(
             security_id=order_state.security_id,
             side='buy',
@@ -401,21 +416,6 @@ class RiskAuthority:
             stressed_adv=stressed_adv,
             pending_buy_value=pending_buy_value,
         )
-        if missing_pending_marks:
-            for limit in active_limits:
-                if limit.limit_type == LimitType.CASH_RESERVE:
-                    check_results.append(CheckResult(
-                        passed=False,
-                        limit=limit,
-                        current_value=limit.threshold + Decimal("1"),
-                        threshold=limit.threshold,
-                        breach_amount=Decimal("1"),
-                        message=(
-                            "Pending buy commitment has no current mark: "
-                            + ", ".join(str(item) for item in missing_pending_marks[:10])
-                        ),
-                        max_approved_quantity=Decimal("0"),
-                    ))
         check_results.extend(self._portfolio_limit_checks(
             limits=active_limits,
             nav=nav,
