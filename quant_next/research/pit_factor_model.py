@@ -15,7 +15,7 @@ from types import MappingProxyType
 from typing import Mapping, Sequence
 from uuid import UUID
 
-from quant_next.truth.pit_feature_store import PITFeatureValue
+from quant_next.truth.pit_feature_store import PITFeatureSnapshot, PITFeatureStore, PITFeatureValue
 from quant_next.truth.pit_model import TemporalMode
 
 _ZERO = Decimal("0")
@@ -23,6 +23,7 @@ _ONE = Decimal("1")
 _ROBUST_NORMAL_SCALE = Decimal("0.6744897501960817")
 _DEFAULT_CLIP = Decimal("3")
 _SHA256_LENGTH = 64
+_FEATURE_NAME_RE = __import__("re").compile(r"^[a-z][a-z0-9_]{0,127}$")
 
 
 def _aware(name: str, value: datetime) -> None:
@@ -66,8 +67,8 @@ class FactorGroupSpec:
     minimum_features: int = 1
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError("factor group name must be non-empty")
+        if not isinstance(self.name, str) or not _FEATURE_NAME_RE.fullmatch(self.name):
+            raise ValueError("factor group name must be a lowercase snake_case identifier")
         if not isinstance(self.weight, Decimal) or not self.weight.is_finite() or self.weight <= 0:
             raise ValueError("factor group weight must be a positive finite Decimal")
         if not isinstance(self.features, tuple) or not self.features:
@@ -367,6 +368,79 @@ class PITCrossSectionalFactorRanker:
             input_snapshot_sha256=snapshot,
         )
         return PITFactorResearchResult(tuple(output), report)
+
+    def persist(
+        self,
+        result: PITFactorResearchResult,
+        observations: Sequence[PITFactorObservation],
+        feature_store: PITFeatureStore,
+    ) -> tuple[str, ...]:
+        """Persist composite and group scores back into the canonical PIT feature store.
+
+        Derived scores retain the cross-sectional input digest as their
+        input_snapshot_id. Their effective/public/system clocks are no earlier
+        than the latest source feature or sector-classification clock used for
+        that security. This makes scores available to subsequent PIT training
+        datasets without converting them into executable trading signals.
+        """
+        if not isinstance(result, PITFactorResearchResult):
+            raise TypeError("result must be a PITFactorResearchResult")
+        if not isinstance(feature_store, PITFeatureStore):
+            raise TypeError("feature_store must be a PITFeatureStore")
+        rows = tuple(observations)
+        by_id = {row.instrument_id: row for row in rows if isinstance(row, PITFactorObservation)}
+        if len(by_id) != len(rows):
+            raise TypeError("observations must contain unique PITFactorObservation values")
+        score_ids = {score.instrument_id for score in result.scores}
+        if not score_ids or not score_ids.issubset(by_id):
+            raise ValueError("every scored instrument must exist in the supplied observations")
+        if not isinstance(result.report.input_snapshot_sha256, str) or len(result.report.input_snapshot_sha256) != _SHA256_LENGTH:
+            raise ValueError("factor result input snapshot digest is invalid")
+
+        revision_ids: list[str] = []
+        active_names = set(result.report.active_features)
+        for score in result.scores:
+            observation = by_id[score.instrument_id]
+            used_features = [
+                value for name, value in observation.features.items()
+                if name in active_names
+            ]
+            if not used_features:
+                raise ValueError(f"{score.symbol} has no active source features to persist")
+            effective_times = [value.effective_at for value in used_features]
+            system_times = [value.system_ingested_at for value in used_features]
+            public_times = [value.public_available_at for value in used_features]
+            if observation.sector_evidence is not None:
+                effective_times.append(observation.sector_evidence.effective_at)
+                system_times.append(observation.sector_evidence.system_ingested_at)
+                public_times.append(observation.sector_evidence.public_available_at)
+            effective_at = max(effective_times)
+            system_ingested_at = max(system_times)
+            public_available_at = (
+                max(public_times) if all(value is not None for value in public_times) else None
+            )
+
+            derived = [("pit_factor_composite_score", score.composite_score)]
+            derived.extend(
+                (f"pit_factor_{name}_score", value)
+                for name, value in score.group_scores
+            )
+            for feature_name, value in derived:
+                snapshot = PITFeatureSnapshot(
+                    instrument_id=score.instrument_id,
+                    feature_name=feature_name,
+                    value=value,
+                    unit="sector_neutral_robust_zscore" if result.report.neutralization == "sector" else "global_robust_zscore",
+                    feature_version="pit-factor-ranker-v1",
+                    input_snapshot_id=result.report.input_snapshot_sha256,
+                    effective_at=effective_at,
+                    public_available_at=public_available_at,
+                    system_ingested_at=system_ingested_at,
+                    source_id="quant_next:pit_factor_ranker:v1",
+                    availability_uncertain=False,
+                )
+                revision_ids.append(feature_store.append(snapshot))
+        return tuple(revision_ids)
 
     def _validate_feature_clocks(self, rows, effective_cutoff, knowledge_cutoff, mode):
         for row in rows:
