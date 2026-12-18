@@ -70,7 +70,9 @@ NSE's [data and info-vending page](https://www.nse.in/static/nse-data-and-analyt
 - Historical Trade Data (student/researcher category): **₹22,000 per annum** for Capital Market, excluding applicable taxes.
 - Historical Order & Trade Data: **₹12,50,000 per annum** for a single Capital Market site, or **₹31,30,000** for global/multiple-site usage, excluding applicable taxes.
 
-These are distinct products. The ₹22,000 student/researcher Historical Trade Data line must not be assumed to include the complete EOD OHLC/volume/ADV set, historical best bid/offer snapshots, or every field needed by the execution simulator. Confirm the exact specification, delivery, period, retention and permitted use with NSE Data before choosing it. NSE's page gives `marketdata@nse.co.in` and `+91-22-2659 8385` for subscription enquiries.
+These are distinct products. The linked [NSE Capital Market historical-data technical specification](https://nsearchives.nseindia.com/web/sites/default/files/inline-files/Data_details_CM_1.pdf) describes six directories: Bhav Copy, Index, Masters, Snapshots, Trades and Circulars. Its Snapshots directory contains discrete complete limit-order-book snapshots at selected times; the document explains that these can support bid-ask spread and market-impact analysis. That is materially more useful than an OHLC-only file, but it is not a continuous quote stream.
+
+Do not assume that this technical specification is the exact delivery package covered by the current ₹22,000 student/researcher tariff line. The technical specification is an older document; the current tariff and exact order must be confirmed with NSE. Ask in writing whether the student/researcher product includes all six directories, what years/security coverage are available, snapshot frequency/depth, whether deleted/delisted securities and corporate-action history are included, and whether the permitted academic use explicitly includes this historical simulation. NSE's page gives `marketdata@nse.co.in` and `+91-22-2659 8385` for subscription enquiries.
 
 NSE's [Data Sharing & Usage Policy](https://www.nseindia.in/static/market-data/nse-data-policy) describes restrictions on usage, sharing, distribution and redistribution. Its non-commercial researcher provisions call for an underlying agreement/undertaking and confidentiality declaration; research requests are routed through the exchange's Economic Policy Research Department. A public download link is not a substitute for that written permission.
 
@@ -99,14 +101,15 @@ SEBI's [Equity Cash Market data curation page](https://www.sebi.gov.in/curation/
 
 ## Current acquisition decision
 
-The least-cost route to ask about first is the NSE student/researcher Historical Trade Data offering, but **only if NSE confirms in writing that its exact fields and scope support this research**. It is not yet established that this product supplies everything required by QUANT-M2. If it does not, request the smallest additional EOD / historical quote products needed. Do not purchase BSE or high-frequency/order-level data until a research question actually requires it.
+The first route is the **NSE Data for Research application**, not a purchase. NSE says this programme is strictly academic/non-commercial and its first-basket dataset list includes daily OHLC/turnover, securities available for trading, Bhavcopy archives and historical index data, either free or at cost for voluminous datasets. Submit the application pack and ask NSE to confirm exactly which fields are approved, whether volume charges apply, and whether use for a historical research simulation is permitted. The application has not been submitted and approval is not guaranteed.
 
-The user should not incur a subscription cost based on these indicative tariff lines alone. Confirm the product, permitted use and total taxes/fees with the exchange first.
+Only if the approved research basket is insufficient should you ask for a written quote for the student/researcher Historical Trade Data or a separate EOD/order-book product. Do not purchase BSE or high-frequency/order-level data until the research question actually requires it. Do not use the free NSE MCP feed as a workaround: its use restrictions do not permit a historical simulation.
 
 ## Files to use
 
 - Machine-readable source catalogue: `configs/data_source_catalog.json`.
 - Intake manifest template: `configs/historical_experiment_intake.template.json`.
+- NSE application template: [Data for Research request pack](nse-data-for-research-request.md).
 - Import/runbook: [EOD data ingestion](eod-data-ingestion.md).
 - Coverage gate: [historical coverage audit](historical-coverage-audit.md).
 - Experiment input and execution contract: [historical simulation](historical-simulation.md).
