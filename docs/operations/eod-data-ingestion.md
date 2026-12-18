@@ -330,3 +330,35 @@ quant-m2-data ingest-sector-classifications \
 ~~~
 
 The sector lookup uses the security's PIT issuer link and the issuer-sector revision at the requested effective/knowledge times. Coverage, taxonomy changes and source timestamps still require independent reconciliation. The small in-code `SectorMap` seed is not a substitute for historical sector evidence.
+### Timestamped historical quote snapshots and PIT market-input enrichment
+
+The normalized historical-quote CSV requires: `instrument_id`, `exchange`, `symbol`, `timestamp`, `last_price`, `bid`, `ask`, `volume`, `volatility`, `tick_size`, `source_ref`, `public_available_at` and `system_ingested_at`. The parser validates timezone-aware clocks, exchange/PIT security identity, positive/tick-aligned prices, uncrossed bid/ask and date coverage. Optional `bid_size` and `ask_size` preserve displayed top-of-book quantities. `average_daily_volume` is accepted only with a separate `--adv-source-id` whose source permission explicitly covers `derived_volume_adv`.
+
+Register the quote provider with `historical_quotes` plus explicit backtest rights. Register a separate ADV provider if ADV is included. The command stores each (instrument, timestamp) as an immutable PIT revision and archives the input bytes by SHA-256:
+
+~~~bash
+quant-m2-data ingest-historical-quotes \
+  --store-dir state/pit \
+  --exchange NSE \
+  --quotes-csv evidence/nse-best-quote-snapshots.csv \
+  --source-id ACTUAL_REGISTERED_HISTORICAL_QUOTES_SOURCE_ID \
+  --start-date 2021-12-01 \
+  --end-date 2026-11-30 \
+  --permission-cutoff ACTUAL_REVIEWED_PERMISSION_CUTOFF_ISO8601 \
+  --use backtest \
+  --confirm-authorized-use \
+  --output reports/historical-quotes-import.json
+~~~
+
+To attach the exact PIT quote, restrictions and issuer sector for each selected instrument at a particular decision cutoff, prepare a `paper_session_market_inputs` JSON with `paper_cycle.as_of`, `paper_cycle.exchange` and the target quote `security_id` values. The enrichment command resolves the most recent quote and restrictions available by that cutoff, checks all source permissions and issuer-linked sector history, and writes a new file without modifying the original:
+
+~~~bash
+quant-m2-data enrich-pit-market-input \
+  --store-dir state/pit \
+  --market-input prepared/market-input-2025-01-10.json \
+  --permission-cutoff ACTUAL_REVIEWED_PERMISSION_CUTOFF_ISO8601 \
+  --use backtest \
+  --output prepared/market-input-2025-01-10-pit-enriched.json
+~~~
+
+The enrichment manifest records quote, restriction, sector and permission revision IDs plus source IDs and hashes. It rejects missing/stale/future/unavailable quote and restriction revisions, uncertain sector evidence, symbol/exchange identity conflicts and missing permissions. It deliberately does not produce forecasts, return panels, benchmark TRI or tax assumptions; those remain separate required sources for `quant-m2-assemble-backtest`.
