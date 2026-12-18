@@ -22,7 +22,7 @@ The development work is a stack of draft PRs #1–#5 and is not merged into `mai
 
 The follow-on branch `build/quant-m2-completion-engineering-2026-12-18` contains additional risk-boundary hardening. It independently recomputes gross and sector exposure from holdings, pending buys and the proposed order; checks post-commitment cash and buying power; reserves outstanding buy-limit cash at the greater of the current mark and limit price recovered from the immutable order-creation event (including SQLite journal recovery); and passes the session PIT sector map through submission and pre-fill revalidation. Unclassified holdings are conservatively included in the candidate sector rather than silently omitted.
 
-The risk-hardening code commit `0d1547f8f02f58c91d3cc9e4b7e4ced570f48cbd` passed GitHub Actions run [50300635519](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50300635519): **2,024 full-suite tests and 93 critical risk/execution tests passed**. The BSE UDiFF parser and canonical-ingestion tests were then added. Exact head `a125324ea2df3966feb723c18c74ed7995847582` passed run [50301470618](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50301470618), with **2,028 full-suite tests and 93 critical risk/execution tests passed**. The current documentation-updated PR head `262a6d67dafc95081887077e2feb1a495241087f` also passed exact-head run [50301768988](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50301768988): **2,028 full-suite tests and 93 critical risk/execution tests passed**. This validates code on this follow-on branch, not the still-unmerged default branch.
+The current PR head `f74e0b4dbde3ab02499cf5b80875297a390b0ace` passed exact-head GitHub Actions run [50306693715](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50306693715): **2,049 full-suite tests and 93 critical risk/execution tests passed**. This includes risk-boundary hardening, BSE UDiFF parser/download/ingestion tests, event-sourced pending limit-price recovery through SQLite journal restart, and the current documentation. The branch is still a child of the unmerged development stack and does not change the default branch.
 
 ## Workstream register
 
@@ -36,7 +36,7 @@ The risk-hardening code commit `0d1547f8f02f58c91d3cc9e4b7e4ced570f48cbd` passed
 | W5 | PIT fundamentals, filings and sectors | Partial | Complete source-attributed, point-in-time financial statements, estimate history, event timestamps, sector revisions and coverage for the selected research universe. |
 | W6 | Forecast service | Partial | Matured label builder, expanding/purged train-calibration-evaluation partitions, OOF quantiles/ES/duration/probability, horizon-wise calibration, OOD evidence, model registry and paper integration. |
 | W7 | Joint scenarios and portfolio optimiser | Partial | Marginal/joint tail calibration, pathwise stress scenarios, solver convergence and small exact-case checks, lot-level tax/cost reconciliation, portfolio sensitivity and stability evidence. |
-| W8 | Independent risk and execution/accounting | Partial | Finish and independently test gross/sector/pending-order/cash enforcement; reconcile effective-dated fees/taxes, corporate actions, settlement, marks and journal recovery. |
+| W8 | Independent risk and execution/accounting | Partial | Gross/sector/pending-order/cash checks now have an independent authorization-boundary implementation and regressions; pending limit prices are recovered from immutable order events and tested across SQLite journal restart. Still reconcile effective-dated fees/taxes, corporate actions, settlement, marks and full recovery drills. |
 | W9 | Canonical raw-data-to-backtest assembler | Open | Convert reviewed raw archives into full PIT decision sessions, including universe, prices, features, quotes, forecasts, return panels, sectors, benchmarks, taxes and restrictions. |
 | W10 | Strategy research and promotion | Partial | Family-by-family pre-registered experiments, baselines/ablations/placebos, net returns, capacity, DSR/PBO/SPA, sealed holdout and independent review. |
 | W11 | Operational reliability | Partial | Long-lived storage beyond bounded Actions artifacts, backup/restore drills, feed/market-data monitoring, incident runbooks and forward paper evidence. |
@@ -48,7 +48,7 @@ The development branch contains substantial implementations that should be compl
 
 - Bitemporal PIT records, persistent PIT store, instrument identity/security master and universe builder.
 - NSE/BSE local EOD ingestion, raw-file hashing/archival and parser/quarantine paths; optional permission-gated NSE and BSE UDiFF public-report downloaders.
-- Source permission registry and historical coverage audit contracts.
+- Source permission registry and historical coverage audit contracts; optional BSE downloader requires separate EOD and exchange-calendar permissions plus an explicit operator-use attestation.
 - PIT feature store and price-based discovery handoff.
 - Momentum, reversal and volatility-timing discovery families; PIT earnings-surprise/PEAD research.
 - Four continuous market-state axes and regime-to-strategy entry routing.
@@ -58,6 +58,12 @@ The development branch contains substantial implementations that should be compl
 - Paper broker, order lifecycle/event store, independent RiskAuthority, cash/tax-lot/NAV accounting and SQLite execution journal.
 - Canonical prepared-session backtester, experiment manifest/trial ledger and statistical diagnostics.
 - Paper CLI, strict bundle contract, operator runbooks and manual GitHub Actions workflow.
+
+## Vendor due-diligence artefacts
+
+- `docs/operations/historical-data-vendor-rfq.md` contains a field-level RFQ, sample-archive acceptance checklist, explicit licence questions and vendor response matrix.
+- `docs/operations/indian-market-data-source-catalogue.md` now distinguishes NSE/BSE primary products from EODData, Accelpix, TrueData, Accord Fintech/ACE Datafeed and Global Datafeeds. Public claims are not treated as coverage/rights verification.
+- No vendor enquiry has been sent and no source has been approved for persistent backtest ingestion. Sample files, complete delisted coverage and written licence scope remain external gates.
 
 ## Critical gaps that prevent a real-data profitability claim
 
