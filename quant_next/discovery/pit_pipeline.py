@@ -1,0 +1,381 @@
+"""Point-in-time bridge from canonical adjusted bars to discovery families.
+
+The existing discovery families consume dated adjusted closes. This adapter
+supplies only bars that were knowable at an explicit decision cutoff, validates
+the exchange-session sequence, and records reproducible input/output digests.
+It does not acquire data, establish source rights, or validate strategy edge.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Iterable, Mapping, Sequence
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal
+from quant_next.truth.feature_engineering import PITAdjustedBar
+from quant_next.truth.pit_model import TemporalMode
+
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+class PITDiscoveryScanRejected(ValueError):
+    """Raised when a PIT discovery scan cannot be built without ambiguity."""
+
+
+@dataclass(frozen=True)
+class PITDiscoveryScanReport:
+    as_of: date
+    knowledge_cutoff: datetime
+    temporal_mode: str
+    universe_size: int
+    supplied_bar_count: int
+    eligible_bar_count: int
+    eligible_instrument_count: int
+    excluded_outside_universe: int
+    excluded_future_session: int
+    excluded_after_cutoff: int
+    excluded_unavailable: int
+    excluded_uncertain: int
+    excluded_incomplete_history: int
+    family_signal_counts: tuple[tuple[str, int], ...]
+    input_sha256: str
+    signals_sha256: str
+
+
+@dataclass(frozen=True)
+class PITDiscoveryScanResult:
+    signals: tuple[DiscoverySignal, ...]
+    report: PITDiscoveryScanReport
+
+    @property
+    def source_ref(self) -> str:
+        """Stable identifier for the exact PIT discovery input snapshot."""
+        return f"pit-discovery-scan://sha256/{self.report.input_sha256}"
+
+
+def _canonical_hash(value: object) -> str:
+    encoded = json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _signal_payload(signal: DiscoverySignal) -> dict[str, object]:
+    return {
+        "signal_id": str(signal.signal_id),
+        "security_id": str(signal.security_id),
+        "family_name": signal.family_name,
+        "signal_date": signal.signal_date.isoformat(),
+        "signal_strength": signal.signal_strength.value,
+        "thesis": signal.thesis,
+        "supporting_evidence": list(signal.supporting_evidence),
+        "contradicting_evidence": list(signal.contradicting_evidence),
+        "bear_case": signal.bear_case,
+        "estimated_edge": (
+            str(signal.estimated_edge) if signal.estimated_edge is not None else None
+        ),
+        "confidence_score": signal.confidence_score,
+        "expected_horizon": signal.expected_horizon.value,
+        "executability_notes": signal.executability_notes,
+        "circuit_risk": signal.circuit_risk,
+        "liquidity_assessment": signal.liquidity_assessment,
+        "causal_source_type": (
+            signal.causal_source_type.value
+            if signal.causal_source_type is not None else None
+        ),
+        "causal_entity_id": signal.causal_entity_id,
+        "causal_event_date": (
+            signal.causal_event_date.isoformat()
+            if signal.causal_event_date is not None else None
+        ),
+        "raw_features": signal.raw_features,
+    }
+
+
+class PITDiscoveryPipeline:
+    """Run price-based discovery families over an explicit PIT bar snapshot.
+
+    The caller must supply a point-in-time universe, a verified exchange
+    session calendar, and source-attributed PITAdjustedBar values. A security
+    with any missing session between its first supplied eligible bar and the
+    decision session is excluded rather than having observation-count
+    lookbacks silently stretched across calendar gaps.
+    """
+
+    def __init__(self, families: Sequence[DiscoveryFamily]) -> None:
+        family_rows = tuple(families)
+        if not family_rows:
+            raise ValueError("at least one discovery family is required")
+        if any(not isinstance(item, DiscoveryFamily) for item in family_rows):
+            raise TypeError("families must contain DiscoveryFamily implementations")
+        names = tuple(item.family_name for item in family_rows)
+        if any(not isinstance(name, str) or not name.strip() for name in names):
+            raise ValueError("every discovery family must have a non-empty family_name")
+        if len(names) != len(set(names)):
+            raise ValueError("discovery family names must be unique")
+        self._families = family_rows
+
+    def scan(
+        self,
+        bars: Iterable[PITAdjustedBar],
+        *,
+        universe_ids: Sequence[UUID],
+        symbol_by_security: Mapping[UUID, str],
+        expected_sessions: Sequence[date],
+        as_of: date,
+        knowledge_cutoff: datetime,
+        mode: TemporalMode,
+    ) -> PITDiscoveryScanResult:
+        if type(as_of) is not date:
+            raise TypeError("as_of must be datetime.date")
+        if (
+            not isinstance(knowledge_cutoff, datetime)
+            or knowledge_cutoff.tzinfo is None
+            or knowledge_cutoff.utcoffset() is None
+        ):
+            raise ValueError("knowledge_cutoff must be timezone-aware")
+        if knowledge_cutoff.astimezone(IST).date() != as_of:
+            raise PITDiscoveryScanRejected(
+                "knowledge_cutoff must fall on the exact as_of session in Asia/Kolkata"
+            )
+        if not isinstance(mode, TemporalMode):
+            raise TypeError("mode must be an explicit TemporalMode")
+
+        universe = tuple(universe_ids)
+        if not universe or any(not isinstance(item, UUID) for item in universe):
+            raise ValueError("universe_ids must be a non-empty sequence of UUID values")
+        if len(universe) != len(set(universe)):
+            raise ValueError("universe_ids contains duplicates")
+        if not isinstance(symbol_by_security, Mapping) or set(symbol_by_security) != set(universe):
+            raise ValueError("symbol_by_security must map every and only PIT universe security")
+        symbols = tuple(symbol_by_security[item] for item in universe)
+        if any(not isinstance(item, str) or not item.strip() for item in symbols):
+            raise ValueError("PIT universe symbols must be non-empty strings")
+        if len(symbols) != len(set(symbols)):
+            raise ValueError("PIT universe symbols must be unique")
+
+        sessions = tuple(expected_sessions)
+        if (
+            not sessions
+            or any(type(day) is not date for day in sessions)
+            or tuple(sorted(set(sessions))) != sessions
+            or sessions[-1] != as_of
+            or any(day > as_of for day in sessions)
+        ):
+            raise PITDiscoveryScanRejected(
+                "expected_sessions must be unique, increasing, end on as_of, and contain no future sessions"
+            )
+        session_set = set(sessions)
+        supplied = tuple(bars)
+        if not supplied:
+            raise PITDiscoveryScanRejected("at least one PIT adjusted bar is required")
+        if any(not isinstance(row, PITAdjustedBar) for row in supplied):
+            raise TypeError("bars must contain only PITAdjustedBar values")
+
+        counters = {
+            "outside_universe": 0,
+            "future_session": 0,
+            "after_cutoff": 0,
+            "unavailable": 0,
+            "uncertain": 0,
+            "incomplete_history": 0,
+        }
+        grouped: dict[UUID, dict[date, PITAdjustedBar]] = {
+            item: {} for item in universe
+        }
+        for row in supplied:
+            if row.instrument_id not in grouped:
+                counters["outside_universe"] += 1
+                continue
+            session_day = row.session_date.astimezone(IST).date()
+            if session_day > as_of:
+                counters["future_session"] += 1
+                continue
+            if session_day not in session_set:
+                raise PITDiscoveryScanRejected(
+                    f"bar session {session_day} is absent from the supplied exchange calendar"
+                )
+            if row.session_date > knowledge_cutoff or row.effective_at > knowledge_cutoff:
+                counters["after_cutoff"] += 1
+                continue
+
+            if mode is TemporalMode.HISTORICAL_PUBLIC:
+                if row.public_available_at is None or row.public_available_at > knowledge_cutoff:
+                    counters["unavailable"] += 1
+                    continue
+                if row.availability_uncertain:
+                    counters["uncertain"] += 1
+                    continue
+            elif row.system_ingested_at > knowledge_cutoff:
+                counters["unavailable"] += 1
+                continue
+
+            existing = grouped[row.instrument_id].get(session_day)
+            if existing is not None:
+                raise PITDiscoveryScanRejected(
+                    f"ambiguous duplicate PIT bars for {row.instrument_id} on {session_day}"
+                )
+            grouped[row.instrument_id][session_day] = row
+
+        # A single adjustment basis and currency are required for every
+        # security's price history. Mixing historical adjustment vintages can
+        # create artificial returns even when every timestamp is PIT-valid.
+        complete_prices: dict[str, list[tuple[date, Decimal]]] = {}
+        eligible_rows: list[PITAdjustedBar] = []
+        for security_id in universe:
+            per_session = grouped[security_id]
+            if not per_session:
+                counters["incomplete_history"] += 1
+                continue
+            ordered_days = sorted(per_session)
+            first_day = ordered_days[0]
+            expected_for_security = tuple(day for day in sessions if day >= first_day)
+            if ordered_days != list(expected_for_security):
+                counters["incomplete_history"] += 1
+                continue
+            security_bars = [per_session[day] for day in ordered_days]
+            if len({row.adjustment_basis_id for row in security_bars}) != 1:
+                raise PITDiscoveryScanRejected(
+                    f"adjustment basis changes within PIT history for {security_id}"
+                )
+            if len({row.currency for row in security_bars}) != 1:
+                raise PITDiscoveryScanRejected(
+                    f"currency changes within PIT history for {security_id}"
+                )
+            symbol = symbol_by_security[security_id]
+            complete_prices[symbol] = [
+                (day, per_session[day].adjusted_close) for day in ordered_days
+            ]
+            eligible_rows.extend(security_bars)
+
+        eligible_security_ids = {
+            next(key for key, value in symbol_by_security.items() if value == symbol)
+            for symbol in complete_prices
+        }
+        if not complete_prices:
+            raise PITDiscoveryScanRejected(
+                "no universe instruments have a complete PIT bar sequence through as_of"
+            )
+
+        market_data = {
+            "adjusted_prices": complete_prices,
+            "universe": set(complete_prices),
+            "instrument_ids": {
+                symbol_by_security[item]: item for item in eligible_security_ids
+            },
+        }
+
+        all_signals: list[DiscoverySignal] = []
+        seen_signal_ids: set[UUID] = set()
+        seen_family_instruments: set[tuple[str, UUID]] = set()
+        family_counts: list[tuple[str, int]] = []
+        for family in self._families:
+            try:
+                family_signals = tuple(family.scan(market_data, {}, as_of))
+            except Exception as exc:
+                raise PITDiscoveryScanRejected(
+                    f"discovery family {family.family_name} failed: {type(exc).__name__}: {exc}"
+                ) from exc
+            count = 0
+            for signal in family_signals:
+                if not isinstance(signal, DiscoverySignal):
+                    raise PITDiscoveryScanRejected(
+                        f"discovery family {family.family_name} returned a non-signal value"
+                    )
+                if signal.family_name != family.family_name:
+                    raise PITDiscoveryScanRejected(
+                        f"family {family.family_name} returned signal labeled {signal.family_name}"
+                    )
+                if signal.signal_date != as_of:
+                    raise PITDiscoveryScanRejected(
+                        f"family {family.family_name} returned a signal outside the exact as_of session"
+                    )
+                if signal.security_id not in eligible_security_ids:
+                    raise PITDiscoveryScanRejected(
+                        f"family {family.family_name} returned a signal outside the complete PIT universe"
+                    )
+                if signal.signal_id in seen_signal_ids:
+                    raise PITDiscoveryScanRejected("duplicate discovery signal IDs across families")
+                key = (signal.family_name, signal.security_id)
+                if key in seen_family_instruments:
+                    raise PITDiscoveryScanRejected(
+                        "multiple same-family signals for one security are ambiguous"
+                    )
+                seen_signal_ids.add(signal.signal_id)
+                seen_family_instruments.add(key)
+                all_signals.append(signal)
+                count += 1
+            family_counts.append((family.family_name, count))
+
+        all_signals.sort(
+            key=lambda item: (item.family_name, item.security_id.hex, item.signal_id.hex)
+        )
+        eligible_rows.sort(
+            key=lambda item: (item.instrument_id.hex, item.session_date.isoformat())
+        )
+        input_payload = {
+            "as_of": as_of.isoformat(),
+            "knowledge_cutoff": knowledge_cutoff.isoformat(),
+            "temporal_mode": mode.value,
+            "expected_sessions": [day.isoformat() for day in sessions],
+            "universe": [
+                [str(item), symbol_by_security[item]]
+                for item in sorted(universe, key=lambda value: value.hex)
+                if item in eligible_security_ids
+            ],
+            "families": [
+                f"{type(item).__module__}.{type(item).__qualname__}:{item.family_name}"
+                for item in self._families
+            ],
+            "bars": [
+                {
+                    "instrument_id": str(row.instrument_id),
+                    "session_date": row.session_date.isoformat(),
+                    "adjusted_close": str(row.adjusted_close),
+                    "effective_at": row.effective_at.isoformat(),
+                    "public_available_at": (
+                        row.public_available_at.isoformat()
+                        if row.public_available_at is not None else None
+                    ),
+                    "system_ingested_at": row.system_ingested_at.isoformat(),
+                    "source_id": row.source_id,
+                    "source_hash": row.source_hash,
+                    "adjustment_basis_id": row.adjustment_basis_id,
+                    "currency": row.currency,
+                }
+                for row in eligible_rows
+            ],
+        }
+        input_sha256 = _canonical_hash(input_payload)
+        signals_sha256 = _canonical_hash(
+            [_signal_payload(signal) for signal in all_signals]
+        )
+        report = PITDiscoveryScanReport(
+            as_of=as_of,
+            knowledge_cutoff=knowledge_cutoff,
+            temporal_mode=mode.value,
+            universe_size=len(universe),
+            supplied_bar_count=len(supplied),
+            eligible_bar_count=len(eligible_rows),
+            eligible_instrument_count=len(eligible_security_ids),
+            excluded_outside_universe=counters["outside_universe"],
+            excluded_future_session=counters["future_session"],
+            excluded_after_cutoff=counters["after_cutoff"],
+            excluded_unavailable=counters["unavailable"],
+            excluded_uncertain=counters["uncertain"],
+            excluded_incomplete_history=counters["incomplete_history"],
+            family_signal_counts=tuple(family_counts),
+            input_sha256=input_sha256,
+            signals_sha256=signals_sha256,
+        )
+        return PITDiscoveryScanResult(signals=tuple(all_signals), report=report)
