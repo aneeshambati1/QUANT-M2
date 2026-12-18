@@ -389,6 +389,22 @@ class PITFactorDiagnosticsEvaluator:
 
 
 
+    @staticmethod
+    def _validate_non_overlapping_labels(
+        rows: tuple[PITFactorEvaluationSample, ...],
+    ) -> None:
+        by_instrument: dict[UUID, list[PITFactorEvaluationSample]] = {}
+        for row in rows:
+            by_instrument.setdefault(row.instrument_id, []).append(row)
+        for instrument_id, observations in by_instrument.items():
+            ordered = sorted(observations, key=lambda row: row.label_start_session)
+            for previous, current in zip(ordered, ordered[1:]):
+                if previous.label_end_session >= current.label_start_session:
+                    raise PITFactorDiagnosticsRejected(
+                        f"overlapping realized label windows for instrument {instrument_id}"
+                    )
+
+
 def _json_decimal(value: object, label: str) -> Decimal:
     if not isinstance(value, str):
         raise ValueError(f"{label} must be encoded as a decimal string")
@@ -551,17 +567,3 @@ def main(argv: Sequence[str] | None = None) -> int:
 if __name__ == "__main__":
     raise SystemExit(main())
 
-    @staticmethod
-    def _validate_non_overlapping_labels(
-        rows: tuple[PITFactorEvaluationSample, ...],
-    ) -> None:
-        by_instrument: dict[UUID, list[PITFactorEvaluationSample]] = {}
-        for row in rows:
-            by_instrument.setdefault(row.instrument_id, []).append(row)
-        for instrument_id, observations in by_instrument.items():
-            ordered = sorted(observations, key=lambda row: row.label_start_session)
-            for previous, current in zip(ordered, ordered[1:]):
-                if previous.label_end_session >= current.label_start_session:
-                    raise PITFactorDiagnosticsRejected(
-                        f"overlapping realized label windows for instrument {instrument_id}"
-                    )
