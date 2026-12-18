@@ -228,6 +228,14 @@ class BSEBhavcopyProvider(MarketDataProvider):
                 )
             )
             parsed_internal_date = _parse_date(internal_value)
+            if is_udiff and parsed_internal_date is None:
+                errors.append(ParseErrorRecord(
+                    row_number=row_number,
+                    category="invalid_internal_date",
+                    detail="BSE UDiFF row has a missing or invalid TradDt",
+                    raw_row=raw_repr,
+                ))
+                continue
             if parsed_internal_date is not None:
                 internal_dates.append(parsed_internal_date)
 
