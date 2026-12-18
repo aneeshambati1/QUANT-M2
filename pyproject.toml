@@ -19,7 +19,8 @@ quant-m2-paper = "quant_next.bot.cli:main"
 quant-m2-data = "quant_next.truth.cli:main"
 quant-m2-backtest = "quant_next.evaluation.backtest_cli:main"
 quant-m2-assemble-backtest = "quant_next.evaluation.backtest_bundle_assembler:main"
-quant-m2-evaluate = "quant_next.evaluation.cli:main"\nquant-m2-audit-intake = "quant_next.evaluation.intake_audit:main"
+quant-m2-evaluate = "quant_next.evaluation.cli:main"
+quant-m2-audit-intake = "quant_next.evaluation.intake_audit:main"
 quant-m2-factor-diagnostics = "quant_next.evaluation.factor_diagnostics:main"
 
 [project.optional-dependencies]
