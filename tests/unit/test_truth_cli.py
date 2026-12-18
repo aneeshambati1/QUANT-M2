@@ -1714,7 +1714,7 @@ def test_enrich_pit_market_input_attaches_decision_time_restrictions_and_issuer_
         str(instrument_id): "Information Technology"
     }
     provenance = enriched["backtest_metadata"]["pit_enrichment"]
-    assert provenance["status"] == "ENRICHED_REQUIRES_QUOTES_RETURN_PANEL_BENCHMARK_TAX_AND_COVERAGE_REVIEW"
+    assert provenance["status"] == "ENRICHED_REQUIRES_RETURN_PANEL_BENCHMARK_TAX_AND_COVERAGE_REVIEW"
     assert provenance["restriction_snapshot_count"] == 1
     assert provenance["sector_classification_count"] == 1
     assert len(provenance["permission_revision_ids"]) == 4
@@ -1806,13 +1806,29 @@ def test_ingest_pit_return_panel_imports_complete_aligned_asset_and_cash_grid(tm
     store = PersistentPITStore(store_dir)
     _register_backtest_source(store, "fixture:returns", "historical_return_panel")
     _register_backtest_source(store, "fixture:cash", "cash_rate")
-    store.close()
+    _register_backtest_source(store, "fixture:return-security-master", "security_master")
     instrument_ids = (uuid4(), uuid4())
+    master = PITSecurityMaster(store)
+    for index, instrument_id in enumerate(instrument_ids, start=1):
+        master.register_security(
+            exchange="NSE",
+            symbol=f"RETURN{index}",
+            effective_from=date(2020, 1, 1),
+            public_available_at=datetime(2020, 1, 1, 9, 0, tzinfo=timezone.utc),
+            source_id="fixture:return-security-master",
+            instrument_id=str(instrument_id),
+            listing_date=date(2020, 1, 1),
+            system_ingested_at=datetime(2024, 12, 20, 9, 0, tzinfo=timezone.utc),
+            source_hash=sha256(f"return security {index}".encode()).hexdigest(),
+            availability_uncertain=False,
+        )
+    store.close()
     ids_file, returns_file, cash_file = _write_return_panel_fixture_files(tmp_path, instrument_ids)
     output = tmp_path / "panel.json"
     rc = main([
         "ingest-pit-return-panel",
         "--store-dir", str(store_dir),
+        "--exchange", "NSE",
         "--instrument-ids-file", str(ids_file),
         "--returns-csv", str(returns_file),
         "--cash-returns-csv", str(cash_file),
@@ -1859,6 +1875,7 @@ def test_ingest_pit_return_panel_imports_complete_aligned_asset_and_cash_grid(tm
     assert main([
         "ingest-pit-return-panel",
         "--store-dir", str(store_dir),
+        "--exchange", "NSE",
         "--instrument-ids-file", str(ids_file),
         "--returns-csv", str(returns_file),
         "--cash-returns-csv", str(cash_file),
@@ -1897,6 +1914,7 @@ def test_ingest_pit_return_panel_rejects_missing_instrument_session_without_writ
     rc = main([
         "ingest-pit-return-panel",
         "--store-dir", str(store_dir),
+        "--exchange", "NSE",
         "--instrument-ids-file", str(ids_file),
         "--returns-csv", str(returns_file),
         "--cash-returns-csv", str(cash_file),
