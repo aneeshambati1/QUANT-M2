@@ -1,6 +1,6 @@
 # QUANT-M2 Remaining-Work Register
 
-**Reviewed:** 18 December 2026  
+**Reviewed:** 19 December 2026  
 **Baseline architecture:** `build/historical-simulation-readiness` at `d06738f36ad1f713a08b5269bca6d15a7d917242`  
 **This work branch:** `build/quant-m2-completion-engineering-2026-12-18`  
 **Execution boundary:** research and paper trading only; no live order route is authorized.
@@ -16,9 +16,23 @@ This register separates code that exists from evidence that has actually been co
 
 ## Current verified baseline
 
-The earlier pre-completion baseline at `d06738f` passed 2,019 full-suite tests and 88 critical risk/execution tests in [GitHub Actions 50292527795](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50292527795). The follow-on development branch also added independent risk-boundary hardening: gross and sector exposure are recomputed from holdings, pending buys and proposed orders; post-commitment cash and buying power are checked; outstanding buy-limit cash is reserved using the greater of the current mark and limit price recovered from the immutable order-creation event (including SQLite journal recovery); and the PIT sector map is carried through submission and pre-fill revalidation. Unclassified holdings are conservatively included rather than silently omitted. A pending buy in another security without a mark is an unconditional authorization veto.
+The current PR #6 code-tested head `8d85d54ba5279de96c65ad3652f8c84d9c5ee5db` passed [GitHub Actions run 50381396424](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50381396424) on 19 December 2026:
+- Full regression suite: **2,104 passed** on Python 3.11.
+- Critical risk/execution suite: **95 passed**.
+- Both jobs completed successfully on the exact PR #6 head.
 
-The current code-tested head `52595a01015c236148a3174dc7d6bfa25d6ca0ec` passed [GitHub Actions 50312041983](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50312041983): **2,071 full-suite tests and 95 critical risk/execution tests passed**. The passing suite includes permission-gated PIT security-master import and transactional rollback, verified-universe attestation handling, checksummed paper-state backup/restore, and the independent multi-horizon OOS runner with fold-level model/hash/approval checks. This remains PR #6 as a draft child of the unmerged development stack; `main` is unchanged.
+The run includes the new fail-closed paper-workflow privacy guard and its regression check; case-insensitive BSE UDiFF `TradDt` extraction; rejection of BSE UDiFF rows with missing/invalid trading dates and whole-file quarantine; and the equivalent NSE UDiFF row-date validation, mixed-date quarantine and DuckDB ingestion regressions. These are software correctness checks, not a licence, data-coverage or strategy-performance certification.
+
+PR #7 has a separate exact-head compatibility run: [50343647036](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50343647036), with **2,103 tests on each of Python 3.10–3.13** and **95 critical tests**. PR #8's retargeted documentation head passed [pull-request run 50379344625](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50379344625), with the same four-version test matrix and critical suite. Those runs validate their respective exact commits; they do not retroactively run PR #7's matrix on the newer PR #6 head.
+
+## Repository and stack state
+
+- PRs #1–#8 remain open and draft; none has been merged.
+- The intended stack is linear: #1 → #2 → #3 → #4 → #5 → #6 → #7 → #8.
+- PR #6 targets `build/historical-simulation-readiness`; PR #7 targets PR #6's completion-engineering branch; PR #8 targets PR #7's CI/Dependabot branch.
+- The default branch `main` is unchanged.
+- The repository is still **public**. The paper workflow fails closed before checkout while public, but repository visibility still needs an operator change.
+- Keep the stack in dependency order. PR #7's exact-head multi-version CI is separate from the newer PR #6 Python 3.11 run; repeat integration checks on the final merged stack before paper deployment.
 
 ## Workstream register
 
