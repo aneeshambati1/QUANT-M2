@@ -99,6 +99,15 @@ see [the local EOD ingestion runbook](docs/operations/eod-data-ingestion.md).
 This import tool does not download data or promote source grades. Sample
 risk/operating parameters are in `configs/paper_bot.yaml`.
 
+See the [remaining-work register](docs/REMAINING_WORK_REGISTER.md) for the
+implemented/partial/open workstreams and acceptance gates. The
+[Indian-market data source catalogue](docs/operations/indian-market-data-source-catalogue.md)
+records official NSE/BSE archive products, format transitions, structured API
+limits, required data families and acquisition/permission questions. A public
+download or API endpoint is not a licence for systematic collection, simulation
+or redistribution; source rights must be reviewed before data is admitted to
+historical experiments.
+
 
 ## Canonical historical simulations
 
