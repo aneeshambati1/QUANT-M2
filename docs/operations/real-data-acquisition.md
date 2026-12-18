@@ -115,3 +115,17 @@ Only if the approved research basket is insufficient should you ask for a writte
 - Experiment input and execution contract: [historical simulation](historical-simulation.md).
 
 No real-data backtest, alpha claim, profitability claim, promotion or live order is made by this document.
+
+
+## Structural intake audit
+
+The repository now includes `quant-m2-audit-intake` to check a completed intake manifest before an analyst starts data preparation. It inventories each required artifact, hashes files/directories deterministically, rejects path traversal and symlinks, checks reviewed source-permission fields, and requires all readiness attestations. Example:
+
+~~~bash
+quant-m2-audit-intake \
+  --manifest configs/historical_experiment_intake.json \
+  --repo-root . \
+  --output reports/real-data-intake-audit.json
+~~~
+
+A successful structural audit returns `REVIEW_REQUIRED`, never `READY`. It cannot authenticate a legal agreement, verify that the provider's historical universe is complete, validate adjustment methodology, or guarantee a sealed holdout. Those remain independent human/data-owner reviews. The template in `configs/historical_experiment_intake.template.json` remains fail-closed and is not populated with invented approvals.
