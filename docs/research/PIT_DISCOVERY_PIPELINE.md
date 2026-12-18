@@ -48,12 +48,10 @@ In `HISTORICAL_PUBLIC` mode, the input digest hashes the public-availability clo
 Example integration:
 
 ~~~python
-from quant_next.discovery import (
-    MomentumFamily,
-    ReversalFamily,
-    VolatilityTimingFamily,
-    PITDiscoveryPipeline,
-)
+from quant_next.discovery import PITDiscoveryPipeline
+from quant_next.discovery.momentum_family import MomentumFamily
+from quant_next.discovery.reversal_family import ReversalFamily
+from quant_next.discovery.volatility_timing_family import VolatilityTimingFamily
 
 pipeline = PITDiscoveryPipeline((
     MomentumFamily(),
