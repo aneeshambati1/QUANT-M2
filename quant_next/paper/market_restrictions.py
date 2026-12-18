@@ -151,15 +151,15 @@ def _csv_timestamp(value: str, label: str) -> datetime:
     return parsed
 
 
-def parse_normalized_market_restrictions_csv(
+def parse_normalized_market_restrictions_csv_by_session(
     content: bytes,
-) -> tuple[dict[UUID, MarketExecutionRestrictions], str]:
-    """Parse a vendor-normalised per-instrument/session restriction CSV.
+) -> tuple[dict[tuple[UUID, date], MarketExecutionRestrictions], str]:
+    """Parse restrictions for multiple instruments and sessions.
 
-    The parser validates syntax, timestamps, source hash and instrument
-    identity. It does not certify the source as official or infer buy/sell
-    permissions from an ASM/GSM/ESM label; the vendor adapter must supply
-    explicit permissions from the applicable exchange circular.
+    Keys are (canonical instrument UUID, trade date). A repeated instrument
+    on another session is valid; a duplicate instrument/session pair is not.
+    All permissions are explicit CSV fields; no surveillance label is mapped
+    to a buy/sell permission by this parser.
     """
     if not isinstance(content, bytes) or not content:
         raise ValueError("market restriction CSV must be non-empty bytes")
@@ -174,15 +174,15 @@ def parse_normalized_market_restrictions_csv(
         reader = csv.DictReader(io.StringIO(text))
         if reader.fieldnames is None or not required.issubset(set(reader.fieldnames)):
             raise ValueError("market restriction CSV is missing required columns")
-        records: dict[UUID, MarketExecutionRestrictions] = {}
+        records: dict[tuple[UUID, date], MarketExecutionRestrictions] = {}
         for line_number, row in enumerate(reader, start=2):
             if None in row or any(value is None for value in row.values()):
                 raise ValueError(f"market restriction CSV row {line_number} is malformed")
             try:
                 instrument_id = UUID(row["instrument_id"].strip())
                 trade_date = date.fromisoformat(row["trade_date"].strip())
-                lower = row.get("lower_price_band", "").strip()
-                upper = row.get("upper_price_band", "").strip()
+                lower = (row.get("lower_price_band") or "").strip()
+                upper = (row.get("upper_price_band") or "").strip()
                 source_ref = row["source_ref"].strip()
                 restriction = MarketExecutionRestrictions(
                     trade_date=trade_date,
@@ -200,8 +200,7 @@ def parse_normalized_market_restrictions_csv(
                     lower_price_band=Decimal(lower) if lower else None,
                     upper_price_band=Decimal(upper) if upper else None,
                     auction_only=_csv_boolean(
-                        row.get("auction_only", "false") or "false",
-                        "auction_only",
+                        (row.get("auction_only") or "false"), "auction_only"
                     ),
                     surveillance_code=(row.get("surveillance_code") or "").strip() or None,
                 )
@@ -209,11 +208,12 @@ def parse_normalized_market_restrictions_csv(
                 raise ValueError(
                     f"invalid market restriction CSV row {line_number}: {exc}"
                 ) from exc
-            if instrument_id in records:
+            key = (instrument_id, trade_date)
+            if key in records:
                 raise ValueError(
-                    f"duplicate market restriction row for instrument {instrument_id}"
+                    f"duplicate market restriction row for instrument/session {instrument_id}/{trade_date}"
                 )
-            records[instrument_id] = restriction
+            records[key] = restriction
     except UnicodeDecodeError as exc:
         raise ValueError("market restriction CSV must be UTF-8") from exc
     except csv.Error as exc:
@@ -222,3 +222,21 @@ def parse_normalized_market_restrictions_csv(
         raise ValueError("market restriction CSV contains no records")
     return records, digest
 
+
+def parse_normalized_market_restrictions_csv(
+    content: bytes,
+) -> tuple[dict[UUID, MarketExecutionRestrictions], str]:
+    """Parse a single-session per-instrument normalized restrictions file.
+
+    Use parse_normalized_market_restrictions_csv_by_session for multi-session
+    archives. The legacy helper intentionally rejects mixed trade dates so a
+    caller cannot accidentally treat an older restriction snapshot as current.
+    """
+    records, digest = parse_normalized_market_restrictions_csv_by_session(content)
+    sessions = {trade_date for _, trade_date in records}
+    if len(sessions) != 1:
+        raise ValueError(
+            "market restriction CSV contains multiple trade dates; use "
+            "parse_normalized_market_restrictions_csv_by_session"
+        )
+    return {instrument_id: item for (instrument_id, _), item in records.items()}, digest
