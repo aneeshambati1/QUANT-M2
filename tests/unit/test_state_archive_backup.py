@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -55,7 +56,7 @@ def test_sqlite_backup_is_consistent_and_restorable(tmp_path):
     source = tmp_path / "paper"
     source.mkdir()
     database = source / "paper-execution.sqlite"
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(str(database))) as connection:
         connection.execute("CREATE TABLE events (sequence INTEGER PRIMARY KEY, body TEXT NOT NULL)")
         connection.execute("INSERT INTO events VALUES (1, 'accepted')")
         connection.commit()
@@ -65,7 +66,7 @@ def test_sqlite_backup_is_consistent_and_restorable(tmp_path):
     destination = tmp_path / "restored"
     restore_backup(archive, destination)
 
-    with sqlite3.connect(destination / "paper-execution.sqlite") as connection:
+    with closing(sqlite3.connect(str(destination / "paper-execution.sqlite"))) as connection:
         assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert connection.execute("SELECT sequence, body FROM events").fetchall() == [(1, "accepted")]
 
@@ -74,7 +75,7 @@ def test_live_sqlite_wal_sidecars_are_not_copied_as_stale_files(tmp_path):
     source = tmp_path / "paper"
     source.mkdir()
     database = source / "paper-execution.sqlite"
-    connection = sqlite3.connect(database)
+    connection = sqlite3.connect(str(database))
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute("CREATE TABLE events (sequence INTEGER PRIMARY KEY)")
     connection.execute("INSERT INTO events VALUES (1)")
@@ -87,7 +88,7 @@ def test_live_sqlite_wal_sidecars_are_not_copied_as_stale_files(tmp_path):
             assert "payload/paper-execution.sqlite-wal" not in bundle.namelist()
         destination = tmp_path / "restored"
         restore_backup(archive, destination)
-        with sqlite3.connect(destination / "paper-execution.sqlite") as restored:
+        with closing(sqlite3.connect(str(destination / "paper-execution.sqlite"))) as restored:
             assert restored.execute("SELECT sequence FROM events").fetchall() == [(1,)]
     finally:
         connection.close()
