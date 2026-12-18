@@ -273,8 +273,14 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
             and all(isinstance(item, str) and item.strip() for item in data_types)
             and isinstance(digest, str)
             and _SHA256.fullmatch(digest)
-            and _aware_datetime(permission.get("reviewed_at"))
-            and _aware_datetime(permission.get("valid_from"))
+            and reviewed_at_dt is not None
+            and valid_from_dt is not None
+            and permission_evaluation_at is not None
+            and reviewed_at_dt <= permission_evaluation_at
+            and valid_from_dt <= permission_evaluation_at
+            and (permission.get("valid_to") is None or (
+                valid_to_dt is not None and valid_to_dt >= permission_evaluation_at
+            ))
         ):
             approved_source_ids.add(permission["source_id"])
             approved_source_types.setdefault(permission["source_id"], set()).update(
