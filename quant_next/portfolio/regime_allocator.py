@@ -28,6 +28,12 @@ from quant_next.portfolio.joint_optimizer import (
     JointPortfolioOptimizer, OptimizedAllocation, PortfolioOptimizationResult,
 )
 from quant_next.portfolio.adaptive_exit import ExitSignal
+from quant_next.portfolio.strategy_regime_router import (
+    DEFAULT_REGIME_STRATEGY_ROUTES,
+    STRATEGY_ROUTE_VERSION,
+    RegimeStrategyRoute,
+    route_for_market_state,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -121,20 +127,65 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
 
     def __init__(self, nav, available_cash, existing_positions,
                  sector_map=None, instrument_vols=None,
-                 regime_configs=None):
+                 regime_configs=None, strategy_routes=None):
         super().__init__(nav, available_cash, existing_positions,
                          sector_map, instrument_vols)
         self._regime_configs = regime_configs or DEFAULT_REGIME_CONFIGS
+        self._strategy_routes = (
+            strategy_routes if strategy_routes is not None
+            else DEFAULT_REGIME_STRATEGY_ROUTES
+        )
+        if not isinstance(self._strategy_routes, dict) and not hasattr(
+            self._strategy_routes, "items"
+        ):
+            raise TypeError("strategy_routes must be a mapping")
+        if any(
+            not isinstance(regime, MarketRegime)
+            or not isinstance(route, RegimeStrategyRoute)
+            for regime, route in self._strategy_routes.items()
+        ):
+            raise TypeError(
+                "strategy_routes must map MarketRegime to RegimeStrategyRoute"
+            )
 
     def optimize(self, signals, exit_signals,
-                 market_state=None, prices=None):
+                 market_state=None, prices=None, as_of=None):
+        signals = tuple(signals)
+        exit_signals = tuple(exit_signals)
+        if as_of is not None and type(as_of) is not date:
+            raise TypeError("as_of must be datetime.date or None")
+        decision_dates = [signal.signal_date for signal in signals]
+        decision_dates.extend(signal.as_of for signal in exit_signals)
+        if market_state is not None:
+            if not isinstance(market_state, AggregateMarketState):
+                raise TypeError("market_state must be AggregateMarketState or None")
+            decision_dates.append(market_state.as_of)
+        decision_date = as_of or (max(decision_dates) if decision_dates else date.min)
+        if any(item > decision_date for item in decision_dates):
+            raise ValueError("optimizer input is dated after the decision cutoff")
+
+        route = route_for_market_state(
+            market_state,
+            decision_date=decision_date if market_state is not None else None,
+            routes=self._strategy_routes,
+        )
+        routed_signals = (
+            tuple(
+                signal for signal in signals
+                if signal.family_name == route.family_name
+            )
+            if route.allow_new_entries and route.family_name is not None
+            else ()
+        )
         regime_cfg = self._get_regime_config(market_state)
 
         original_max = self.MAX_POSITIONS
         if regime_cfg.max_positions_override is not None:
             self.MAX_POSITIONS = regime_cfg.max_positions_override
 
-        scored = self._score_candidates_regime(signals, prices, market_state, regime_cfg)
+        scored = self._score_candidates_regime(
+            routed_signals, prices, market_state, regime_cfg
+        )
 
         prices = prices or {}
         cash_reserve = self._compute_cash_reserve_regime(market_state, regime_cfg)
@@ -232,6 +283,15 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
 
         diagnostics = {
             "n_candidates": len(scored),
+            "n_signals_before_route": len(signals),
+            "n_signals_after_route": len(routed_signals),
+            "selected_strategy_family": route.family_name or "none",
+            "strategy_route_action": "allocate" if route.allow_new_entries else "hold_only",
+            "strategy_route_version": STRATEGY_ROUTE_VERSION,
+            "strategy_route_reason": route.reason,
+            "market_state_quality": (
+                market_state.data_quality_flag if market_state is not None else "missing"
+            ),
             "n_allocated": sum(1 for a in allocations if a.action == "BUY"),
             "n_exits_processed": len(processed_exits),
             "freed_capital_pct": float(freed_capital / self.nav * 100) if self.nav > 0 else 0.0,
@@ -245,8 +305,10 @@ class RegimeAwareAllocator(JointPortfolioOptimizer):
 
         self.MAX_POSITIONS = original_max
 
+        self.MAX_POSITIONS = original_max
+
         return PortfolioOptimizationResult(
-            as_of=date.today(), allocations=allocations, exits=processed_exits,
+            as_of=decision_date, allocations=allocations, exits=processed_exits,
             cash_weight=cash_weight, total_deployed_weight=total_deployed,
             n_positions_target=n_positions, optimization_diagnostics=diagnostics)
 
