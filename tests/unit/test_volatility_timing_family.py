@@ -65,6 +65,21 @@ class TestVolCompression:
         md = {"adjusted_prices": prices, "universe": {"SHORT"}}
         assert VolatilityTimingFamily().scan(_with_test_instrument_ids(md), {}, AS_OF) == []
 
+    def test_unsorted_prices_match_sorted_prices_and_future_rows_are_ignored(self):
+        from datetime import timedelta
+        import uuid
+
+        prices = _vol_series(AS_OF, 150, short_vol=0.005, long_vol=0.03)
+        instrument = uuid.uuid4()
+        base = {"adjusted_prices": {"X": prices}, "universe": {"X"}, "instrument_ids": {"X": instrument}}
+        later = list(reversed(prices)) + [(AS_OF + timedelta(days=1), Decimal("1"))]
+        changed = {"adjusted_prices": {"X": later}, "universe": {"X"}, "instrument_ids": {"X": instrument}}
+        expected = VolatilityTimingFamily().scan(base, {}, AS_OF)
+        actual = VolatilityTimingFamily().scan(changed, {}, AS_OF)
+        assert [item.signal_id for item in expected] == [item.signal_id for item in actual]
+        assert expected[0].raw_features == actual[0].raw_features
+
+
 class TestVolSpec:
     def test_spec_valid(self):
         spec = VolatilityTimingFamily().get_mechanism_spec()
