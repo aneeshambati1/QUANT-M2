@@ -66,9 +66,9 @@ class TestRegimeWeighting:
         alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
         result = alloc.optimize([mom, rev], [], _ms(MarketRegime.TRENDING_DOWN),
                                 prices={"M": Decimal("100"), "R": Decimal("100")})
-        assert result.optimization_diagnostics["strategy_route_action"] == "observe_only"
-        assert result.optimization_diagnostics["n_selected_family_signals"] == 1
-        assert result.optimization_diagnostics["n_signals_observed_only"] == 1
+        assert result.optimization_diagnostics["strategy_route_action"] == "hold_only"
+        assert result.optimization_diagnostics["n_selected_family_signals"] == 0
+        assert result.optimization_diagnostics["n_signals_observed_only"] == 0
         assert result.optimization_diagnostics["n_signals_after_route"] == 0
         assert not result.optimization_diagnostics["strategy_route_allow_new_entries"]
         assert not any(a.action == "BUY" for a in result.allocations)
@@ -81,6 +81,8 @@ class TestRegimeWeighting:
                                 prices={"M": Decimal("100"), "V": Decimal("100")})
         assert result.optimization_diagnostics["selected_strategy_family"] == "volatility_timing"
         assert result.optimization_diagnostics["strategy_route_action"] == "observe_only"
+        assert result.optimization_diagnostics["n_selected_family_signals"] == 1
+        assert result.optimization_diagnostics["n_signals_observed_only"] == 1
         assert result.optimization_diagnostics["n_signals_after_route"] == 0
         assert not any(a.action == "BUY" for a in result.allocations)
 
@@ -253,7 +255,7 @@ class TestDiagnostics:
         )
         alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
         result = alloc.optimize([sig], [], sparse, prices={"X": Decimal("100")})
-        assert result.optimization_diagnostics["strategy_route_action"] == "observe_only"
+        assert result.optimization_diagnostics["strategy_route_action"] == "hold_only"
         assert result.optimization_diagnostics["market_state_quality"] == "sparse"
         assert not any(a.action == "BUY" for a in result.allocations)
 
@@ -271,7 +273,7 @@ class TestDiagnostics:
         alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
         result = alloc.optimize([sig], [], None, prices={"X": Decimal("100")})
         assert result.optimization_diagnostics["regime"] == "none"
-        assert result.optimization_diagnostics["strategy_route_action"] == "observe_only"
+        assert result.optimization_diagnostics["strategy_route_action"] == "hold_only"
         assert result.optimization_diagnostics["n_signals_after_route"] == 0
         assert not any(a.action == "BUY" for a in result.allocations)
 
