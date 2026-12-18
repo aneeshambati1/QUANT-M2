@@ -74,6 +74,7 @@ def _canonical_hash(value: object) -> str:
         separators=(",", ":"),
         ensure_ascii=True,
         allow_nan=False,
+        default=str,
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
