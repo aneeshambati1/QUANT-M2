@@ -146,6 +146,18 @@ class TestBSEParser:
         assert result.observations[0].isin is None
         assert result.observations[0].symbol == "ABB"
 
+    def test_udiff_missing_trading_date_is_not_replaced_by_requested_date(self):
+        trade_date = date(2026, 12, 18)
+        row_text = BSE_UDIFF_ROW.replace("2026-12-18", "")
+        result = self.provider.parse_with_errors(
+            BSE_UDIFF_HEADER + row_text, trade_date
+        )
+
+        assert result.observations == []
+        assert result.internal_date is None
+        assert len(result.parse_errors) == 1
+        assert result.parse_errors[0].category == "invalid_internal_date"
+
     def test_udiff_invalid_required_value_produces_row_error(self):
         trade_date = date(2026, 12, 18)
         row_text = BSE_UDIFF_ROW.replace("7507.85,7507.85,7507.85", "7507.85,,7507.85")
