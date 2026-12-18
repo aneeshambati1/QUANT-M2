@@ -154,6 +154,9 @@ class PaperPortfolio:
         self._sector_by_security: Dict[UUID, str] = {}
         self._authorized_order_quantities: Dict[UUID, Decimal] = {}
         self._order_limit_prices: Dict[UUID, Optional[Decimal]] = {}
+        # RiskAuthority reads this same dictionary when valuing outstanding
+        # buy-limit commitments against available cash.
+        self.risk_authority.order_limit_prices = self._order_limit_prices
         
         logger.info(f"PaperPortfolio initialized with cash={initial_cash}")
     
