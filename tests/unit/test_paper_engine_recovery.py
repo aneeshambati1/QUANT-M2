@@ -28,7 +28,7 @@ def _broker_config():
     )
 
 
-def test_submitted_order_runtime_is_restored_and_fills_after_restart(tmp_path):
+def test_submitted_order_runtime_is_restored_and_fills_after_restart(tmp_path, request):
     journal_path = str(tmp_path / "paper-execution.sqlite")
     security_id = uuid4()
     signal_session = date(2025, 1, 3)
@@ -40,6 +40,7 @@ def test_submitted_order_runtime_is_restored_and_fills_after_restart(tmp_path):
         broker_config=_broker_config(),
         execution_journal_path=journal_path,
     )
+    request.addfinalizer(first.close)
     first.update_market_data(
         signal_session,
         {security_id: Decimal("100")},
@@ -71,6 +72,7 @@ def test_submitted_order_runtime_is_restored_and_fills_after_restart(tmp_path):
         broker_config=_broker_config(),
         execution_journal_path=journal_path,
     )
+    request.addfinalizer(resumed.close)
     active = resumed.portfolio.order_manager.get_active_orders()
     assert len(active) == 1
     assert active[0].order_id == order_id
@@ -100,6 +102,7 @@ def test_submitted_order_runtime_is_restored_and_fills_after_restart(tmp_path):
         broker_config=_broker_config(),
         execution_journal_path=journal_path,
     )
+    request.addfinalizer(recovered_again.close)
     assert recovered_again.portfolio.tax_lots.get_total_position(security_id) == Decimal("1")
     assert recovered_again._total_orders == 1
     assert recovered_again._total_fills == 1
