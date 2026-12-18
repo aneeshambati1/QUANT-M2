@@ -126,6 +126,10 @@ quant-m2-backtest \
 
 This is a prepared-session runner, not a raw bhavcopy-to-backtest pipeline. The local EOD importer does not yet create adjusted PIT bars, historical forecasts, return panels, benchmarks, tax estimates or complete simulation sessions. Those upstream data-preparation stages still need to be completed and source-reviewed. See docs/operations/historical-simulation.md for the precise contract and limitations. Historical runs are manual by design; no cron selects datasets or launches unreviewed trials.
 
+## Historical data acquisition
+
+The required exchange/vendor permissions, data coverage matrix, current NSE/BSE product routes and licence boundaries are documented in the [real-data acquisition plan](docs/operations/real-data-acquisition.md), [Indian-market source catalogue](docs/operations/indian-market-data-source-catalogue.md) and [vendor RFQ](docs/operations/historical-data-vendor-rfq.md). The [NSE research request pack](docs/operations/nse-data-for-research-request.md) is only for research that is genuinely academic and non-commercial; future commercial/client use needs separate written licence coverage.
+
 ## PIT data preparation workflow
 
 The operator data path is deliberately staged: import a reviewed, source-authorized
