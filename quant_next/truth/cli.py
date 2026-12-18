@@ -59,7 +59,7 @@ from quant_next.truth.providers.nse_bhav import NSEBhavcopyProvider
 from quant_next.truth.providers.nse_ingestion import NSEIngestionEngine
 from quant_next.truth.providers.nse_downloader import NSEArchiveDownloader
 from quant_next.truth.providers.bse_downloader import BSEUDiffArchiveDownloader
-from quant_next.truth.universe_instrument import PITInstrumentUniverseBuilder
+from quant_next.truth.universe_instrument import PITInstrumentUniverseBuilder, PITUniverseDataGrade
 from quant_next.discovery.runner import run_pit_discovery
 
 
@@ -277,6 +277,41 @@ def _parser() -> argparse.ArgumentParser:
                               help="exploratory only; skips verified calendar and consecutive-session checks")
     materialize.add_argument("--output", type=Path)
 
+
+    export_universe = commands.add_parser(
+        "export-pit-universe",
+        help="export a source-authorized historical instrument universe from the PIT security master",
+    )
+    export_universe.add_argument("--store-dir", type=Path, required=True)
+    export_universe.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    export_universe.add_argument("--as-of-date", type=_iso_date, required=True)
+    export_universe.add_argument("--knowledge-cutoff", type=_iso_datetime, required=True)
+    export_universe.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    export_universe.add_argument("--mode", choices=tuple(x.value for x in TemporalMode),
+                                 default=TemporalMode.HISTORICAL_PUBLIC.value)
+    export_universe.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                                 default=SourceUse.BACKTEST.value)
+    export_universe.add_argument("--allowed-series", default="EQ",
+                                 help="comma-separated PIT security-master series, e.g. EQ or EQ,BE")
+    export_universe.add_argument("--minimum-listing-sessions", type=int, default=1)
+    export_universe.add_argument("--data-grade", choices=tuple(x.value for x in PITUniverseDataGrade),
+                                 default=PITUniverseDataGrade.UNVERIFIED.value)
+    export_universe.add_argument("--confirm-verified-exchange-universe", action="store_true",
+                                 help="attest that evidence justifies VERIFIED_EXCHANGE; not independently verified")
+    export_universe.add_argument("--calendar-sessions-csv", type=Path,
+                                 help="CSV of actual exchange sessions; required in strict mode")
+    export_universe.add_argument("--calendar-sessions-date-column", default="session_date")
+    export_universe.add_argument("--calendar-holidays-csv", type=Path,
+                                 help="weekday holiday list; exploratory only")
+    export_universe.add_argument("--calendar-date-column", default="holiday_date")
+    export_universe.add_argument("--calendar-source-id", required=True)
+    export_universe.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                                 default=CalendarGrade.VERIFIED_OFFICIAL.value)
+    export_universe.add_argument("--allow-incomplete-session-calendar", action="store_true")
+    export_universe.add_argument("--output", type=Path, required=True,
+                                 help="CSV with ordered instrument IDs and PIT security metadata")
+    export_universe.add_argument("--report-output", type=Path,
+                                 help="optional JSON report with permission revisions and exclusions")
 
     materialize_batch = commands.add_parser(
         "materialize-features-batch",
@@ -1143,6 +1178,156 @@ def _materialize_features(args: argparse.Namespace) -> int:
             "forecast_training": "NOT_PERFORMED",
             "benchmark_or_tax_materialization": "NOT_PERFORMED",
         })
+        return 0
+    finally:
+        store.close()
+
+
+def _export_pit_universe(args: argparse.Namespace) -> int:
+    """Export a PIT security-master universe with bitemporal permissions."""
+    if not (args.store_dir / "pit.duckdb").exists():
+        raise ValueError(f"PIT store does not exist: {args.store_dir}")
+    if args.minimum_listing_sessions < 0:
+        raise ValueError("--minimum-listing-sessions cannot be negative")
+    raw_series = [item.strip().upper() for item in args.allowed_series.split(",") if item.strip()]
+    if not raw_series:
+        raise ValueError("--allowed-series must contain at least one explicit series")
+    if len(raw_series) != len(set(raw_series)):
+        raise ValueError("--allowed-series contains duplicate values")
+    series_policy = frozenset(raw_series)
+    data_grade = PITUniverseDataGrade(args.data_grade)
+    if data_grade is PITUniverseDataGrade.VERIFIED_EXCHANGE:
+        if not args.confirm_verified_exchange_universe:
+            raise ValueError(
+                "VERIFIED_EXCHANGE requires --confirm-verified-exchange-universe; "
+                "this flag is an operator attestation, not independent verification"
+            )
+        if args.allow_incomplete_session_calendar:
+            raise ValueError("VERIFIED_EXCHANGE is incompatible with an incomplete session calendar")
+
+    store = PersistentPITStore(args.store_dir)
+    try:
+        calendar, calendar_sha, calendar_mode = _load_exchange_calendar(
+            args,
+            args.exchange,
+            require_explicit_sessions=not args.allow_incomplete_session_calendar,
+            require_verified_grade=not args.allow_incomplete_session_calendar,
+        )
+        if args.as_of_date not in calendar.trading_days(args.as_of_date, args.as_of_date):
+            raise ValueError("--as-of-date must be an exchange session in the supplied calendar")
+        registry = SourceRegistry(store)
+        use = SourceUse(args.use)
+        calendar_authorization = registry.authorize(
+            args.calendar_source_id,
+            "exchange_calendar",
+            use,
+            knowledge_cutoff=args.permission_cutoff,
+            effective_at=args.permission_cutoff,
+            mode=TemporalMode.SYSTEM_REPLAY,
+        )
+        security_master = PITSecurityMaster(store)
+        builder = PITInstrumentUniverseBuilder(
+            security_master,
+            calendar,
+            data_grade=data_grade,
+        )
+        snapshot = builder.build(
+            exchange=args.exchange,
+            as_of=args.as_of_date,
+            knowledge_cutoff=args.knowledge_cutoff,
+            allowed_series=series_policy,
+            minimum_listing_sessions=args.minimum_listing_sessions,
+            mode=TemporalMode(args.mode),
+        )
+
+        source_authorizations = {}
+        for source_id in sorted({member.source_id for member in snapshot.members}):
+            authorization = registry.authorize(
+                source_id,
+                "security_master",
+                use,
+                knowledge_cutoff=args.permission_cutoff,
+                effective_at=args.permission_cutoff,
+                mode=TemporalMode.SYSTEM_REPLAY,
+            )
+            source_authorizations[source_id] = {
+                "permission_revision_id": authorization.revision_id,
+                "licence_document_sha256": authorization.source_document_sha256,
+                "review_reference": authorization.review_reference,
+                "reviewer": authorization.reviewer,
+                "permission_status": authorization.permission_status.value,
+            }
+
+        output_path = args.output
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = output_path.with_suffix(output_path.suffix + ".tmp")
+        fields = [
+            "instrument_id", "exchange", "symbol", "isin", "issuer_id", "series",
+            "listing_date", "sessions_since_listing", "security_revision_id",
+            "source_id", "history_window_20", "history_window_63",
+        ]
+        try:
+            with temporary.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=fields)
+                writer.writeheader()
+                for member in snapshot.members:
+                    writer.writerow({
+                        "instrument_id": str(member.instrument_id),
+                        "exchange": member.exchange,
+                        "symbol": member.symbol,
+                        "isin": member.isin or "",
+                        "issuer_id": member.issuer_id or "",
+                        "series": member.series or "",
+                        "listing_date": member.listing_date.isoformat(),
+                        "sessions_since_listing": member.sessions_since_listing,
+                        "security_revision_id": member.security_revision_id,
+                        "source_id": member.source_id,
+                        "history_window_20": ";".join(
+                            day.isoformat() for day in member.history_window_20
+                        ),
+                        "history_window_63": ";".join(
+                            day.isoformat() for day in member.history_window_63
+                        ),
+                    })
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, output_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+        csv_hash = hashlib.sha256(output_path.read_bytes()).hexdigest()
+        report = {
+            "schema_version": 1,
+            "operation": "pit_universe_export",
+            "exchange": snapshot.exchange,
+            "as_of_date": snapshot.as_of.isoformat(),
+            "knowledge_cutoff": snapshot.knowledge_cutoff.isoformat(),
+            "permission_cutoff": args.permission_cutoff.isoformat(),
+            "permission_use": use.value,
+            "temporal_mode": args.mode,
+            "allowed_series": sorted(series_policy),
+            "minimum_listing_sessions": args.minimum_listing_sessions,
+            "data_grade": snapshot.data_grade.value,
+            "data_grade_attestation": (
+                "OPERATOR_ATTESTED_NOT_INDEPENDENTLY_VERIFIED"
+                if snapshot.data_grade is PITUniverseDataGrade.VERIFIED_EXCHANGE
+                else "NOT_ASSERTED_VERIFIED_EXCHANGE"
+            ),
+            "calendar_grade": snapshot.calendar_grade.value,
+            "calendar_mode": calendar_mode,
+            "calendar_file_sha256": calendar_sha,
+            "calendar_permission_revision_id": calendar_authorization.revision_id,
+            "security_source_permissions": source_authorizations,
+            "session_window_20": [day.isoformat() for day in snapshot.session_window_20],
+            "session_window_63": [day.isoformat() for day in snapshot.session_window_63],
+            "members": len(snapshot.members),
+            "excluded_unknown_listing_date": snapshot.excluded_unknown_listing_date,
+            "excluded_below_minimum_seasoning": snapshot.excluded_below_minimum_seasoning,
+            "instrument_ids_csv": str(output_path),
+            "instrument_ids_csv_sha256": csv_hash,
+            "next_command": "quant-m2-data materialize-features-batch",
+        }
+        _write_json(args.report_output, report)
         return 0
     finally:
         store.close()
@@ -2118,6 +2303,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "materialize-features":
             return _materialize_features(args)
+        if args.command == "export-pit-universe":
+            return _export_pit_universe(args)
         if args.command == "materialize-features-batch":
             return _materialize_features_batch(args)
         if args.command == "build-pit-training-dataset":

@@ -471,9 +471,37 @@ quant-m2-data materialize-features-batch \
   --output reports/pit-feature-batch.json
 ~~~
 
-The instrument list must come from a reviewed PIT universe snapshot rather
-than today's index constituents when materializing a historical date. Batch
-materialization does not train forecasts or create quote/restriction,
+The instrument list should be generated from a reviewed PIT security-master
+snapshot rather than today's index constituents when materializing a historical
+date. Export it from the PIT master first:
+
+~~~bash
+quant-m2-data export-pit-universe \\
+  --store-dir data/pit \\
+  --exchange NSE \\
+  --as-of-date 2024-01-02 \\
+  --knowledge-cutoff 2024-01-02T20:00:00+05:30 \\
+  --permission-cutoff 2024-01-02T20:00:00+05:30 \\
+  --mode historical_public \\
+  --use backtest \\
+  --allowed-series EQ \\
+  --minimum-listing-sessions 60 \\
+  --data-grade reconstructed \\
+  --calendar-sessions-csv data/nse-sessions-2023-2024.csv \\
+  --calendar-source-id nse_calendar_2024 \\
+  --calendar-grade verified_official \\
+  --output data/pit-universe.csv \\
+  --report-output reports/pit-universe.json
+~~~
+
+The exporter requires source-registry permissions for the security-master
+revisions and exchange calendar. It filters by effective listing status,
+series and minimum seasoning sessions. The output CSV is content-hashed and
+the report records the exact source permission revision IDs. A
+verified_exchange data grade requires operator attestation and is not
+independently certified by the CLI.
+
+Batch materialization does not train forecasts or create quote/restriction,
 benchmark, tax or prepared-backtest inputs.
 
 The following command builds adjusted bars and the five current feature

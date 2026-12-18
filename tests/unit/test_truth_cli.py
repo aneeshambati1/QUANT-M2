@@ -501,6 +501,103 @@ def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys)
 
 
 
+
+
+def test_export_pit_universe_cli_uses_pit_security_master_and_permissions(tmp_path):
+    from datetime import time
+    from uuid import uuid4
+    from zoneinfo import ZoneInfo
+    from quant_next.truth.exchange_calendar import ExchangeCalendar
+    from quant_next.truth.pit_security_master import PITSecurityMaster
+
+    ist = ZoneInfo("Asia/Kolkata")
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    _register_backtest_source(store, "fixture:security-master", "security_master")
+    _register_backtest_source(store, "fixture:calendar", "exchange_calendar")
+    master = PITSecurityMaster(store)
+    active_id, delisted_id, be_id = str(uuid4()), str(uuid4()), str(uuid4())
+    source_hash = sha256(b"synthetic security master fixture").hexdigest()
+    published = datetime(2024, 12, 20, 9, tzinfo=ist)
+    ingested = datetime(2024, 12, 20, 10, tzinfo=ist)
+    common = {
+        "effective_from": date(2020, 1, 1),
+        "listing_date": date(2020, 1, 1),
+        "public_available_at": published,
+        "system_ingested_at": ingested,
+        "source_id": "fixture:security-master",
+        "source_hash": source_hash,
+    }
+    master.register_security(exchange="NSE", symbol="ACTIVE", instrument_id=active_id,
+                             series="EQ", **common)
+    master.register_security(exchange="NSE", symbol="DELISTED", instrument_id=delisted_id,
+                             series="EQ", delisting_date=date(2024, 12, 1), **common)
+    master.register_security(exchange="NSE", symbol="BE-SERIES", instrument_id=be_id,
+                             series="BE", **common)
+    store.close()
+
+    sessions = ExchangeCalendar("NSE").trading_days(date(2024, 1, 1), date(2025, 1, 10))
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text(
+        "session_date\\n" + "".join(f"{day.isoformat()}\\n" for day in sessions),
+        encoding="utf-8",
+    )
+    output, report_path = tmp_path / "universe.csv", tmp_path / "universe.json"
+    rc = main([
+        "export-pit-universe",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--as-of-date", "2025-01-10",
+        "--knowledge-cutoff", "2025-01-10T15:30:00+05:30",
+        "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+        "--mode", "historical_public",
+        "--use", "backtest",
+        "--allowed-series", "EQ",
+        "--minimum-listing-sessions", "20",
+        "--data-grade", "reconstructed",
+        "--calendar-sessions-csv", str(sessions_file),
+        "--calendar-source-id", "fixture:calendar",
+        "--calendar-grade", "verified_official",
+        "--output", str(output),
+        "--report-output", str(report_path),
+    ])
+
+    assert rc == 0
+    with output.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["instrument_id"] for row in rows] == [active_id]
+    assert rows[0]["symbol"] == "ACTIVE"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["operation"] == "pit_universe_export"
+    assert report["members"] == 1
+    assert report["data_grade"] == "reconstructed"
+    assert report["security_source_permissions"]["fixture:security-master"]["permission_revision_id"]
+    assert report["calendar_permission_revision_id"]
+    assert len(report["instrument_ids_csv_sha256"]) == 64
+
+
+def test_export_pit_universe_verified_grade_requires_operator_attestation(tmp_path):
+    store_dir = tmp_path / "pit"
+    store = PersistentPITStore(store_dir)
+    store.close()
+    sessions_file = tmp_path / "sessions.csv"
+    sessions_file.write_text("session_date\\n2025-01-10\\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="requires --confirm-verified-exchange-universe"):
+        main([
+            "export-pit-universe",
+            "--store-dir", str(store_dir),
+            "--exchange", "NSE",
+            "--as-of-date", "2025-01-10",
+            "--knowledge-cutoff", "2025-01-10T15:30:00+05:30",
+            "--permission-cutoff", "2025-01-10T15:30:00+05:30",
+            "--allowed-series", "EQ",
+            "--data-grade", "verified_exchange",
+            "--calendar-sessions-csv", str(sessions_file),
+            "--calendar-source-id", "fixture:calendar",
+            "--output", str(tmp_path / "universe.csv"),
+        ])
+
+
 def test_materialize_features_batch_cli_reports_partial_universe_without_fabricating_rows(tmp_path, capsys):
     from datetime import time
     from uuid import uuid4
