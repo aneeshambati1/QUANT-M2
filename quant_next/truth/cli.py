@@ -225,6 +225,36 @@ def _parser() -> argparse.ArgumentParser:
     ca_ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse), required=True)
     ca_ingest.add_argument("--output", type=Path)
 
+    restrictions_ingest = commands.add_parser(
+        "ingest-market-restrictions",
+        help="append source-authorized, effective-dated buy/sell restrictions and price bands from normalized CSV",
+    )
+    restrictions_ingest.add_argument("--store-dir", type=Path, required=True)
+    restrictions_ingest.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    restrictions_ingest.add_argument("--restrictions-csv", type=Path, required=True)
+    restrictions_ingest.add_argument("--source-id", required=True)
+    restrictions_ingest.add_argument("--start-date", type=_iso_date, required=True)
+    restrictions_ingest.add_argument("--end-date", type=_iso_date, required=True)
+    restrictions_ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    restrictions_ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                                     default=SourceUse.BACKTEST.value)
+    restrictions_ingest.add_argument("--confirm-authorized-use", action="store_true")
+    restrictions_ingest.add_argument("--output", type=Path)
+
+    sector_ingest = commands.add_parser(
+        "ingest-sector-classifications",
+        help="append source-authorized PIT issuer-sector revisions from normalized CSV",
+    )
+    sector_ingest.add_argument("--store-dir", type=Path, required=True)
+    sector_ingest.add_argument("--classifications-csv", type=Path, required=True)
+    sector_ingest.add_argument("--source-id", required=True)
+    sector_ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    sector_ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                               default=SourceUse.BACKTEST.value)
+    sector_ingest.add_argument("--license-tag", default="OPERATOR_SUPPLIED_SECTOR_EVIDENCE")
+    sector_ingest.add_argument("--confirm-authorized-use", action="store_true")
+    sector_ingest.add_argument("--output", type=Path)
+
     discovery = commands.add_parser(
         "run-pit-discovery",
         help="build a source-authorized PIT universe, run discovery families, and attach routing to a canonical market-input file",
