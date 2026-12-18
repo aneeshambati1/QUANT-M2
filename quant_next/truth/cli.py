@@ -280,6 +280,7 @@ def _parser() -> argparse.ArgumentParser:
         help="ingest a complete, permission-gated aligned return grid plus a separate cash-return series",
     )
     return_panel_ingest.add_argument("--store-dir", type=Path, required=True)
+    return_panel_ingest.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
     return_panel_ingest.add_argument("--instrument-ids-file", type=Path, required=True)
     return_panel_ingest.add_argument("--returns-csv", type=Path, required=True)
     return_panel_ingest.add_argument("--cash-returns-csv", type=Path, required=True)
@@ -1735,6 +1736,22 @@ def _ingest_pit_return_panel(args: argparse.Namespace) -> int:
             effective_at=args.permission_cutoff,
             mode=TemporalMode.SYSTEM_REPLAY,
         )
+        security_master = PITSecurityMaster(store)
+        for (instrument_id, session_date), row in return_rows.items():
+            effective_at = datetime.combine(
+                session_date, dt_time.min, tzinfo=ZoneInfo("Asia/Kolkata")
+            )
+            security = security_master.get_security(
+                str(instrument_id),
+                knowledge_cutoff=args.cutoff_at,
+                effective_at=effective_at,
+                mode=TemporalMode.SYSTEM_REPLAY,
+            )
+            if security is None or security.exchange != args.exchange:
+                raise ValueError(
+                    f"return panel instrument {instrument_id} does not resolve to a PIT "
+                    f"{args.exchange} security on {session_date}"
+                )
         store.con.execute("BEGIN TRANSACTION")
         try:
             return_archive_hash = store.store_raw_file(
