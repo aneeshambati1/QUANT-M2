@@ -79,6 +79,9 @@ def test_pit_pipeline_runs_existing_family_on_cutoff_eligible_bars():
     assert len(result.signals) == 1
     assert result.signals[0].family_name == "volatility_timing"
     assert result.signals[0].signal_date == result.report.as_of
+    assert result.aggregate_market_state.as_of == result.report.as_of
+    assert result.aggregate_market_state.n_securities == 1
+    assert result.aggregate_market_state.data_quality_flag == "insufficient"
     repeated = _scan(rows)
     assert result.report.input_sha256 == repeated.report.input_sha256
     assert result.report.signals_sha256 == repeated.report.signals_sha256
@@ -87,6 +90,10 @@ def test_pit_pipeline_runs_existing_family_on_cutoff_eligible_bars():
     assert session_inputs["discovery_signals"] == result.signals
     assert session_inputs["discovery_source_ref"] == result.source_ref
     assert session_inputs["discovery_source_sha256"] == result.report.input_sha256
+    assert session_inputs["aggregate_market_state"] == result.aggregate_market_state
+    assert session_inputs["aggregate_market_state_knowledge_cutoff"] == result.report.knowledge_cutoff.astimezone(IST)
+    assert session_inputs["aggregate_market_state_source_ref"] == result.source_ref
+    assert session_inputs["aggregate_market_state_source_sha256"] == result.report.input_sha256
 
 
 def test_future_bars_do_not_change_the_point_in_time_discovery_hash():
