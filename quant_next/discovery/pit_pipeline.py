@@ -58,6 +58,14 @@ class PITDiscoveryScanResult:
         """Stable identifier for the exact PIT discovery input snapshot."""
         return f"pit-discovery-scan://sha256/{self.report.input_sha256}"
 
+    def canonical_session_inputs(self) -> dict[str, object]:
+        """Return keyword inputs for CanonicalBacktestSession provenance fields."""
+        return {
+            "discovery_signals": self.signals,
+            "discovery_source_ref": self.source_ref,
+            "discovery_source_sha256": self.report.input_sha256,
+        }
+
 
 def _canonical_hash(value: object) -> str:
     encoded = json.dumps(
