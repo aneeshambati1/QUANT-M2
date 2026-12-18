@@ -28,12 +28,12 @@ BSE_UDIFF_HEADER = (
     "XpryDt,FininstrmActlXpryDt,StrkPric,OptnTp,FinInstrmNm,OpnPric,HghPric,"
     "LwPric,ClsPric,LastPric,PrvsClsgPric,UndrlygPric,SttlmPric,OpnIntrst,"
     "ChngInOpnIntrst,TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd,SsnId,NewBrdLotQty,"
-    "Rmks,Rsvd1,Rsvd2,Rsvd3,Rsvd4\\n"
+    "Rmks,Rsvd1,Rsvd2,Rsvd3,Rsvd4\n"
 )
 BSE_UDIFF_ROW = (
     "2026-12-18,2026-12-18,CM,BSE,STK,500002,INE117A01022,ABB,A,,,,,"
     "ABB INDIA LIMITED,7606.40,7669.90,7507.85,7507.85,7507.85,7525.10,"
-    ",7507.69,,,5187,39239460.00,868,F1,1,,,,,\\n"
+    ",7507.69,,,5187,39239460.00,868,F1,1,,,,,\n"
 )
 
 
