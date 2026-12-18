@@ -70,28 +70,49 @@ which remain the final order veto.
 - A caller may supply a partial, explicit route map for controlled research;
   missing routes still hold new entries.
 
-## Integration boundary — important
+## Integration into the canonical historical backtester
 
-This change integrates strategy-family routing into
-`RegimeAwareAllocator`, which consumes `DiscoverySignal` objects and
-categorical `AggregateMarketState` snapshots.
+The route is now consumed by `CanonicalBacktestSession` and
+`CanonicalEngineBacktester`, not just the legacy `RegimeAwareAllocator`.
+A prepared session may include an `AggregateMarketState`, the exact session's
+`DiscoverySignal` rows and source-attributed state provenance. The canonical
+session validates the state date, timezone-aware knowledge cutoff, source
+digest, signal dates, duplicate identities and instrument membership in the
+complete PIT quote/forecast/return-panel universe.
 
-The canonical historical simulation runner currently uses a different,
-newer path: it consumes prepared `DistributionalForecast` objects and
-continuous, PIT-aware `MarketStateAxes` through `PaperTradingBot` and
-`ScenarioPortfolioOptimizer`. It does **not** currently receive
-`DiscoveryFamily` signals or categorical `AggregateMarketState` records.
-Therefore this router is not yet an end-to-end strategy selector for
-`quant-m2-backtest`.
+The canonical runner derives the selected family using
+`route_for_market_state` and passes that family's instrument IDs as the
+paper bot's explicit new-entry eligibility set. The paper bot continues to
+validate and scenario-condition the full forecast universe and full PIT return
+panel. It retains every incumbent in the optimizer so exits and risk reductions
+remain possible; an incumbent outside the selected family has a per-session
+maximum target equal to its current weight, so the selected family cannot add
+to it. Unheld, non-selected instruments are not candidates for new positions.
+An explicit empty entry set means hold/observe-only, while sessions with no
+`strategy_routing` object retain the legacy unfiltered path.
 
-The next integration step is a reviewed, PIT-safe discovery-family-to-forecast
-adapter that preserves each model's actual forecast, calibration,
-availability clocks and provenance. It must not convert a rank bucket or
-`estimated_edge=None` into a fabricated expected return or confidence score.
-Only after that adapter exists should the same preregistered regime policy be
-carried into the canonical backtest and compared using walk-forward,
-non-overlapping evaluation, realistic costs, liquidity/capacity constraints
-and regime-transition stress tests.
+The prepared bundle CLI reads the optional `backtest_metadata.strategy_routing`
+object. Its full state, signal rows, route result and source provenance enter
+the canonical decision hash and per-trial experiment manifest. The input
+contract and JSON shape are documented in
+[the historical simulation runbook](../operations/historical-simulation.md).
+
+This is deliberately **not** a discovery-rank-to-forecast adapter. Discovery
+families select the eligible instruments; the separate, calibrated
+`DistributionalForecast` remains the only source of expected returns,
+quantiles and scenario conditioning. The current PIT distributional forecaster
+is a pooled model, not a separately trained model for each discovery family.
+No family-specific calibration or forecast skill is inferred from signal
+strength or `estimated_edge`, and no rank/edge is converted to a fabricated
+distribution or probability.
+
+The raw price/fundamental ingestion and discovery-family scans are still
+prepared upstream. The canonical CLI validates routing inputs and their
+provenance fields, but does not itself run each `DiscoveryFamily.scan` or
+independently authenticate source licences. The next research requirement is
+to produce source-backed routed sessions and evaluate each policy using
+pre-registered walk-forward, non-overlapping labels, realistic costs,
+liquidity/capacity constraints and regime-transition stress tests.
 
 ## Evidence and promotion status
 
