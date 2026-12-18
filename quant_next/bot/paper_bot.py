@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from decimal import Decimal, ROUND_FLOOR
 from typing import Mapping, Optional, Tuple
 from uuid import UUID
@@ -374,7 +375,7 @@ class PaperTradingBot:
                 for key, value in tax_cost_rate_on_sales.items()
             ):
                 raise ValueError("tax_cost_rate_on_sales must map UUIDs to finite rates in [0, 1]")
-        trade_date = as_of.date()
+        trade_date = as_of.astimezone(ZoneInfo("Asia/Kolkata")).date()
         if market_state_axes is not None:
             if not isinstance(market_state_axes, MarketStateAxes):
                 raise TypeError("market_state_axes must be MarketStateAxes or None")
@@ -673,7 +674,7 @@ class PaperTradingBot:
                 )
             if quote.market_restrictions is not None:
                 restriction = quote.market_restrictions
-                if restriction.trade_date != as_of.date():
+                if restriction.trade_date != as_of.astimezone(ZoneInfo("Asia/Kolkata")).date():
                     raise PaperBotCycleRejected(
                         f"market restriction date does not match the quote session for {quote.symbol}"
                     )
