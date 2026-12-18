@@ -5,6 +5,13 @@ CanonicalEngineBacktester -> PaperTradingBot -> scenario generation and
 forecast conditioning -> portfolio optimizer -> RiskAuthority -> PaperBroker
 -> accounting and a per-trial execution journal.
 
+For a genuine experiment, use the source permissions, acquisition sequence,
+official routes and field-specific limitations in
+[real historical data acquisition](real-data-acquisition.md). Populate
+`configs/historical_experiment_intake.template.json` and keep its readiness
+gates false until actual source documents, archives and validation reports
+exist. A green synthetic regression suite does not clear these data gates.
+
 It is intentionally separate from the older BacktestRunner and the
 synthetic-only SimulationHarness. Do not use those legacy paths as canonical
 historical performance evidence.
@@ -603,6 +610,13 @@ APIs; adjustment is performed by the separate PIT materializer. The new
 assembler connects forecasts to prebuilt market inputs, but does not produce
 benchmarks/return panels, complete market restrictions/sector/ADV data,
 source-backed quotes or tax inputs.
+
+No experiment should be run from the current public-report downloader alone.
+It produces EOD report files, not historical bid/ask snapshots, a survivorship-
+safe universe, corporate-action factors, complete PIT benchmark TR returns,
+tax evidence or broker-specific transaction costs. The assembler and
+backtester should remain blocked until the intake template's source-permission
+and coverage evidence has been independently completed.
 
 The default broker fee setup is marked unverified. The simulation assumes
 zero-yield idle cash and the result excludes final statutory capital-gains-tax

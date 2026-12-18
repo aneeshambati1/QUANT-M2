@@ -5,6 +5,21 @@ NSE public-report downloader. It does not certify licences, infer an official
 exchange calendar, promote source grades, construct adjusted prices, train
 forecasts, or authorize trades. BSE acquisition remains operator-supplied.
 
+**Permission gate:** do not start a multi-year or automated acquisition run
+until the exact data product, date range, fields, retention and permitted
+internal research/backtest use have been checked against written exchange or
+vendor terms. The presence of a public report download is not a blanket
+research, scraping, storage or redistribution licence. See
+[real historical data acquisition](real-data-acquisition.md) and
+`configs/data_source_catalog.json` before choosing an acquisition route.
+
+The NSE daily report page lists the CM-UDiFF Common Bhavcopy Final ZIP as the
+current cash-market report and marks the old CM Bhavcopy CSV formats
+discontinued from 8 July 2024. The downloader supports legacy pre-transition
+archives and UDiFF final ZIP names. It does not retrieve NSE's paid binary EOD
+product, historical order/trade data, quote snapshots, corporate actions,
+NIFTY index subscriptions or BSE data products.
+
 ## Install and commands
 
 ~~~bash
@@ -60,6 +75,37 @@ The authorization flag is an operator attestation, not a legal review or
 technical verification of source terms. The licence tag is only a recorded
 label. The tool never sets a table's source grade to verified based on these
 flags. Public availability for EOD data may remain a conservative estimate.
+
+Before ingesting a backtest source, register the actual agreement/undertaking
+and review evidence in the PIT source registry. Example (replace all values
+with the exact signed terms and recorded timestamps; never use the placeholders):
+
+~~~bash
+quant-m2-data register-source \\
+  --store-dir state/pit \\
+  --source-id nse:cm:licensed-eod:agreement-REF \\
+  --provider-name "NSE Data & Analytics" \\
+  --source-type licensed_exchange_market_data \\
+  --data-types eod_ohlcv,traded_quantity,traded_value \\
+  --permission-status research_only \\
+  --allowed-uses research,backtest \\
+  --effective-from 2026-12-01T00:00:00+05:30 \\
+  --public-available-at 2026-12-01T00:00:00+05:30 \\
+  --system-ingested-at 2026-12-18T10:00:00+05:30 \\
+  --revision-recorded-at 2026-12-18T10:05:00+05:30 \\
+  --terms-reference "signed-agreement:REF" \\
+  --licence-document-sha256 REPLACE_WITH_SIGNED_DOCUMENT_SHA256 \\
+  --review-reference "independent-review:REF" \\
+  --reviewed-by "REVIEWER_REFERENCE" \\
+  --reviewed-at 2026-12-18T09:55:00+05:30
+~~~
+
+This records the evidence supplied by the operator; it does not authenticate
+the document, reviewer or legal conclusion. Do not mark a source verified,
+research-only or backtest-allowed based only on the public page, tariff line,
+a self-entered label or the `--confirm-authorized-use` flag. The registry
+requires actual licence-document and review references before an authorization
+can be returned.
 The optional publication-evidence CSV must be backed by actual publisher/source
 evidence; an operator-entered timestamp is not independent proof of publication
 time or licence rights.
