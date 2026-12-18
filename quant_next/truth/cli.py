@@ -288,6 +288,12 @@ def _parser() -> argparse.ArgumentParser:
     return_panel_ingest.add_argument("--cash-source-id", required=True)
     return_panel_ingest.add_argument("--start-date", type=_iso_date, required=True)
     return_panel_ingest.add_argument("--end-date", type=_iso_date, required=True)
+    return_panel_ingest.add_argument("--calendar-sessions-csv", type=Path, required=True,
+                                     help="complete official exchange-session calendar for the requested period")
+    return_panel_ingest.add_argument("--calendar-sessions-date-column", default="session_date")
+    return_panel_ingest.add_argument("--calendar-source-id", required=True)
+    return_panel_ingest.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                                     default=CalendarGrade.VERIFIED_OFFICIAL.value)
     return_panel_ingest.add_argument("--cutoff-at", type=_iso_datetime, required=True)
     return_panel_ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
     return_panel_ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse),
