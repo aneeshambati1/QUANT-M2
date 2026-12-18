@@ -27,6 +27,7 @@ def _bars(instrument, *, n=260, public_delay_days=1, ingested_delay_days=2, basi
             traded_price=Decimal("100") + Decimal(index) / Decimal("10"),
             volume=10000 + index,
             currency="INR",
+            turnover=Decimal("5000000") + Decimal(index),
             effective_at=session,
             public_available_at=session + timedelta(days=public_delay_days),
             system_ingested_at=session + timedelta(days=ingested_delay_days),
@@ -53,8 +54,12 @@ def test_feature_pipeline_builds_versioned_momentum_reversal_vol_turnover_and_tr
         "short_term_reversal_1m", "realized_volatility_63",
         "realized_volatility_252", "average_daily_turnover_20", "price_vs_sma_50",
     }
-    assert all(item.feature_version == "pit-feature-engineering-v2" for item in result)
+    assert all(item.feature_version == "pit-feature-engineering-v3" for item in result)
     assert all(item.input_snapshot_id == features["momentum_12_1"].input_snapshot_id for item in result)
+    assert features["average_daily_turnover_20"].value == sum(
+        (Decimal("5000000") + Decimal(index) for index in range(240, 260)),
+        Decimal("0"),
+    ) / Decimal("20")
     assert features["average_daily_turnover_20"].value > 0
     assert features["realized_volatility_63"].value >= 0
 
@@ -210,3 +215,71 @@ def test_feature_pipeline_rejects_future_session_even_when_effective_clock_is_st
     assert {item.input_snapshot_id for item in with_future} == {
         item.input_snapshot_id for item in baseline
     }
+
+
+
+def test_feature_pipeline_rejects_missing_source_reported_turnover():
+    from dataclasses import replace
+
+    instrument = uuid4()
+    rows = _bars(instrument)
+    rows[-5] = replace(rows[-5], turnover=None)
+    with pytest.raises(ValueError, match="source-reported turnover is required"):
+        PITFeatureEngineeringPipeline().compute(
+            rows,
+            knowledge_cutoff=rows[-1].public_available_at,
+            effective_cutoff=rows[-1].effective_at,
+            mode=TemporalMode.HISTORICAL_PUBLIC,
+        )
+
+
+def test_historical_public_feature_hash_ignores_later_internal_ingestion_clock():
+    from dataclasses import replace
+
+    instrument = uuid4()
+    rows = _bars(instrument)
+    pipeline = PITFeatureEngineeringPipeline()
+    original = pipeline.compute(
+        rows,
+        knowledge_cutoff=rows[-1].public_available_at,
+        effective_cutoff=rows[-1].effective_at,
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+    later_ingestion = [
+        replace(row, system_ingested_at=row.system_ingested_at + timedelta(days=365))
+        for row in rows
+    ]
+    revised = pipeline.compute(
+        later_ingestion,
+        knowledge_cutoff=rows[-1].public_available_at,
+        effective_cutoff=rows[-1].effective_at,
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+
+    assert original[0].input_snapshot_id == revised[0].input_snapshot_id
+
+
+def test_feature_hash_changes_when_source_reported_turnover_changes():
+    from dataclasses import replace
+
+    instrument = uuid4()
+    rows = _bars(instrument)
+    pipeline = PITFeatureEngineeringPipeline()
+    original = pipeline.compute(
+        rows,
+        knowledge_cutoff=rows[-1].public_available_at,
+        effective_cutoff=rows[-1].effective_at,
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+    revised_rows = [
+        replace(row, turnover=row.turnover + Decimal("1000"))
+        for row in rows
+    ]
+    revised = pipeline.compute(
+        revised_rows,
+        knowledge_cutoff=rows[-1].public_available_at,
+        effective_cutoff=rows[-1].effective_at,
+        mode=TemporalMode.HISTORICAL_PUBLIC,
+    )
+
+    assert original[0].input_snapshot_id != revised[0].input_snapshot_id

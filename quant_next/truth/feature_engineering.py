@@ -109,7 +109,7 @@ class PITFeatureEngineeringConfig:
     long_volatility_lookback_sessions: int = 252
     turnover_lookback_sessions: int = 20
     trend_lookback_sessions: int = 50
-    feature_version: str = "pit-feature-engineering-v2"
+    feature_version: str = "pit-feature-engineering-v3"
 
     def __post_init__(self) -> None:
         for name in (
@@ -168,7 +168,10 @@ class PITFeatureEngineeringPipeline:
         raise TypeError("mode must explicitly be a TemporalMode")
 
     @staticmethod
-    def _input_snapshot_id(bars: list[PITAdjustedBar]) -> str:
+    def _input_snapshot_id(
+        bars: list[PITAdjustedBar],
+        mode: TemporalMode,
+    ) -> str:
         payload = [
             {
                 "instrument_id": str(bar.instrument_id),
@@ -177,17 +180,19 @@ class PITFeatureEngineeringPipeline:
                 "adjusted_close": str(bar.adjusted_close),
                 "traded_price": str(bar.traded_price),
                 "volume": bar.volume,
+                "turnover": str(bar.turnover) if bar.turnover is not None else None,
                 "currency": bar.currency,
-                "public_available_at": (
-                    bar.public_available_at.isoformat() if bar.public_available_at else None
+                # Hash only the availability clock that made the row eligible.
+                # Later internal ingestion metadata must not rewrite a historical-
+                # public feature snapshot's identity.
+                "availability_clock": (
+                    bar.public_available_at.isoformat()
+                    if mode is TemporalMode.HISTORICAL_PUBLIC and bar.public_available_at
+                    else bar.system_ingested_at.isoformat()
                 ),
-                "system_ingested_at": bar.system_ingested_at.isoformat(),
                 "source_id": bar.source_id,
                 "source_hash": bar.source_hash,
                 "adjustment_basis_id": bar.adjustment_basis_id,
-                "vendor_available_at": (
-                    bar.vendor_available_at.isoformat() if bar.vendor_available_at else None
-                ),
                 "availability_uncertain": bar.availability_uncertain,
             }
             for bar in bars
@@ -294,8 +299,12 @@ class PITFeatureEngineeringPipeline:
                 currencies = {bar.currency for bar in turnover_bars}
                 if len(currencies) != 1:
                     raise ValueError("turnover feature requires a single consistent currency")
+                if any(bar.turnover is None for bar in turnover_bars):
+                    raise ValueError(
+                        "source-reported turnover is required for the average_daily_turnover_20 feature"
+                    )
                 average_turnover = sum(
-                    (bar.traded_price * Decimal(bar.volume) for bar in turnover_bars),
+                    (bar.turnover for bar in turnover_bars),
                     Decimal("0"),
                 ) / Decimal(len(turnover_bars))
                 trend_bars = required[-self.config.trend_lookback_sessions:]
@@ -304,7 +313,7 @@ class PITFeatureEngineeringPipeline:
                 )
                 price_vs_sma = closes[-1] / sma - Decimal("1")
 
-            input_id = self._input_snapshot_id(required)
+            input_id = self._input_snapshot_id(required, mode)
             latest = required[-1]
             public_times = [bar.public_available_at for bar in required]
             vendor_times = [bar.vendor_available_at for bar in required]
