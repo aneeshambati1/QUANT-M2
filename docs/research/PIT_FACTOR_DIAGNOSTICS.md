@@ -57,7 +57,18 @@ used to compare fixed hypotheses and ablations before the candidate proceeds
 to the canonical prepared-session backtester with licensed quotes, real ADV,
 the shared transaction-cost model, statutory costs and a benchmark TRI.
 
-Run the full unit and integration suite with python -m pytest -q. Keep the
-experiment pre-registered and use the existing purged walk-forward, DSR, PBO,
-SPA, sealed-holdout and independent promotion gates for any later strategy
-review. Never repeatedly tune against the sealed holdout.
+Run the full unit and integration suite with python -m pytest -q. The
+diagnostic report can also be generated from a source-attributed sample JSON:
+
+    quant-m2-factor-diagnostics \
+      --input evidence/factor-samples.json \
+      --output reports/factor-diagnostics.json \
+      --minimum-cross-section 20 \
+      --minimum-sector-members 5 \
+      --minimum-sessions 5
+
+Each sample must encode Decimal values as strings and include exact PIT
+revision IDs and the per-session cross-sectional input digest. Output writes
+are atomic. Keep the experiment pre-registered and use the existing purged
+walk-forward, DSR, PBO, SPA, sealed-holdout and independent promotion gates for
+any later strategy review. Never repeatedly tune against the sealed holdout.
