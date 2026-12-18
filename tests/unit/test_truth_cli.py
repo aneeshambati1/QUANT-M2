@@ -1873,7 +1873,7 @@ def test_ingest_pit_return_panel_imports_complete_aligned_asset_and_cash_grid(tm
         ).fetchone()[0] == 2
         assert store.con.execute(
             "SELECT COUNT(*) FROM fact_source_files"
-        ).fetchone()[0] == 2
+        ).fetchone()[0] == 3  # return file, cash file, verified calendar
     finally:
         store.close()
 
