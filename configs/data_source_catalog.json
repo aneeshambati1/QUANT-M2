@@ -183,6 +183,72 @@
         "The endpoint's output and completeness are not independently authenticated by QUANT-M2"
       ],
       "notes": "Useful to inspect the official schema or learn the API, but it must remain outside the historical simulation dataset unless NSE grants explicit written permission."
+    },
+    {
+      "source_id": "nse:corporate:full_data",
+      "provider": "NSE Data & Analytics",
+      "data_types": [
+        "company_fundamentals",
+        "corporate_announcements",
+        "shareholding_pattern"
+      ],
+      "route": "https://www.nseindia.in/static/market-data/corporate-data-subscription",
+      "access_class": "paid_corporate_data_subscription",
+      "published_tariff": {
+        "checked_on": "2026-12-18",
+        "page_updated_on": "2026-06-11",
+        "domestic_inr": 1060000,
+        "international_usd": 17500,
+        "product": "Corporate Data"
+      },
+      "permission_gate": "Confirm current product specification, date coverage, licence scope, retention, automated ingestion, research/backtest and paper-use rights in writing before import.",
+      "status": "quote_specification_and_licence_review_required",
+      "notes": "Separate from EOD Corporate Announcement product and from EOD OHLCV history. Do not infer PIT filing availability clocks from download time alone."
+    },
+    {
+      "source_id": "nse:corporate:eod_announcements",
+      "provider": "NSE Data & Analytics",
+      "data_types": [
+        "corporate_announcements",
+        "company_fundamentals",
+        "shareholding_pattern"
+      ],
+      "route": "https://www.nseindia.in/static/market-data/corporate-data-subscription",
+      "access_class": "paid_eod_corporate_announcement_subscription",
+      "published_tariff": {
+        "checked_on": "2026-12-18",
+        "page_updated_on": "2026-06-11",
+        "domestic_inr_per_year": 500000,
+        "international_usd_per_year": 8000,
+        "delivery": "SFTP after 20:00 Asia/Kolkata"
+      },
+      "permission_gate": "Written agreement must explicitly cover internal research, historical backtesting, ingestion/retention and derived feature use. Confirm product-specific historical backfill and correction policy.",
+      "status": "quote_specification_and_licence_review_required",
+      "notes": "This is a distinct EOD corporate announcement product; not equivalent to complete EOD price history or all historical financial statements."
+    },
+    {
+      "source_id": "bse:self_data_feed:api",
+      "provider": "BSE Limited",
+      "data_types": [
+        "equity_market_data",
+        "equity_derivatives",
+        "corporate_data",
+        "index_ohlc",
+        "delayed_market_data"
+      ],
+      "route": "https://marketdata.bseindia.com/",
+      "access_class": "registered_kyc_data_subscription_portal",
+      "acquisition_steps": [
+        "register",
+        "complete KYC",
+        "select data plans",
+        "agree pricing and agreements",
+        "payment and feed access"
+      ],
+      "published_trial": "Selected feeds advertise limited trial access; exact eligibility/limits to be confirmed",
+      "permission_gate": "Account registration, KYC, written product agreement, licence scope and intended backtest/paper use must be approved before automated ingestion or persistence.",
+      "status": "account_not_registered_no_trial_activated",
+      "notes": "Current portal presents structured API product families for equity, corporate data and index OHLC. A portal listing or trial is not permission for broad automated research use."
     }
   ],
   "required_but_not_yet_sourced": [
