@@ -1875,7 +1875,10 @@ def test_ingest_pit_return_panel_imports_complete_aligned_asset_and_cash_grid(tm
     repeat = json.loads((tmp_path / "panel-repeat.json").read_text(encoding="utf-8"))
     assert repeat["already_imported_return_rows"] == 4
     assert repeat["already_imported_cash_rows"] == 2
-    assert repeat["revisions_persisted"] if "revisions_persisted" in repeat else True
+    assert repeat["return_rows_imported"] == 0
+    assert repeat["cash_rows_imported"] == 0
+    assert repeat["return_rows_total"] == 4
+    assert repeat["cash_rows_total"] == 2
 
 
 def test_ingest_pit_return_panel_rejects_missing_instrument_session_without_writes(tmp_path):
