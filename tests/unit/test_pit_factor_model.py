@@ -75,6 +75,13 @@ def _config(neutralization="sector"):
     )
 
 
+def test_default_core_blend_does_not_mix_in_the_illiquidity_sensitive_reversal_sleeve():
+    from quant_next.research.pit_factor_model import default_factor_groups
+
+    names = tuple(group.name for group in default_factor_groups())
+    assert names == ("momentum", "quality", "value", "low_volatility")
+
+
 def test_sector_neutral_ranker_is_deterministic_and_reproducible():
     rows = _observations()
     ranker = PITCrossSectionalFactorRanker(_config())
