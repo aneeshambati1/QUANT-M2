@@ -1440,14 +1440,30 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
                 "status": "ENRICHED_REQUIRES_QUOTES_RETURN_PANEL_BENCHMARK_TAX_AND_COVERAGE_REVIEW",
             },
         }
-        # Validate the enriched paper cycle before writing; this checks that all
-        # restriction clocks fit the decision cutoff and the sector map covers
-        # exactly the supplied quote universe.
-        from quant_next.bot.input_bundle import parse_paper_cycle_bundle, PaperBundleError
+        # This is an intermediate market-input stage: forecasts and the
+        # aligned return panel are joined later by quant-m2-assemble-backtest.
+        # Validate the restriction object and decision-time clocks here without
+        # requiring those downstream fields prematurely.
+        from quant_next.bot.input_bundle import (
+            _parse_market_restrictions,
+            _validate_market_restrictions_cutoff,
+            PaperBundleError,
+        )
         try:
-            parse_paper_cycle_bundle(enriched_cycle)
+            for index, quote in enumerate(enriched_quotes):
+                restriction = _parse_market_restrictions(
+                    quote.get("market_restrictions"),
+                    f"paper_cycle.quotes[{index}].market_restrictions",
+                )
+                _validate_market_restrictions_cutoff(
+                    restriction,
+                    decision_cutoff,
+                    f"paper_cycle.quotes[{index}].market_restrictions",
+                )
+            if set(sectors) != {str(item[1]) for item in parsed_ids}:
+                raise PaperBundleError("PIT sectors must cover the quote universe exactly")
         except PaperBundleError as exc:
-            raise ValueError(f"enriched paper_cycle failed canonical schema validation: {exc}") from exc
+            raise ValueError(f"enriched market inputs failed restriction/sector validation: {exc}") from exc
 
         rendered = json.dumps(enriched, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         args.output.parent.mkdir(parents=True, exist_ok=True)
