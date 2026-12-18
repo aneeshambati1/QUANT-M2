@@ -129,6 +129,77 @@ quant-m2-data coverage --store-dir state/pit
 quant-m2-data runs --store-dir state/pit
 ~~~
 
+## Effective-dated security master and PIT universe
+
+A separate security-master CSV can populate effective-dated security identity
+and listing/delisting history. Register the source as `security_master` in
+the PIT source registry using real licence/review evidence first. The importer
+requires that permission record to authorize the requested use at the supplied
+cutoff and requires the operator's explicit `--confirm-authorized-use`
+attestation. That flag is only an audit record; it does not validate the source
+contract or file completeness.
+
+The CSV must be UTF-8 and include these columns:
+
+- Required: `exchange` (`NSE` or `BSE`), `symbol`, `effective_from` (ISO
+  `YYYY-MM-DD`), and either a checksum-valid `isin` or a previously verified
+  canonical `instrument_id`.
+- Optional: `instrument_id`, `isin`, `issuer_id`, `series`,
+  `listing_date`, `delisting_date`, `delisting_reason`,
+  `public_available_at` (timezone-aware ISO-8601),
+  `availability_uncertain` (`true/false`), `source_hash` (lowercase
+  SHA-256), and `revision_reason`.
+
+Blank or absent publication timestamps default to uncertain availability.
+Do not set `availability_uncertain=false` without a defensible
+`public_available_at`. The whole CSV is parsed before mutation, and its PIT
+database writes are committed as one transaction; an invalid row rolls back
+the batch. This does not independently verify the identity mapping, date
+coverage or licence.
+
+~~~bash
+quant-m2-data ingest-security-master \
+  --store-dir state/pit \
+  --security-master-csv evidence/security-master-reviewed.csv \
+  --source-id ACTUAL_REGISTERED_SECURITY_MASTER_SOURCE_ID \
+  --permission-cutoff ACTUAL_REVIEWED_PERMISSION_CUTOFF_ISO8601 \
+  --use backtest \
+  --confirm-authorized-use \
+  --output reports/security-master-import.json
+~~~
+
+After importing, export the point-in-time universe for a specific decision
+date. Supply a complete explicit exchange-session calendar and a separately
+registered calendar permission. The output CSV is an ordered, reviewed
+candidate universe, not proof that all listed/delisted securities are present.
+
+~~~bash
+quant-m2-data export-pit-universe \
+  --store-dir state/pit \
+  --exchange NSE \
+  --as-of-date 2025-01-10 \
+  --knowledge-cutoff 2025-01-10T15:30:00+05:30 \
+  --permission-cutoff ACTUAL_REVIEWED_PERMISSION_CUTOFF_ISO8601 \
+  --mode historical_public \
+  --use backtest \
+  --allowed-series EQ \
+  --minimum-listing-sessions 20 \
+  --data-grade reconstructed \
+  --calendar-sessions-csv evidence/nse-sessions.csv \
+  --calendar-sessions-date-column session_date \
+  --calendar-source-id ACTUAL_REGISTERED_CALENDAR_SOURCE_ID \
+  --calendar-grade verified_official \
+  --output data/universe/nse-instrument-ids.csv \
+  --report-output reports/nse-universe-export.json
+~~~
+
+Use `--data-grade verified_exchange` only when the operator can support
+that evidence grade; the extra confirmation flag is an attestation, not
+independent verification. Review the report's exclusions, permission
+revision IDs, unresolved identities and session calendar before using the
+export for materialization.
+
+
 The downloader requires a CSV of actual exchange sessions with a single
 \`session_date\` column. Include special Saturday/Sunday sessions and omit
 non-trading dates; weekday-plus-holidays approximations are not accepted for
