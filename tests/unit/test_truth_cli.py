@@ -578,8 +578,9 @@ def test_security_master_import_rolls_back_entire_batch_when_later_row_is_invali
             "EQ", "2020-01-01", "2020-01-01", "2024-12-20T09:00:00+00:00", "false",
         ])
         writer.writerow([
-            "NSE", "INVALID", "", "NOT-AN-ISIN", "EQ", "2020-01-01",
-            "2020-01-01", "2024-12-20T09:00:00+00:00", "false",
+            "NSE", "IDENTITY-MISMATCH", "00000000-0000-0000-0000-000000000002",
+            "INE002A01018", "EQ", "2020-01-01", "2020-01-01",
+            "2024-12-20T09:00:00+00:00", "false",
         ])
 
     output = tmp_path / "must-not-exist.json"
