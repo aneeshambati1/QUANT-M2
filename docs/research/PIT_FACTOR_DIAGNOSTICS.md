@@ -11,11 +11,15 @@ of profit, or authorize an allocation.
 ## Input contract
 
 Each evaluation sample requires a canonical instrument UUID, a decision
-session, a strictly later realized-label start and end session, a factor score,
+session, a strictly later realized-label start and end session, one supported
+forward-return horizon, a factor score,
 realized security return, benchmark return, sector, the exact PIT
 cross-sectional input SHA-256, and one or more 32-character PIT source
 revision IDs. Per instrument, label windows must be chronologically
-non-overlapping. Samples are grouped by decision session; sessions below the
+non-overlapping. All samples in one diagnostics run must use the same
+forward-return horizon, and all securities in a given decision session must
+share the same cross-sectional input digest. Samples are grouped by decision
+session; sessions below the
 minimum cross-sectional size are excluded, and the evaluator fails closed if
 too few usable sessions remain.
 
@@ -36,7 +40,9 @@ For each usable decision session, the evaluator reports:
   factor scores are not split arbitrarily.
 - Top and bottom benchmark-relative returns and the top-minus-bottom
   cross-sectional spread.
-- Top-bucket selection turnover between sequential evaluation sessions.
+- Top-bucket Jaccard churn between sequential evaluation sessions (one minus
+the set-overlap ratio; this is a composition-change diagnostic, not a weighted
+portfolio turnover or transaction-cost estimate).
 
 The report aggregates these per-session metrics and retains a digest of all
 sample fields plus the union of PIT source revision IDs. It explicitly sets
