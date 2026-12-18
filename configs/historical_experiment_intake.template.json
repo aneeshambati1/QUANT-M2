@@ -16,14 +16,16 @@
     "path": "evidence/exchange_sessions.csv",
     "sha256": "REQUIRED_64_HEX",
     "grade": "UNVERIFIED",
-    "sessions_complete_and_special_sessions_checked": false
+    "sessions_complete_and_special_sessions_checked": false,
+    "data_type": "exchange_calendar"
   },
   "historical_universe": {
     "source_id": "REQUIRED",
     "path": "evidence/historical_universe_status.csv",
     "sha256": "REQUIRED_64_HEX",
     "delisted_included": false,
-    "listing_delisting_effective_dates_verified": false
+    "listing_delisting_effective_dates_verified": false,
+    "data_type": "historical_universe"
   },
   "source_permissions": [
     {
@@ -51,60 +53,81 @@
       "status": "NOT_PROVIDED",
       "source_id": "REQUIRED",
       "path": "data/raw/eod/",
-      "manifest": "evidence/eod_files.jsonl"
+      "manifest": "evidence/eod_files.jsonl",
+      "data_type": "eod_ohlcv",
+      "sha256": "REQUIRED_64_HEX",
+      "manifest_sha256": "REQUIRED_64_HEX"
     },
     "corporate_actions": {
       "status": "NOT_PROVIDED",
       "source_id": "REQUIRED",
-      "path": "data/raw/corporate_actions/"
+      "path": "data/raw/corporate_actions/",
+      "data_type": "corporate_actions",
+      "sha256": "REQUIRED_64_HEX"
     },
     "historical_quotes": {
       "status": "NOT_PROVIDED",
       "source_id": "REQUIRED",
       "path": "data/raw/quotes/",
-      "best_bid_offer_and_size_verified": false
+      "best_bid_offer_and_size_verified": false,
+      "data_type": "historical_quotes",
+      "sha256": "REQUIRED_64_HEX"
     },
     "volume_adv": {
       "status": "NOT_PROVIDED",
       "source_id": "REQUIRED",
-      "path": "data/derived/adv/"
+      "path": "data/derived/adv/",
+      "data_type": "derived_volume_adv",
+      "sha256": "REQUIRED_64_HEX"
     },
     "market_restrictions": {
       "status": "NOT_PROVIDED",
       "source_id": "REQUIRED",
-      "path": "data/raw/restrictions/"
+      "path": "data/raw/restrictions/",
+      "data_type": "market_restrictions",
+      "sha256": "REQUIRED_64_HEX"
     },
     "sectors": {
       "status": "NOT_PROVIDED",
       "source_id": "REQUIRED",
-      "path": "data/raw/sectors/"
+      "path": "data/raw/sectors/",
+      "data_type": "sector_classification",
+      "sha256": "REQUIRED_64_HEX"
     },
     "nifty_500_tri": {
       "status": "NOT_PROVIDED",
       "source_id": "REQUIRED",
-      "path": "data/raw/benchmarks/nifty500_tri.csv"
+      "path": "data/raw/benchmarks/nifty500_tri.csv",
+      "data_type": "benchmark_tri",
+      "sha256": "REQUIRED_64_HEX"
     },
     "investable_universe_benchmark": {
       "status": "NOT_PROVIDED",
       "source_id": "REQUIRED",
-      "path": "data/raw/benchmarks/investable_universe.csv"
+      "path": "data/raw/benchmarks/investable_universe.csv",
+      "data_type": "universe_benchmark",
+      "sha256": "REQUIRED_64_HEX"
     },
     "broker_fee_schedule": {
       "status": "NOT_PROVIDED",
       "source_id": "REQUIRED",
-      "path": "evidence/broker_fees.json"
+      "path": "evidence/broker_fees.json",
+      "data_type": "broker_fee_schedule",
+      "sha256": "REQUIRED_64_HEX"
     },
     "tax_policy_schedule": {
       "status": "NOT_PROVIDED",
       "source_id": "REQUIRED",
-      "path": "evidence/tax_policy.json"
+      "path": "evidence/tax_policy.json",
+      "data_type": "tax_policy_schedule",
+      "sha256": "REQUIRED_64_HEX"
     }
   },
   "execution_assumptions": {
-    "round_trip_cost_source_id": "REQUIRED",
+    "round_trip_cost_source_id": "REQUIRED_REVIEWED_SOURCE_ID",
     "cost_model_review_reference": "REQUIRED",
-    "duration_distribution_source_id": "REQUIRED",
-    "ood_calibration_source_id": "REQUIRED"
+    "duration_distribution_source_id": "REQUIRED_REVIEWED_SOURCE_ID",
+    "ood_calibration_source_id": "REQUIRED_REVIEWED_SOURCE_ID"
   },
   "pre_registration": {
     "benchmark": "NIFTY_500_TRI",
