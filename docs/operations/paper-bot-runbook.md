@@ -319,6 +319,54 @@ a separately governed account-state source. If that complete source is not
 available, do not continue the account as though the missing state were zero.
 
 
+## 6A. Create and verify an offline paper-state archive
+
+The repository provides `quant-m2-state-backup` for making a content-hashed
+archive of the complete paper-state directory. It includes the execution
+journal, runtime manifest and any opening-account snapshot stored in that
+directory. SQLite files are copied using SQLite's online backup API, so
+committed WAL content is included without copying live WAL/SHM sidecars as
+stale files. Every archived file is checked by SHA-256 and size; SQLite
+archives also pass `PRAGMA integrity_check`.
+
+Create and verify an archive before a planned migration or after a
+reconciled paper session:
+
+~~~bash
+quant-m2-state-backup create \\
+  --source-dir state/paper \\
+  --archive /secure/offline/quant-m2-paper-2026-12-18.zip
+
+quant-m2-state-backup verify \\
+  --archive /secure/offline/quant-m2-paper-2026-12-18.zip
+~~~
+
+Restore only to a new, non-existent directory:
+
+~~~bash
+quant-m2-state-backup restore \\
+  --archive /secure/offline/quant-m2-paper-2026-12-18.zip \\
+  --destination state/paper-restored
+~~~
+
+The restore command never overwrites an existing directory. It verifies the
+archive again, restores into a staging directory, checks every restored file
+and SQLite database, and then atomically publishes the new directory.
+**Restoration is not authorization to resume the bot.** Inspect the report,
+verify the source archive and account's journal/manifest/opening snapshot, and
+reconcile cash, positions, active orders, fills and corporate-action state
+before pointing the paper runner at restored state.
+
+The archive is not encrypted by this command. It contains account state and
+must be stored only on encrypted media or in an approved encrypted storage
+service with access restricted to authorized operators. Do not commit archives
+to Git, attach them to public issues, or store them in a public artifact. The
+GitHub Actions workflow's 90-day artifact remains a bounded convenience, not
+a durable backup policy. Keep at least one separately protected offline copy
+and periodically test restore to an isolated directory. SHA-256 verifies
+integrity against the archive manifest; it is not a digital signature and
+does not authenticate who created the archive.
+
 ## 7. Recover an interrupted session safely
 
 A session attempt is persisted before the engine can submit orders. If a process fails after that marker is written, the next run refuses to replay the session. Inspect the manifest, journal events, active orders, cash/lot reconciliation and any session report before resolving it.
