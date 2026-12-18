@@ -303,6 +303,8 @@ def _parser() -> argparse.ArgumentParser:
     enrich_market_input.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
     enrich_market_input.add_argument("--use", choices=tuple(x.value for x in SourceUse),
                                      default=SourceUse.BACKTEST.value)
+    enrich_market_input.add_argument("--return-panel-json", type=Path,
+                                     help="optional output of ingest-pit-return-panel; must be aligned to the exact decision cutoff and quote universe")
     enrich_market_input.add_argument("--output", type=Path, required=True,
                                      help="new file; existing output is never overwritten")
 
@@ -3945,6 +3947,8 @@ def main(argv: list[str] | None = None) -> int:
             return _ingest_sector_classifications(args)
         if args.command == "ingest-historical-quotes":
             return _ingest_historical_quotes(args)
+        if args.command == "ingest-pit-return-panel":
+            return _ingest_pit_return_panel(args)
         if args.command == "enrich-pit-market-input":
             return _enrich_pit_market_input(args)
         if args.command == "run-pit-discovery":
