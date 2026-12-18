@@ -1773,27 +1773,27 @@ def test_enrich_pit_market_input_fails_closed_when_restriction_session_is_missin
 def _write_return_panel_fixture_files(tmp_path, instrument_ids):
     ids_file = tmp_path / "instrument-ids.csv"
     ids_file.write_text(
-        "instrument_id\\n" + "".join(f"{item}\\n" for item in instrument_ids),
+        "instrument_id\n" + "".join(f"{item}\n" for item in instrument_ids),
         encoding="utf-8",
     )
     returns_file = tmp_path / "returns.csv"
     rows = [
-        "session_date,instrument_id,simple_return,public_available_at,vendor_available_at,source_ref\\n"
+        "session_date,instrument_id,simple_return,public_available_at,vendor_available_at,source_ref\n"
     ]
     for day, multiplier in ((date(2026, 12, 16), 1), (date(2026, 12, 17), 2)):
         for index, instrument_id in enumerate(instrument_ids):
             rows.append(
                 f"{day.isoformat()},{instrument_id},{Decimal('0.01') * multiplier * (index + 1)},"
                 f"{day.isoformat()}T16:00:00+05:30,{day.isoformat()}T16:01:00+05:30,"
-                f"vendor:return:{instrument_id}:{day.isoformat()}\\n"
+                f"vendor:return:{instrument_id}:{day.isoformat()}\n"
             )
     returns_file.write_text("".join(rows), encoding="utf-8")
 
     cash_file = tmp_path / "cash-returns.csv"
     cash_file.write_text(
-        "session_date,cash_return,public_available_at,vendor_available_at,source_ref\\n"
-        "2026-12-16,0.0001,2026-12-16T16:00:00+05:30,2026-12-16T16:01:00+05:30,cash:16\\n"
-        "2026-12-17,0.0001,2026-12-17T16:00:00+05:30,2026-12-17T16:01:00+05:30,cash:17\\n",
+        "session_date,cash_return,public_available_at,vendor_available_at,source_ref\n"
+        "2026-12-16,0.0001,2026-12-16T16:00:00+05:30,2026-12-16T16:01:00+05:30,cash:16\n"
+        "2026-12-17,0.0001,2026-12-17T16:00:00+05:30,2026-12-17T16:01:00+05:30,cash:17\n",
         encoding="utf-8",
     )
     return ids_file, returns_file, cash_file
@@ -1889,7 +1889,7 @@ def test_ingest_pit_return_panel_rejects_missing_instrument_session_without_writ
     instrument_ids = (uuid4(), uuid4())
     ids_file, returns_file, cash_file = _write_return_panel_fixture_files(tmp_path, instrument_ids)
     lines = returns_file.read_text(encoding="utf-8").splitlines()
-    returns_file.write_text("\\n".join(lines[:-1]) + "\\n", encoding="utf-8")
+    returns_file.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
     output = tmp_path / "rejected-panel.json"
     rc = main([
         "ingest-pit-return-panel",
