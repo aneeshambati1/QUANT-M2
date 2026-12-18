@@ -58,6 +58,7 @@ from quant_next.truth.providers.nse_bhav import NSEBhavcopyProvider
 from quant_next.truth.providers.nse_ingestion import NSEIngestionEngine
 from quant_next.truth.providers.nse_downloader import NSEArchiveDownloader
 from quant_next.truth.universe_instrument import PITInstrumentUniverseBuilder
+from quant_next.discovery.runner import run_pit_discovery
 
 
 def _iso_date(value: str) -> date:
@@ -178,6 +179,44 @@ def _parser() -> argparse.ArgumentParser:
     ca_ingest.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
     ca_ingest.add_argument("--use", choices=tuple(x.value for x in SourceUse), required=True)
     ca_ingest.add_argument("--output", type=Path)
+
+    discovery = commands.add_parser(
+        "run-pit-discovery",
+        help="build a source-authorized PIT universe, run discovery families, and attach routing to a canonical market-input file",
+    )
+    discovery.add_argument("--store-dir", type=Path, required=True)
+    discovery.add_argument("--exchange", choices=("NSE", "BSE"), required=True)
+    discovery.add_argument("--start-date", type=_iso_date, required=True)
+    discovery.add_argument("--as-of-date", type=_iso_date, required=True)
+    discovery.add_argument("--knowledge-cutoff", type=_iso_datetime, required=True)
+    discovery.add_argument("--permission-cutoff", type=_iso_datetime, required=True)
+    discovery.add_argument("--series", default="EQ", help="comma-separated PIT listing series, e.g. EQ")
+    discovery.add_argument("--currency", default="INR")
+    discovery.add_argument("--mode", choices=tuple(x.value for x in TemporalMode),
+                           default=TemporalMode.HISTORICAL_PUBLIC.value)
+    discovery.add_argument("--use", choices=tuple(x.value for x in SourceUse),
+                           default=SourceUse.BACKTEST.value)
+    discovery.add_argument("--minimum-listing-sessions", type=int, default=1)
+    discovery.add_argument("--families", default="all",
+                           help="comma-separated family names or all: momentum_cross_sectional,reversal_cross_sectional,sector_rotation,volatility_timing")
+    discovery.add_argument("--calendar-sessions-csv", type=Path, required=True,
+                           help="explicit exchange-session CSV; strict VERIFIED_OFFICIAL calendar required")
+    discovery.add_argument("--calendar-sessions-date-column", default="session_date")
+    discovery.add_argument("--calendar-source-id", required=True,
+                           help="source registered for exchange_calendar in SourceRegistry")
+    discovery.add_argument("--calendar-grade", choices=tuple(x.value for x in CalendarGrade),
+                           default=CalendarGrade.VERIFIED_OFFICIAL.value)
+    discovery.add_argument("--security-master-data-type", default="security_master",
+                           help="SourceRegistry data type for selected security-master revisions")
+    discovery.add_argument("--issuer-master-data-type", default="issuer_master",
+                           help="SourceRegistry data type for issuer/sector revisions when sector_rotation is selected")
+    discovery.add_argument("--market-input", type=Path, required=True,
+                           help="source-backed paper_session_market_inputs JSON for this exact decision session")
+    discovery.add_argument("--output", type=Path, required=True,
+                           help="new routed market-input JSON; the original market input is never overwritten")
+    discovery.add_argument("--report-output", type=Path, required=True,
+                           help="audit report JSON for this PIT discovery run")
+
 
     materialize = commands.add_parser(
         "materialize-features",
@@ -1783,6 +1822,10 @@ def main(argv: list[str] | None = None) -> int:
             return _ingest_local(args)
         if args.command == "ingest-corporate-actions":
             return _ingest_corporate_actions(args)
+        if args.command == "run-pit-discovery":
+            result = run_pit_discovery(args)
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 0
         if args.command == "materialize-features":
             return _materialize_features(args)
         if args.command == "build-pit-training-dataset":
