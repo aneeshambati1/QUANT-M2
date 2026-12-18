@@ -372,11 +372,10 @@ def _audit_artifact(
     if not isinstance(raw_path, str) or not raw_path.strip():
         blockers.append(f"{label} path is missing")
         return
-    candidate = (root / raw_path).resolve()
     try:
-        candidate.relative_to(root)
-    except ValueError:
-        blockers.append(f"{label} path escapes --repo-root")
+        candidate = _resolve_repo_path(raw_path, root, label)
+    except ValueError as exc:
+        blockers.append(str(exc))
         return
     if not candidate.exists():
         blockers.append(f"{label} artifact does not exist: {raw_path}")
