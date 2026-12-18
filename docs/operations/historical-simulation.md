@@ -59,6 +59,95 @@ contract. Every session contains:
 - backtest_metadata: benchmark returns and source references, tax metadata,
   data snapshot IDs, coverage grade and delisted-security count.
 
+### Optional regime-to-strategy entry routing
+
+A prepared session may add `backtest_metadata.strategy_routing`. When this
+object is present, the canonical runner applies the versioned
+`regime-strategy-router-v1` policy before any new position is considered.
+The paper bot still receives the full quote universe, the full calibrated
+forecast universe and the full PIT return panel so scenario generation,
+incumbent marking and risk checks are not weakened. The selected family's
+point-in-time discovery signals only define which non-held instruments may
+be opened. Existing holdings remain in the optimizer for hold/reduce
+decisions, but an incumbent outside the selected family cannot be increased
+by that session's route. Watch-only and hold-only routes give an empty new
+entry universe.
+
+The optional object has this shape:
+
+~~~json
+{
+  "strategy_routing": {
+    "schema_version": 1,
+    "aggregate_market_state": {
+      "as_of": "2025-01-10",
+      "regime": "trending_up",
+      "advance_decline_ratio": 0.65,
+      "pct_above_50dma": 0.65,
+      "pct_above_200dma": 0.55,
+      "median_realized_vol_20d": 0.20,
+      "vol_regime_percentile": 0.50,
+      "cross_sectional_return_std_20d": 0.05,
+      "universe_median_return_60d": 0.04,
+      "n_securities": 30,
+      "data_quality_flag": "ok"
+    },
+    "knowledge_cutoff": "2025-01-10T15:00:00+05:30",
+    "source_ref": "reviewed-pit-aggregate-market-state-source",
+    "source_sha256": "64-character-lowercase-sha256-of-the-state-input-source",
+    "discovery_signals": [
+      {
+        "signal_id": "00000000-0000-0000-0000-000000000101",
+        "security_id": "00000000-0000-0000-0000-000000000001",
+        "family_name": "momentum_cross_sectional",
+        "signal_date": "2025-01-10",
+        "signal_strength": "moderate",
+        "thesis": "PIT momentum family candidate",
+        "supporting_evidence": ["source-backed PIT evidence"],
+        "contradicting_evidence": ["documented counter-evidence"],
+        "bear_case": "Momentum may reverse.",
+        "estimated_edge": null,
+        "confidence_score": null,
+        "expected_horizon": "short_term",
+        "executability_notes": "",
+        "circuit_risk": false,
+        "liquidity_assessment": "",
+        "causal_source_type": "price_pattern",
+        "causal_entity_id": "EXAMPLE",
+        "causal_event_date": null,
+        "raw_features": {}
+      }
+    ]
+  }
+}
+~~~
+
+The state must match the exact session date; its timezone-aware knowledge
+cutoff must be no later than both the PIT return-panel cutoff and the
+decision timestamp; the source reference and lowercase SHA-256 are mandatory.
+Every discovery signal must be from that exact session and reference an
+instrument already present in the full quote/forecast/return-panel universe.
+Unknown, sparse, under-20-security, stale, or unmapped states fail closed.
+Duplicate signal IDs and duplicate family/instrument rows are rejected.
+Omitting `strategy_routing` preserves the legacy all-forecast candidate path;
+including it with an empty signal list explicitly means no new entries.
+
+This is an entry-selection layer, not a new return-forecast model. Discovery
+families determine eligible instruments; the independently calibrated
+`DistributionalForecast` still supplies the return distribution used for
+scenario conditioning and portfolio/risk optimization. A discovery rank,
+signal strength, `estimated_edge` or confidence field is never converted
+into forecast quantiles or a probability. Family-specific predictive models
+would require separate training samples, residual calibration windows and
+reviewer approvals, and are not claimed by this integration.
+
+The market-state calculation and discovery-family scans are prepared inputs;
+the canonical CLI validates their timestamps, schema, IDs and provenance
+fields but does not run the raw discovery families itself or authenticate the
+source's licence. The existing bundle assembly command preserves this object
+inside `backtest_metadata` and the canonical session hashes the complete
+state/signals/route in its decision-input digest and per-trial manifest.
+
 The top-level document also includes an experiment manifest, pre-registration,
 exchange calendar, AUM levels, cost multipliers and sessions. The calendar
 SHA-256 is computed from the compact canonical UTF-8 JSON array of ordered ISO
