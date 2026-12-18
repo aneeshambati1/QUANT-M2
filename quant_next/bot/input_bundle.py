@@ -184,11 +184,11 @@ def _validate_market_restrictions_cutoff(
         )
     if restrictions.public_available_at > decision_cutoff:
         raise PaperBundleError(
-            f"{label}.public_available_at exceeds the decision cutoff"
+            f"{label} was unavailable at the decision cutoff: public_available_at exceeds the decision cutoff"
         )
     if restrictions.system_ingested_at > decision_cutoff:
         raise PaperBundleError(
-            f"{label}.system_ingested_at exceeds the decision cutoff"
+            f"{label} was unavailable at the decision cutoff: system_ingested_at exceeds the decision cutoff"
         )
 
 
