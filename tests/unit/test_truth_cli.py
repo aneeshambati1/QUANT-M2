@@ -486,8 +486,11 @@ def test_materialize_features_cli_runs_canonical_system_replay(tmp_path, capsys)
     assert report["adjusted_bar_count"] == 253
     assert {feature["feature_name"] for feature in report["feature_snapshots"]} == {
         "momentum_12_1",
+        "momentum_6_2",
+        "momentum_12_7",
         "short_term_reversal_1m",
         "realized_volatility_63",
+        "realized_volatility_252",
         "average_daily_turnover_20",
         "price_vs_sma_50",
     }
