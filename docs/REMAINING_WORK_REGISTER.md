@@ -20,7 +20,9 @@ The latest development branch at `d06738f` had a green exact-head GitHub Actions
 
 The development work is a stack of draft PRs #1–#5 and is not merged into `main`. The default branch remains at `fc4cb1f`. Do not treat the latest development branch as already integrated into the default branch.
 
-The follow-on branch `build/quant-m2-completion-engineering-2026-12-18` contains an additional risk-boundary hardening change, based on the finding that gross and sector limits were not independently re-computed in the final order authorization path. It adds portfolio-level gross/sector checks, post-commitment cash-reserve checks, pending-buy notional handling, PIT sector propagation into pre-fill revalidation and regression tests for these cases. These follow-on changes are **not yet CI-verified**; the baseline CI figures above do not validate them.
+The follow-on branch `build/quant-m2-completion-engineering-2026-12-18` contains additional risk-boundary hardening. It independently recomputes gross and sector exposure from holdings, pending buys and the proposed order; checks post-commitment cash and buying power; reserves outstanding buy-limit cash at the greater of the current mark and order limit; and passes the session PIT sector map through submission and pre-fill revalidation. Unclassified holdings are conservatively included in the candidate sector rather than silently omitted.
+
+The exact branch head `0d1547f8f02f58c91d3cc9e4b7e4ced570f48cbd` passed GitHub Actions run [50300635519](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50300635519): **2,024 full-suite tests and 93 critical risk/execution tests passed**. This validates the code on this follow-on branch, not the still-unmerged default branch.
 
 ## Workstream register
 
