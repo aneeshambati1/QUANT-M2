@@ -2,7 +2,7 @@
 
 **Reviewed:** 19 December 2026  
 **Baseline architecture:** `build/historical-simulation-readiness` at `d06738f36ad1f713a08b5269bca6d15a7d917242`  
-**This work branch:** `build/quant-m2-completion-engineering-2026-12-18`  
+**This work branch:** `build/quant-m2-ci-compat-dependabot-2026-12-18` (PR #7)  
 **Execution boundary:** research and paper trading only; no live order route is authorized.
 
 This register separates code that exists from evidence that has actually been collected and reviewed. A passing synthetic test suite is not a real-data validation result.
@@ -16,26 +16,29 @@ This register separates code that exists from evidence that has actually been co
 
 ## Current verified baseline
 
-The current PR #6 code-tested head `8d85d54ba5279de96c65ad3652f8c84d9c5ee5db` passed [GitHub Actions run 50381396424](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50381396424) on 19 December 2026:
-- Full regression suite: **2,104 passed** on Python 3.11.
-- Critical risk/execution suite: **95 passed**.
-- Both jobs completed successfully on the exact PR #6 head.
+PR #6's current code/test head `8d85d54ba5279de96c65ad3652f8c84d9c5ee5db` passed [GitHub Actions run 50381396424](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50381396424): **2,104 full-suite tests** and **95 critical risk/execution tests** passed on Python 3.11.
 
-The run includes the new fail-closed paper-workflow privacy guard and its regression check; case-insensitive BSE UDiFF `TradDt` extraction; rejection of BSE UDiFF rows with missing/invalid trading dates and whole-file quarantine; and the equivalent NSE UDiFF row-date validation, mixed-date quarantine and DuckDB ingestion regressions. These are software correctness checks, not a licence, data-coverage or strategy-performance certification.
+PR #6's subsequent documentation-refresh head `246aad4d611530ffa766b6b7afc3692f1d8e917e` also passed [run 50381822836](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50381822836): **2,104 full-suite tests** and **95 critical tests**. The run includes the paper workflow private-repository gate, BSE UDiFF header/date-integrity handling, and official NSE UDiFF missing/mixed-date quarantine regressions.
 
-PR #7 has a separate exact-head compatibility run: [50343647036](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50343647036), with **2,103 tests on each of Python 3.10–3.13** and **95 critical tests**. PR #8's retargeted documentation head passed [pull-request run 50379344625](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50379344625), with the same four-version test matrix and critical suite. Those runs validate their respective exact commits; they do not retroactively run PR #7's matrix on the newer PR #6 head.
+The prior standalone PR #7 head `5faf7e053b1b9e820c14a130394654ebcd59dcc0` passed [run 50343647036](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50343647036): **2,103 tests on each of Python 3.10, 3.11, 3.12 and 3.13**, plus **95 critical tests**. That head predates the latest PR #6 updates. This branch sync carries those updates forward; a fresh four-version matrix run on the synchronized head is required before treating the combined stack as verified.
 
-## Repository and stack state
+PR #8's prior documentation head `20bc6ddb916da2d41bc70ae559c3bb2aed22a2fa` passed [pull-request run 50379344625](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50379344625): **2,103 tests on each of Python 3.10–3.13** and **95 critical tests**. That evidence is for the prior PR #8 head; a new pull-request check is required after this PR #7 branch sync.
+
+The added `tests/unit/test_github_workflow_contracts.py` covers the private-repository paper-state guard, workflow token permissions, artifact retention, stacked-PR CI triggers, the supported Python matrix and Action majors. PR #7 upgrades Actions to Node 24-compatible major versions: checkout v7, setup-python v7, github-script v9, download-artifact v8 and upload-artifact v7.
+
+The paper workflow exits before checkout unless the repository is private because it stores a SQLite execution journal, runtime manifest and reports as Actions artifacts. The repository is still **public**; the operator must change visibility before paper execution. No paper-account run or state artifact has been created.
+
+## Repository state at this review
 
 - PRs #1–#8 remain open and draft; none has been merged.
 - The intended stack is linear: #1 → #2 → #3 → #4 → #5 → #6 → #7 → #8.
 - PR #6 targets `build/historical-simulation-readiness`; PR #7 targets PR #6's completion-engineering branch; PR #8 targets PR #7's CI/Dependabot branch.
 - The default branch `main` is unchanged.
-- The repository is still **public**. The paper workflow fails closed before checkout while public, but repository visibility still needs an operator change.
-- Keep the stack in dependency order. PR #7's exact-head multi-version CI is separate from the newer PR #6 Python 3.11 run; repeat integration checks on the final merged stack before paper deployment.
+- The repository remains **public**. The paper workflow fails closed before checkout while it is public.
+- Weekly Dependabot updates are configured for Python dependencies and GitHub Actions. Updates are proposals, not automatic approval or deployment.
+- Keep the stack in dependency order and require a fresh integrated test run after synchronization. Do not merge a child PR directly into `main` out of order.
 
 ## Workstream register
-
 | ID | Workstream | Status | Remaining acceptance evidence |
 |---|---|---|---|
 | W0 | Repository consolidation | Partial | Reconcile the stacked draft PRs, one canonical run path, retire/quarantine superseded paths, test the integrated branch, update the implementation snapshot. |
@@ -51,6 +54,7 @@ PR #7 has a separate exact-head compatibility run: [50343647036](https://github.
 | W10 | Strategy research and promotion | Partial | Family-by-family pre-registered experiments, baselines/ablations/placebos, net returns, capacity, DSR/PBO/SPA, sealed holdout and independent review. |
 | W11 | Operational reliability | Partial | `quant-m2-state-backup create/verify/restore` provides SHA-256 inventory, SQLite-consistent backup, archive verification and restore to a new directory only. It is not encryption or broker reconciliation. Still requires encrypted off-host storage, scheduled backups, a tested restore/reconciliation drill, feed monitoring, incident runbooks and prospective paper evidence. |
 | W12 | Bounded AI research | Partial | Filing/news archive with clocks and source spans, issuer/entity resolution, conflict handling, prompt/model provenance and verified advisory-only influence. |
+| W13 | Repository CI and paper artifact privacy | Implemented / operator gate | Exact PR #7 head run 50343221427 passed 2,103 tests on each of Python 3.10–3.13 plus 95 critical risk/execution tests, including four workflow-contract tests. Weekly Dependabot is configured. Node 24-compatible Actions are pinned by major version. Paper workflow refuses public repositories before checkout because it stores SQLite state and reports as Actions artifacts. Operator must change repository visibility to private before paper execution; no visibility change or paper dispatch was performed here. |
 
 The security-master intake path now includes a permission-checked local CSV importer, full-batch transactional persistence and an as-of-date PIT universe export. These commands enforce structural/source-registry gates but do not make an operator-supplied file complete, legally usable, or independently verified. See `docs/operations/eod-data-ingestion.md` for schema and command examples.\n\nThe PIT market-input chain now also has permission-gated imports for timestamped historical quotes (including optional bid/ask sizes and separately permitted ADV), instrument/session execution restrictions, effective-dated issuer-sector history, a complete aligned asset-return/cash-return panel with a `VERIFIED_OFFICIAL` exchange calendar, and separate NIFTY 500 TRI/investable-universe benchmark return series. `enrich-pit-market-input` joins the applicable PIT quote, restriction, issuer-sector and benchmark revisions at the exact decision cutoff and optionally attaches the return panel. All outputs preserve source/permission/revision provenance and reject incomplete session coverage rather than fabricating missing observations. These are ingestion contracts only: no vendor files, licences or completeness certifications have yet been supplied.
 
@@ -159,6 +163,7 @@ These are not coding tasks. They need an authorized person or provider:
 - Written confirmation of tax, statutory charge and corporate-action treatment from qualified sources.
 - Human review of source authenticity, dataset coverage, sealed-holdout access and model calibration.
 - The user's acceptance of risk thresholds and the independent final readiness decision.
+- Repository visibility approval: the operator must decide whether to make the currently public repository private before using the paper workflow; the workflow guard now enforces this.
 
 ## Definition of done
 

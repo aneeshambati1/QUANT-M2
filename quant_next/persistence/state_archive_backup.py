@@ -98,8 +98,15 @@ def _safe_relative_path(raw: str) -> PurePosixPath:
 
 def _sqlite_integrity_check(path: Path) -> None:
     try:
-        with sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True) as connection:
+        # sqlite3.Connection.__exit__ commits/rolls back but does not close.
+        # Close explicitly so archive verification does not leak descriptors.
+        connection = sqlite3.connect(
+            f"file:{path.resolve().as_posix()}?mode=ro", uri=True
+        )
+        try:
             rows = connection.execute("PRAGMA integrity_check").fetchall()
+        finally:
+            connection.close()
     except sqlite3.DatabaseError as exc:
         raise StateArchiveError(f"SQLite integrity check failed for {path.name}: {exc}") from exc
     if rows != [("ok",)]:
