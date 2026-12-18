@@ -284,12 +284,23 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
         if record.get("status") not in {"VERIFIED", "PRESENT_REVIEWED"}:
             blockers.append(f"datasets.{name}.status must be VERIFIED or PRESENT_REVIEWED")
         source_id = record.get("source_id")
+        required_type = _REQUIRED_DATASET_TYPES[name]
+        if record.get("data_type") != required_type:
+            blockers.append(f"datasets.{name}.data_type must be {required_type!r}")
         if not isinstance(source_id, str) or not source_id.strip() or source_id == "REQUIRED":
             blockers.append(f"datasets.{name}.source_id is missing")
         elif source_id not in approved_source_ids:
             blockers.append(f"datasets.{name}.source_id has no reviewed backtest permission record")
+        elif required_type not in approved_source_types.get(source_id, set()):
+            blockers.append(
+                f"datasets.{name}.source_id permission does not cover data type {required_type!r}"
+            )
+        if not isinstance(record.get("sha256"), str) or not _SHA256.fullmatch(record.get("sha256")):
+            blockers.append(f"datasets.{name}.sha256 must be a lowercase SHA-256 digest")
         _audit_artifact(record.get("path"), record.get("sha256"), f"datasets.{name}", root, blockers, artifacts)
         if name == "raw_eod_ohlcv":
+            if not isinstance(record.get("manifest_sha256"), str) or not _SHA256.fullmatch(record.get("manifest_sha256")):
+                blockers.append("datasets.raw_eod_ohlcv.manifest_sha256 must be a lowercase SHA-256 digest")
             _audit_artifact(record.get("manifest"), record.get("manifest_sha256"), "datasets.raw_eod_ohlcv.manifest", root, blockers, artifacts)
         if name == "historical_quotes" and record.get("best_bid_offer_and_size_verified") is not True:
             blockers.append("historical quote best-bid/offer and displayed size are not verified")
@@ -302,6 +313,14 @@ def audit_experiment_intake(manifest_path: Path, repo_root: Path) -> dict[str, A
         value = assumptions.get(key)
         if not isinstance(value, str) or not value.strip() or value == "REQUIRED":
             blockers.append(f"execution_assumptions.{key} is missing")
+        elif key in _REQUIRED_EXECUTION_TYPES:
+            required_type = _REQUIRED_EXECUTION_TYPES[key]
+            if value not in approved_source_ids:
+                blockers.append(f"execution_assumptions.{key} has no reviewed backtest permission record")
+            elif required_type not in approved_source_types.get(value, set()):
+                blockers.append(
+                    f"execution_assumptions.{key} permission does not cover data type {required_type!r}"
+                )
 
     prereg = payload.get("pre_registration")
     if not isinstance(prereg, dict):
