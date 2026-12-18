@@ -124,11 +124,21 @@ class TestPositionScaling:
 
     def test_max_positions_override_enforced(self):
         sigs = [_sig(f"S{i}", edge="0.10") for i in range(25)]
-        alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
+        symbols = [f"S{i}" for i in range(25)]
+        alloc = RegimeAwareAllocator(
+            Decimal("1000000"), Decimal("1000000"), {},
+            sector_map={symbol: f"SEC_{i}" for i, symbol in enumerate(symbols)},
+            strategy_routes={
+                MarketRegime.HIGH_VOLATILITY: RegimeStrategyRoute(
+                    "momentum_cross_sectional", True,
+                    "Test-only route to exercise the high-volatility position ceiling.",
+                )
+            },
+        )
         result = alloc.optimize(sigs, [], _ms(MarketRegime.HIGH_VOLATILITY),
-                                prices={f"S{i}": Decimal("100") for i in range(25)})
+                                prices={symbol: Decimal("100") for symbol in symbols})
         buys = [a for a in result.allocations if a.action == "BUY"]
-        assert len(buys) <= 12
+        assert len(buys) == 12
 
 
 class TestPortfolioHardCaps:
@@ -174,6 +184,33 @@ class TestPortfolioHardCaps:
         buy = next(item for item in result.allocations if item.action == "BUY")
         assert buy.target_weight <= Decimal("0.05")
         assert result.total_deployed_weight <= Decimal("0.25")
+
+    def test_missing_incumbent_mark_fails_closed(self):
+        existing_id = UUID(int=1001)
+        alloc = RegimeAwareAllocator(
+            Decimal("1000000"), Decimal("800000"),
+            {existing_id: {"quantity": Decimal("100"), "symbol": "OLD"}},
+        )
+        with pytest.raises(ValueError, match="missing or invalid current mark"):
+            alloc.optimize(
+                [_sig("NEW")], [], _ms(MarketRegime.TRENDING_UP),
+                prices={"NEW": Decimal("100")},
+            )
+
+    def test_duplicate_same_instrument_signals_only_create_one_buy(self):
+        from dataclasses import replace
+
+        original = _sig("X", edge="0.10")
+        duplicate = replace(original, signal_id=uuid4())
+        alloc = RegimeAwareAllocator(Decimal("1000000"), Decimal("1000000"), {})
+        result = alloc.optimize(
+            [original, duplicate], [], _ms(MarketRegime.TRENDING_UP),
+            prices={"X": Decimal("100")},
+        )
+        assert sum(item.action == "BUY" for item in result.allocations) == 1
+        assert result.optimization_diagnostics["n_duplicate_signals_suppressed"] == 1
+        assert sum(item.reason == "Duplicate mechanism signal suppressed for same instrument"
+                   for item in result.allocations) == 1
 
     def test_actual_available_cash_limits_new_notional(self):
         sig = _sig("X", edge="0.10")
