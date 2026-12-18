@@ -2273,6 +2273,7 @@ def _ingest_benchmark_returns(args: argparse.Namespace) -> int:
                     "calendar_source_id": args.calendar_source_id,
                     "calendar_sha256": calendar_sha,
                     "calendar_archive_sha256": calendar_archive_hash,
+                    "calendar_grade": calendar.grade.value,
                     "calendar_permission_revision_id": calendar_authorization.revision_id,
                 }
                 revision_id = make_revision_id(
@@ -2635,13 +2636,29 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
             ):
                 raise ValueError(f"PIT {label} benchmark revision has invalid payload")
             benchmark_authorization = authorize(source_id, data_type)
+            benchmark_calendar_source_id = payload.get("calendar_source_id")
+            benchmark_calendar_hash = payload.get("calendar_sha256")
+            if (
+                payload.get("calendar_grade") != CalendarGrade.VERIFIED_OFFICIAL.value
+                or not isinstance(benchmark_calendar_source_id, str)
+                or not benchmark_calendar_source_id
+                or not isinstance(benchmark_calendar_hash, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", benchmark_calendar_hash)
+            ):
+                raise ValueError(f"PIT {label} benchmark is missing verified official calendar provenance")
+            benchmark_calendar_authorization = authorize(
+                benchmark_calendar_source_id, "exchange_calendar"
+            )
             if revision.source_id != source_id:
                 raise ValueError(
                     f"PIT {label} benchmark revision source does not match supplied source ID"
                 )
-            permission_revision_ids.add(benchmark_authorization.revision_id)
-            source_ids.add(revision.source_id)
-            source_hashes.add(revision.source_hash)
+            permission_revision_ids.update({
+                benchmark_authorization.revision_id,
+                benchmark_calendar_authorization.revision_id,
+            })
+            source_ids.update({revision.source_id, benchmark_calendar_source_id})
+            source_hashes.update({revision.source_hash, benchmark_calendar_hash})
             benchmark_revision_ids.append(revision.revision_id)
             if label == "nifty_500_tri":
                 benchmark_metadata.update({
