@@ -1790,7 +1790,7 @@ def _write_return_panel_fixture_files(tmp_path, instrument_ids):
     returns_file.write_text("".join(rows), encoding="utf-8")
 
     calendar_file = tmp_path / "sessions.csv"
-    calendar_file.write_text("\\n".join(["session_date", "2026-12-16", "2026-12-17"]) + "\\n", encoding="utf-8")
+    calendar_file.write_text(chr(10).join(["session_date", "2026-12-16", "2026-12-17"]) + chr(10), encoding="utf-8")
     cash_file = tmp_path / "cash-returns.csv"
     cash_file.write_text(
         "session_date,cash_return,public_available_at,vendor_available_at,source_ref\n"
