@@ -126,6 +126,19 @@ quant-m2-backtest \
 
 This is a prepared-session runner, not a raw bhavcopy-to-backtest pipeline. The local EOD importer does not yet create adjusted PIT bars, historical forecasts, return panels, benchmarks, tax estimates or complete simulation sessions. Those upstream data-preparation stages still need to be completed and source-reviewed. See docs/operations/historical-simulation.md for the precise contract and limitations. Historical runs are manual by design; no cron selects datasets or launches unreviewed trials.
 
+## Paper-state backups
+
+Install the project and use `quant-m2-state-backup` to create and verify a
+checksummed archive of the full paper-state directory. Restore is deliberately
+limited to a new, non-existent directory and does not authorize restarting the
+paper bot. Archives are unencrypted and must be stored on encrypted, access-
+controlled media. See the [paper-state backup and restore procedure](docs/operations/paper-bot-runbook.md#6a-create-and-verify-an-offline-paper-state-archive).
+
+~~~bash
+quant-m2-state-backup create --source-dir state/paper --archive /secure/offline/quant-m2-paper.zip
+quant-m2-state-backup verify --archive /secure/offline/quant-m2-paper.zip
+~~~
+
 ## What remains external
 
 The runner does not fabricate data or forecasts. The operator must provide
