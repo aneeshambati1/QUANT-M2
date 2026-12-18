@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "status": "NOT_READY",
+  "experiment": {
+    "experiment_name": "REPLACE_WITH_PREREGISTERED_NAME",
+    "code_version": "REPLACE_WITH_EXACT_40_CHARACTER_GIT_SHA",
+    "start_date": "YYYY-MM-DD",
+    "end_date": "YYYY-MM-DD",
+    "exchange": "NSE",
+    "timezone": "Asia/Kolkata",
+    "purpose": "internal_research_backtest",
+    "sealed_holdout_start": "YYYY-MM-DD"
+  },
+  "calendar": {
+    "source_id": "REQUIRED",
+    "path": "evidence/exchange_sessions.csv",
+    "sha256": "REQUIRED_64_HEX",
+    "grade": "UNVERIFIED",
+    "sessions_complete_and_special_sessions_checked": false
+  },
+  "historical_universe": {
+    "source_id": "REQUIRED",
+    "path": "evidence/historical_universe_status.csv",
+    "sha256": "REQUIRED_64_HEX",
+    "delisted_included": false,
+    "listing_delisting_effective_dates_verified": false
+  },
+  "source_permissions": [
+    {
+      "source_id": "REQUIRED",
+      "provider": "REQUIRED",
+      "data_types": [
+        "REQUIRED"
+      ],
+      "permitted_uses": [
+        "backtest"
+      ],
+      "permission_status": "unverified",
+      "terms_reference": "REQUIRED",
+      "licence_document_sha256": "REQUIRED_64_HEX",
+      "review_reference": "REQUIRED",
+      "reviewed_by": "REQUIRED",
+      "reviewed_at": "ISO-8601_WITH_TIMEZONE",
+      "valid_from": "ISO-8601_WITH_TIMEZONE",
+      "valid_to": null
+    }
+  ],
+  "datasets": {
+    "raw_eod_ohlcv": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "path": "data/raw/eod/",
+      "manifest": "evidence/eod_files.jsonl"
+    },
+    "corporate_actions": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "path": "data/raw/corporate_actions/"
+    },
+    "historical_quotes": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "path": "data/raw/quotes/",
+      "best_bid_offer_and_size_verified": false
+    },
+    "volume_adv": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "path": "data/derived/adv/"
+    },
+    "market_restrictions": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "path": "data/raw/restrictions/"
+    },
+    "sectors": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "path": "data/raw/sectors/"
+    },
+    "nifty_500_tri": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "path": "data/raw/benchmarks/nifty500_tri.csv"
+    },
+    "investable_universe_benchmark": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "path": "data/raw/benchmarks/investable_universe.csv"
+    },
+    "broker_fee_schedule": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "path": "evidence/broker_fees.json"
+    },
+    "tax_policy_schedule": {
+      "status": "NOT_PROVIDED",
+      "source_id": "REQUIRED",
+      "path": "evidence/tax_policy.json"
+    }
+  },
+  "execution_assumptions": {
+    "round_trip_cost_source_id": "REQUIRED",
+    "cost_model_review_reference": "REQUIRED",
+    "duration_distribution_source_id": "REQUIRED",
+    "ood_calibration_source_id": "REQUIRED"
+  },
+  "pre_registration": {
+    "benchmark": "NIFTY_500_TRI",
+    "minimum_net_excess_return": "REQUIRED",
+    "maximum_drawdown": "REQUIRED",
+    "turnover_limit": "REQUIRED",
+    "capacity_limit": "REQUIRED",
+    "trial_budget": "REQUIRED",
+    "kill_rule": "REQUIRED",
+    "random_seeds": {
+      "scenario": 0
+    }
+  },
+  "readiness_gates": {
+    "licensed_data": false,
+    "point_in_time_universe_verified": false,
+    "corporate_actions_verified": false,
+    "quotes_and_size_verified": false,
+    "restrictions_verified": false,
+    "benchmark_history_verified": false,
+    "tax_and_fee_schedules_verified": false,
+    "source_coverage_audit_passed": false,
+    "sealed_holdout_reserved": false
+  }
+}

@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "catalogue_as_of": "2026-12-18",
+  "status": "planning_only_no_permission_or_market_data_imported",
+  "sources": [
+    {
+      "source_id": "nse:cm:public_reports:udiff_bhavcopy",
+      "provider": "National Stock Exchange of India",
+      "data_types": [
+        "eod_ohlcv",
+        "traded_quantity",
+        "traded_value",
+        "daily_trade_count"
+      ],
+      "route": "https://www.nseindia.in/all-reports",
+      "format": "CM-UDiFF Common Bhavcopy Final ZIP containing CSV",
+      "transition": "Legacy CM Bhavcopy CSV discontinued 2024-07-08; UDiFF final ZIP is the later format.",
+      "access_class": "public_report_page",
+      "permission_gate": "Written terms review required before systematic/bulk acquisition or use beyond permitted public-report scope. A download page is not a licence.",
+      "fields_not_provided_or_not_assumed": [
+        "historical_best_bid_offer",
+        "order_book_depth",
+        "point_in_time_universe",
+        "corporate_action_adjustments"
+      ],
+      "status": "not_acquired",
+      "notes": "Use existing NSEArchiveDownloader only after operator confirms permitted use and source permission evidence is registered."
+    },
+    {
+      "source_id": "nse:cm:eod_subscription",
+      "provider": "NSE Data & Analytics",
+      "data_types": [
+        "eod_bhavcopy",
+        "security_details",
+        "trade_details"
+      ],
+      "route": "https://www.nse.in/static/market-data/eod-historical-data-subscription",
+      "access_class": "paid_subscription",
+      "tariff": {
+        "effective_from": "2026-04-01",
+        "product": "Capital Market EOD data",
+        "fee_inr_per_year_per_site": 100000,
+        "taxes": "excluded"
+      },
+      "status": "quote_and_specification_not_requested",
+      "notes": "NSE describes EOD data files as binary and inclusive of EOD bhavcopy information plus security and trade details. Confirm field list and retrospective date coverage."
+    },
+    {
+      "source_id": "nse:cm:historical_trade:student_researcher",
+      "provider": "NSE Data & Analytics",
+      "data_types": [
+        "historical_trade_data"
+      ],
+      "route": "https://www.nse.in/static/market-data/eod-historical-data-subscription",
+      "access_class": "paid_researcher_subscription",
+      "tariff": {
+        "effective_from": "2026-04-01",
+        "customer_category": "students_researchers",
+        "fee_inr_per_year": 22000,
+        "taxes": "excluded"
+      },
+      "status": "eligibility_and_specification_unconfirmed",
+      "notes": "Lower-cost student/researcher price line is for Historical Trade Data; it is not assumed to include all EOD OHLCV, historical best bid/offer, full order book, or every paper-backtest input."
+    },
+    {
+      "source_id": "nse:cm:historical_order_trade",
+      "provider": "NSE Data & Analytics",
+      "data_types": [
+        "historical_order_level",
+        "historical_trade_level",
+        "historical_index_values"
+      ],
+      "route": "https://www.nse.in/static/market-data/eod-historical-data-subscription",
+      "access_class": "paid_subscription",
+      "tariff": {
+        "effective_from": "2026-04-01",
+        "single_site_inr_per_year": 1250000,
+        "global_multiple_sites_inr_per_year": 3130000,
+        "taxes": "excluded"
+      },
+      "status": "not_requested",
+      "notes": "Confirm exact quote/order-book fields and timestamps against the technical specification; do not assume full historical BBO is included."
+    },
+    {
+      "source_id": "nse_indices:nifty500:tri",
+      "provider": "NSE Indices Limited",
+      "data_types": [
+        "benchmark_total_return_index",
+        "index_constituents"
+      ],
+      "route": "https://www.niftyindices.com/reports/historical-data",
+      "terms_route": "https://www.niftyindices.com/terms-of-use",
+      "access_class": "paid_index_subscription",
+      "tariff": "quote_required",
+      "permission_gate": "Index data/use requires applicable licence or subscription; website terms prohibit systematic automated data collection without express written consent.",
+      "status": "not_acquired"
+    },
+    {
+      "source_id": "bse:cash:eod_bhavcopy",
+      "provider": "BSE Limited",
+      "data_types": [
+        "eod_bhavcopy"
+      ],
+      "route": "https://www.bseindia.com/",
+      "access_class": "paid_data_product",
+      "tariff": {
+        "document_date": "2025-02",
+        "individual_use_inr_per_year": 35000,
+        "redistribution_inr_per_year": 150000,
+        "taxes": "excluded",
+        "freshness": "not_confirmed_current_as_of_2026-12-18"
+      },
+      "status": "current_quote_required"
+    },
+    {
+      "source_id": "bse:cash:historical_ohlc",
+      "provider": "BSE Limited",
+      "data_types": [
+        "historical_stock_ohlc"
+      ],
+      "route": "https://www.bseindia.com/",
+      "access_class": "paid_data_product",
+      "tariff": {
+        "document_date": "2025-02",
+        "inr_per_year": 75000,
+        "taxes": "excluded",
+        "freshness": "not_confirmed_current_as_of_2026-12-18"
+      },
+      "status": "current_quote_required"
+    },
+    {
+      "source_id": "sebi:equity_cash_market:source_directory",
+      "provider": "Securities and Exchange Board of India",
+      "data_types": [
+        "source_discovery_only"
+      ],
+      "route": "https://www.sebi.gov.in/curation/equity_cash_market.html",
+      "access_class": "official_source_directory",
+      "status": "available_for_discovery_only",
+      "notes": "Directory links to exchange daily transaction data, price/volume and delivery position sources; it is not itself a licence or complete PIT dataset."
+    }
+  ],
+  "required_but_not_yet_sourced": [
+    "point_in_time_delisted_inclusive_universe",
+    "dated_exchange_sessions",
+    "historical_corporate_actions_and_adjustment_factors",
+    "historical_best_bid_offer_and_executable_size",
+    "dated_market_restrictions_and_surveillance",
+    "point_in_time_sector_classifications",
+    "investable_universe_total_return_benchmark",
+    "effective_dated_broker_and_exchange_fees",
+    "effective_dated_tax_and_stamp_duty_evidence"
+  ]
+}

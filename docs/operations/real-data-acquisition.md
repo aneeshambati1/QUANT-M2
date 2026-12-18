@@ -1,0 +1,79 @@
+# Real historical data acquisition and experiment gate
+
+**Status as of 2026-12-18: NOT READY FOR A REAL-DATA BACKTEST.** No exchange archive, benchmark history, historical quote set, delisted-inclusive universe, corporate-action set, or tax/fee evidence has been imported or independently cleared on this branch. The source catalogue and intake manifest below are planning controls, not permission records.
+
+## What the experiment actually needs
+
+| Dataset | Minimum acceptable evidence | What must not be substituted |
+|---|---|---|
+| Exchange sessions | Official dated session list, including special sessions | Weekday calendar plus guessed holidays |
+| Historical universe | Point-in-time security/series membership, listings and delistings | Today's security file reused for all years |
+| EOD price/volume | Raw exchange OHLCV/turnover and source/file hashes | Vendor-adjusted prices without adjustment provenance |
+| Corporate actions | Effective/ex-date, ratio/amount, security identity, publication clock and source | Price-gap heuristics or backfilled adjustment guesses |
+| Quotes for execution | Historical bid/ask and size at the decision time (or an explicitly approved execution-data specification) | Close/open/VWAP relabelled as bid/ask |
+| Liquidity | ADV and volume computed from only prior available sessions; source-backed volume | Current ADV projected backward |
+| Restrictions | Dated surveillance, suspension, price-band and buy/sell eligibility evidence | Current restrictions projected into the past |
+| Sectors | Dated point-in-time sector membership/classification | Current sector classification applied retrospectively |
+| Benchmarks | Official point-in-time NIFTY 500 TRI and an independently evidenced investable-universe benchmark | Price index substituted for total-return series |
+| Tax and fees | Effective-dated tax/stamp/STT/GST/exchange/broker schedules and explicit assumptions | One constant cost rate for every historical year |
+
+The canonical backtest bundle is intentionally strict. It will reject missing restrictions, missing tax inputs, incomplete ADV, unverified forecast eligibility and return panels with unknown availability.
+
+## Verified official acquisition routes
+
+### NSE cash-market daily reports
+
+The official [NSE All Reports page](https://www.nseindia.in/all-reports) lists the current `CM-UDiFF Common Bhavcopy Final (zip)`, the historical reports selector, the security file, surveillance indicators, security-wise delivery positions and related reports. The page marks the old CM Bhavcopy CSV and old Common Bhavcopy CSV as discontinued from **8 July 2024**; use the final UDiFF ZIP for the later format. The existing downloader understands the legacy pre-transition archive naming and the UDiFF `BhavCopy_NSE_CM_0_0_0_YYYYMMDD_F_0000.csv.zip` naming. Confirm the actual file and format for each date before a batch run.
+
+The NSE also publishes an [EOD / historical data subscription page](https://www.nse.in/static/market-data/eod-historical-data-subscription). It describes EOD binary files as containing bhavcopy information plus security and trade details, and links technical specifications. Do not infer that the web-page CSV report is a licence for automated bulk extraction, research use, redistribution or production display.
+
+### NSE data-access and indicative prices
+
+NSE's [data and info-vending page](https://www.nse.in/static/nse-data-and-analytics/data-information-vending) lists EOD/historical data subscription and a domestic tariff effective **1 April 2026**. The published domestic tariff distinguishes:
+
+- Capital Market EOD data: **₹1,00,000 per annum per site**, excluding applicable taxes.
+- Historical Trade Data (student/researcher category): **₹22,000 per annum** for Capital Market, excluding applicable taxes.
+- Historical Order & Trade Data: **₹12,50,000 per annum** for a single Capital Market site, or **₹31,30,000** for global/multiple-site usage, excluding applicable taxes.
+
+These are distinct products. The ₹22,000 student/researcher Historical Trade Data line must not be assumed to include the complete EOD OHLC/volume/ADV set, historical best bid/offer snapshots, or every field needed by the execution simulator. Confirm the exact specification, delivery, period, retention and permitted use with NSE Data before choosing it. NSE's page gives `marketdata@nse.co.in` and `+91-22-2659 8385` for subscription enquiries.
+
+NSE's [Data Sharing & Usage Policy](https://www.nseindia.in/static/market-data/nse-data-policy) describes restrictions on usage, sharing, distribution and redistribution. Its non-commercial researcher provisions call for an underlying agreement/undertaking and confidentiality declaration; research requests are routed through the exchange's Economic Policy Research Department. A public download link is not a substitute for that written permission.
+
+### NSE Indices / benchmark series
+
+The [NSE Indices Historical Data page](https://www.niftyindices.com/reports/historical-data) exposes historical index data and a separate Total Returns Index / Net Total Returns Index CSV interface. The [NIFTY 500 factsheet](https://www.niftyindices.com/Factsheet/ind_nifty_500.pdf) identifies NIFTY 500 TR as an index variant. NSE Indices states that index data is a paid subscription and that use of index data/name/indices requires a licence or subscription. Its [website terms](https://www.niftyindices.com/terms-of-use) prohibit systematic or automated data collection without express written consent. Do not scrape the historical page or generate a synthetic TRI from price-index closes.
+
+### BSE
+
+BSE's [Information Products page / tariff documents](https://www.bseindia.com/) distinguish EOD bhavcopy, historical OHLC, reference/master and redistribution products. The latest tariff document located during this check is dated **February 2025**; it lists EOD Bhavcopy at ₹35,000 per year for individual use and ₹1,50,000 for redistribution, and historical stock OHLC at ₹75,000 per year, before taxes. These values are dated, not confirmed as the current December 2026 tariff. Obtain a current written quote before planning BSE ingestion.
+
+### SEBI source directory
+
+SEBI's [Equity Cash Market data curation page](https://www.sebi.gov.in/curation/equity_cash_market.html) lists exchange routes for daily transaction data, security-wise price/volume and deliverable position data, and monthly/yearly/high-low reports. It is a source directory, not a data licence or complete daily point-in-time universe.
+
+## Permissions and ingestion sequence
+
+1. Select an intended research scope and exchange. Prefer a single exchange first; do not silently blend NSE and BSE listing/series definitions.
+2. Obtain the relevant current data specifications and written permitted-use terms from the exchange/data provider. Confirm specifically: historical date span; per-security coverage; field list; quote depth and timestamp semantics; use for internal quantitative research/backtesting; permitted storage/retention; whether derived outputs may be retained; and redistribution restrictions.
+3. Record the signed agreement/undertaking SHA-256, source ID, exact data types and review reference in the PIT SourceRegistry using `quant-m2-data register-source`. Do not use a self-entered `license-tag` as a substitute for the actual document or review.
+4. Acquire only the authorised range and formats. Archive original bytes, source URL/reference, file name, acquisition time, byte count and SHA-256. Keep failed dates explicit.
+5. Create an official session CSV and a historical instrument/session status CSV from source evidence. Use stable PIT security IDs, not current ticker strings.
+6. Ingest raw EOD files, then reconcile coverage. Add corporate actions and the universe before materializing adjusted bars/features.
+7. Add benchmark TRI, execution inputs, restrictions, sector history, tax and fee schedules only when their source/availability/permission records exist.
+8. Train forecasts on matured chronological windows, perform independent model review, assemble paper-compatible sessions and only then run the preregistered grid.
+
+## Current acquisition decision
+
+The least-cost route to ask about first is the NSE student/researcher Historical Trade Data offering, but **only if NSE confirms in writing that its exact fields and scope support this research**. It is not yet established that this product supplies everything required by QUANT-M2. If it does not, request the smallest additional EOD / historical quote products needed. Do not purchase BSE or high-frequency/order-level data until a research question actually requires it.
+
+The user should not incur a subscription cost based on these indicative tariff lines alone. Confirm the product, permitted use and total taxes/fees with the exchange first.
+
+## Files to use
+
+- Machine-readable source catalogue: `configs/data_source_catalog.json`.
+- Intake manifest template: `configs/historical_experiment_intake.template.json`.
+- Import/runbook: [EOD data ingestion](eod-data-ingestion.md).
+- Coverage gate: [historical coverage audit](historical-coverage-audit.md).
+- Experiment input and execution contract: [historical simulation](historical-simulation.md).
+
+No real-data backtest, alpha claim, profitability claim, promotion or live order is made by this document.
