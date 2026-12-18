@@ -258,9 +258,10 @@ class PITDiscoveryPipeline:
             ]
             eligible_rows.extend(security_bars)
 
+        eligible_symbols = set(complete_prices)
         eligible_security_ids = {
-            next(key for key, value in symbol_by_security.items() if value == symbol)
-            for symbol in complete_prices
+            key for key, value in symbol_by_security.items()
+            if value in eligible_symbols
         }
         if not complete_prices:
             raise PITDiscoveryScanRejected(
@@ -343,11 +344,15 @@ class PITDiscoveryPipeline:
                     "session_date": row.session_date.isoformat(),
                     "adjusted_close": str(row.adjusted_close),
                     "effective_at": row.effective_at.isoformat(),
-                    "public_available_at": (
+                    # Hash the clock actually used for eligibility. In
+                    # historical-public mode, a later internal ingestion
+                    # timestamp is future operational metadata and must not
+                    # perturb the historical decision hash.
+                    "availability_clock": (
                         row.public_available_at.isoformat()
-                        if row.public_available_at is not None else None
+                        if mode is TemporalMode.HISTORICAL_PUBLIC
+                        else row.system_ingested_at.isoformat()
                     ),
-                    "system_ingested_at": row.system_ingested_at.isoformat(),
                     "source_id": row.source_id,
                     "source_hash": row.source_hash,
                     "adjustment_basis_id": row.adjustment_basis_id,
