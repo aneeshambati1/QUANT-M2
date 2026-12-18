@@ -152,6 +152,9 @@ ALL_PRODUCTION_MODULES: List[str] = [
     "quant_next.discovery.price_series",
     "quant_next.research.pit_factor_model",
     "quant_next.evaluation.factor_diagnostics",
+    "quant_next.market_state.aggregate",
+    "quant_next.portfolio.strategy_regime_router",
+    "quant_next.portfolio.regime_allocator",
 ]
 
 
