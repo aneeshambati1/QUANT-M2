@@ -1,0 +1,141 @@
+# QUANT-M2 Remaining-Work Register
+
+**Reviewed:** 18 December 2026  
+**Baseline architecture:** `build/historical-simulation-readiness` at `d06738f36ad1f713a08b5269bca6d15a7d917242`  
+**This work branch:** `work/quant-m2-completion-engineering-2026-12-18`  
+**Execution boundary:** research and paper trading only; no live order route is authorized.
+
+This register separates code that exists from evidence that has actually been collected and reviewed. A passing synthetic test suite is not a real-data validation result.
+
+## Status key
+
+- **Implemented:** code exists and its stated unit/integration coverage is present.
+- **Partial:** code exists, but the full data path, production integration, or acceptance evidence is missing.
+- **Open:** material work remains.
+- **External gate:** requires exchange/vendor permission, a dataset or account action, or qualified independent approval.
+
+## Current verified baseline
+
+The latest development branch at `d06738f` had a green exact-head GitHub Actions run: 2,019 full-suite tests and 88 critical risk/execution tests. Run: [GitHub Actions 50292527795](https://github.com/aneeshambati1/QUANT-M2/actions/runs/50292527795).
+
+The development work is a stack of draft PRs #1–#5 and is not merged into `main`. The default branch remains at `fc4cb1f`. Do not treat the latest development branch as already integrated into the default branch.
+
+A newer engineering branch is adding independent exposure controls. Its changes still require a fresh CI run and review before acceptance; the baseline CI figures above do not validate those new changes.
+
+## Workstream register
+
+| ID | Workstream | Status | Remaining acceptance evidence |
+|---|---|---|---|
+| W0 | Repository consolidation | Partial | Reconcile the stacked draft PRs, one canonical run path, retire/quarantine superseded paths, test the integrated branch, update the implementation snapshot. |
+| W1 | Source permissions and data acquisition | Open / external gate | Written permission for each dataset/use, verified source documents, date coverage, delivery format and licence scope. |
+| W2 | NSE/BSE raw EOD and security universe | Partial | Obtain complete historical archives and effective-dated security/series files; include suspensions, delistings, dual listings and symbol/ISIN lineage. |
+| W3 | Corporate actions and adjusted history | Partial | Verify splits, bonuses, rights, dividends, mergers/demergers and adjustment conventions against primary-source cases; publish adjusted-price coverage. |
+| W4 | Quotes, liquidity and restrictions | Open / external gate | Source-backed historical bid/ask and size or an explicitly approved alternative execution specification; prior-only ADV; dated circuits, price bands, surveillance and side permissions. |
+| W5 | PIT fundamentals, filings and sectors | Partial | Complete source-attributed, point-in-time financial statements, estimate history, event timestamps, sector revisions and coverage for the selected research universe. |
+| W6 | Forecast service | Partial | Matured label builder, expanding/purged train-calibration-evaluation partitions, OOF quantiles/ES/duration/probability, horizon-wise calibration, OOD evidence, model registry and paper integration. |
+| W7 | Joint scenarios and portfolio optimiser | Partial | Marginal/joint tail calibration, pathwise stress scenarios, solver convergence and small exact-case checks, lot-level tax/cost reconciliation, portfolio sensitivity and stability evidence. |
+| W8 | Independent risk and execution/accounting | Partial | Finish and independently test gross/sector/pending-order/cash enforcement; reconcile effective-dated fees/taxes, corporate actions, settlement, marks and journal recovery. |
+| W9 | Canonical raw-data-to-backtest assembler | Open | Convert reviewed raw archives into full PIT decision sessions, including universe, prices, features, quotes, forecasts, return panels, sectors, benchmarks, taxes and restrictions. |
+| W10 | Strategy research and promotion | Partial | Family-by-family pre-registered experiments, baselines/ablations/placebos, net returns, capacity, DSR/PBO/SPA, sealed holdout and independent review. |
+| W11 | Operational reliability | Partial | Long-lived storage beyond bounded Actions artifacts, backup/restore drills, feed/market-data monitoring, incident runbooks and forward paper evidence. |
+| W12 | Bounded AI research | Partial | Filing/news archive with clocks and source spans, issuer/entity resolution, conflict handling, prompt/model provenance and verified advisory-only influence. |
+
+## Work that is already present
+
+The development branch contains substantial implementations that should be completed or validated, not casually replaced:
+
+- Bitemporal PIT records, persistent PIT store, instrument identity/security master and universe builder.
+- NSE/BSE local EOD ingestion, raw-file hashing/archival and parser/quarantine paths.
+- Source permission registry and historical coverage audit contracts.
+- PIT feature store and price-based discovery handoff.
+- Momentum, reversal and volatility-timing discovery families; PIT earnings-surprise/PEAD research.
+- Four continuous market-state axes and regime-to-strategy entry routing.
+- Versioned distributional forecast contract, chronological calibration diagnostics and a Ridge/residual research baseline.
+- Moving-block bootstrap scenarios and forecast-conditioned rank-copula scenarios.
+- Shared-capital expected-log-wealth/CVaR optimizer.
+- Paper broker, order lifecycle/event store, independent RiskAuthority, cash/tax-lot/NAV accounting and SQLite execution journal.
+- Canonical prepared-session backtester, experiment manifest/trial ledger and statistical diagnostics.
+- Paper CLI, strict bundle contract, operator runbooks and manual GitHub Actions workflow.
+
+## Critical gaps that prevent a real-data profitability claim
+
+1. No complete, independently licensed historical Indian-equity dataset has been imported and accepted on the latest development branch.
+2. Raw local EOD import does not automatically create fully adjusted PIT price history, complete historical forecasts, decision-time quote/size snapshots, benchmarks, tax estimates or ready-to-run sessions.
+3. The callable forecast baseline is not yet a complete vendor-data training service and is not yet invoked by the paper CLI.
+4. Discovery scores are candidate selectors, not calibrated return distributions; family-specific model evidence is still needed.
+5. Current forecast-conditioned scenarios are a rank-copula approximation and terminal-only, not a calibrated pathwise multivariate tail model.
+6. The canonical backtester consumes prepared PIT sessions. The complete archive-to-session assembler is still missing.
+7. Paper fills are simulation proxies. They do not demonstrate historical exchange fills, executable capacity or real slippage.
+8. Fee and tax formulas need primary-source schedules, professional policy review and reconciliation against broker contract notes.
+9. The sealed-holdout registry records controlled evaluation but does not itself secure the underlying files from developers.
+10. A successful CI run proves software tests pass; it does not prove the strategy has positive net alpha or is suitable for live funds.
+
+## Ordered completion sequence
+
+### A. Stabilize the repository
+
+- [ ] Review the full stacked PR dependency chain and resolve conflicts.
+- [ ] Identify canonical, experimental, legacy/quarantined and retire-after-migration modules.
+- [ ] Maintain one authoritative paper and backtest call chain.
+- [ ] Ensure CI runs on the final integrated branch.
+- [ ] Publish an implementation snapshot tied to the exact tested commit.
+
+### B. Acquire and admit historical data
+
+- [ ] Choose the initial experiment period and exchange universe.
+- [ ] Obtain written data-use permission for each source and intended use.
+- [ ] Acquire complete exchange-session calendars, historical security status/universe and raw NSE/BSE EOD archives.
+- [ ] Acquire corporate-action history and adjustment conventions.
+- [ ] Acquire benchmark TRI history and sector/security identity history.
+- [ ] Obtain historical restrictions and an approved execution-data specification.
+- [ ] Acquire historical quotes/order-book snapshots if the chosen execution study requires them.
+- [ ] Obtain effective-dated fee/tax inputs and document the review status.
+- [ ] Populate the intake manifest only from actual evidence; keep readiness flags false until reviewers clear them.
+
+### C. Build the data-to-backtest chain
+
+- [ ] Verify raw-file hashes, parser versions, source clocks and date coverage.
+- [ ] Reconcile identity, series, listing/delisting and corporate-action revisions.
+- [ ] Materialize adjusted PIT prices/features without future revisions.
+- [ ] Produce market state and discovery from the exact decision snapshot.
+- [ ] Build matured labels and OOF forecasts.
+- [ ] Generate joint scenarios and complete historical decision sessions.
+- [ ] Assemble reproducible prepared bundles and run the canonical backtester.
+- [ ] Produce per-session provenance and coverage reports.
+
+### D. Validate strategy and portfolio economics
+
+- [ ] Freeze hypotheses and trial budgets before testing.
+- [ ] Evaluate families separately and then compare router, no-router and simple baselines.
+- [ ] Run chronological folds with actual label-maturity purging and embargo.
+- [ ] Measure calibration, gross/net performance, costs, taxes, turnover, liquidity, capacity and drawdowns.
+- [ ] Run AUM/cost stress, parameter perturbations, placebo tests and ablations.
+- [ ] Run DSR, PBO and SPA on aligned benchmark-relative returns with assumptions stated.
+- [ ] Freeze a genuinely access-controlled holdout and use it once.
+- [ ] Obtain independent review before any strategy promotion.
+
+### E. Harden and operate paper/shadow safely
+
+- [ ] Complete independent risk tests including missing marks, pending buys/sells, aggregate exposures and pre-fill revalidation.
+- [ ] Reconcile cash, lots, charges, settlement and corporate actions.
+- [ ] Validate persistent state, backup/restore, recovery, outage and kill-switch drills.
+- [ ] Complete feed-health monitoring, stale-data alerts and incident records.
+- [ ] Run shadow decisions, then the pre-registered prospective paper period.
+- [ ] Reconcile all orders, simulated fills, NAV and operational incidents.
+
+## External gates that cannot be inferred or bypassed
+
+These are not coding tasks. They need an authorized person or provider:
+
+- Exchange/vendor contracts and permissions for research/backtesting/simulation and any redistribution.
+- Paid historical datasets, proprietary order book/quote archives, benchmarks or corporate data.
+- Broker/market-data credentials and the user's private account configuration.
+- Written confirmation of tax, statutory charge and corporate-action treatment from qualified sources.
+- Human review of source authenticity, dataset coverage, sealed-holdout access and model calibration.
+- The user's acceptance of risk thresholds and the independent final readiness decision.
+
+## Definition of done
+
+A workstream is complete only when its code is integrated, contracts and failure behavior are documented, relevant unit/integration/adversarial tests pass on the exact commit, the required source/data evidence exists, limitations are explicit, and replaced paths have a migration/retirement decision.
+
+**No green software test, synthetic backtest, or architecture document alone may be described as proof of profitability or live readiness.**
