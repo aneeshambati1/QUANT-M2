@@ -1617,10 +1617,10 @@ def _prepare_market_input_enrichment_store(store_dir, *, include_restriction=Tru
     quotes_csv = store_dir.parent / "enrichment-quotes.csv"
     quotes_csv.write_text(
         "instrument_id,exchange,symbol,timestamp,last_price,bid,ask,volume,volatility,"
-        "tick_size,source_ref,public_available_at,system_ingested_at,bid_size,ask_size\\n"
+        "tick_size,source_ref,public_available_at,system_ingested_at,bid_size,ask_size\n"
         f"{instrument_id},NSE,ENRICHTEST,2026-12-17T15:29:00+05:30,100,99,101,"
         "10000,0.02,0.05,exchange:quote-enrich,2026-12-17T15:29:00+05:30,"
-        "2026-12-17T15:29:01+05:30,500,600\\n",
+        "2026-12-17T15:29:01+05:30,500,600\n",
         encoding="utf-8",
     )
     quote_rc = main([
