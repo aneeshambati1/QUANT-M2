@@ -948,6 +948,7 @@ def _ingest_market_restrictions(args: argparse.Namespace) -> int:
                 license_tag="OPERATOR_SUPPLIED_MARKET_RESTRICTIONS",
                 acquired_method="operator_supplied_local",
             )
+            security_master = PITSecurityMaster(store)
             revision_ids = []
             skipped_existing = 0
             for (instrument_id, trade_date), item in sorted(
@@ -968,6 +969,17 @@ def _ingest_market_restrictions(args: argparse.Namespace) -> int:
                 effective_from = datetime.combine(
                     trade_date, dt_time.min, tzinfo=ZoneInfo("Asia/Kolkata")
                 )
+                security = security_master.get_security(
+                    str(instrument_id),
+                    knowledge_cutoff=ingested_at,
+                    effective_at=effective_from,
+                    mode=TemporalMode.SYSTEM_REPLAY,
+                )
+                if security is None or security.exchange != args.exchange:
+                    raise ValueError(
+                        f"market restriction row {instrument_id}/{trade_date} "
+                        f"does not resolve to a PIT {args.exchange} security at that session"
+                    )
                 previous = store.query_at(
                     entity_key,
                     record_type,
