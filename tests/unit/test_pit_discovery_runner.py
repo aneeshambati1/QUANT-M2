@@ -53,15 +53,28 @@ def _register_source(store, source_id, data_types):
     ))
 
 
-def _build_pit_fixture(store_dir, calendar_csv, market_input, sessions):
+def _build_pit_fixture(store_dir, calendar_csv, market_input, sessions, *, with_sector=False):
     store = PersistentPITStore(store_dir)
     try:
         _register_source(store, "fixture:eod", ("eod_ohlcv",))
         _register_source(store, "fixture:calendar", ("exchange_calendar",))
         _register_source(store, "fixture:security", ("security_master",))
+        if with_sector:
+            _register_source(store, "fixture:issuer", ("issuer_master",))
 
         instrument_id = uuid4()
         master = PITSecurityMaster(store)
+        if with_sector:
+            master.register_issuer(
+                issuer_id="issuer-fixture",
+                legal_name="Fixture Industries Limited",
+                effective_from=sessions[0],
+                public_available_at=datetime.combine(sessions[0], time(15, 40), IST),
+                source_id="fixture:issuer",
+                sector="Industrials",
+                system_ingested_at=datetime(2026, 12, 18, 10, 0, tzinfo=IST),
+                source_hash="f" * 64,
+            )
         master.register_security(
             exchange="NSE",
             symbol="FIXTURE",
@@ -69,6 +82,7 @@ def _build_pit_fixture(store_dir, calendar_csv, market_input, sessions):
             public_available_at=datetime.combine(sessions[0], time(15, 45), IST),
             source_id="fixture:security",
             instrument_id=str(instrument_id),
+            issuer_id="issuer-fixture" if with_sector else None,
             series="EQ",
             listing_date=sessions[0],
             system_ingested_at=datetime(2026, 12, 18, 10, 0, tzinfo=IST),
@@ -83,7 +97,7 @@ def _build_pit_fixture(store_dir, calendar_csv, market_input, sessions):
             close = previous * change
             previous = close
             store.insert_eod({
-                "instrument_id": str(instrument_id),
+                "instrument_id": instrument_id.hex,
                 "issuer_id": None,
                 "isin": None,
                 "exchange": "NSE",
@@ -224,3 +238,48 @@ def test_run_pit_discovery_fails_closed_without_calendar_permission(tmp_path, ca
     assert "no source permission revision was knowable" in capsys.readouterr().err
     assert not routed_output.exists()
     assert not report_output.exists()
+
+
+
+def test_run_pit_discovery_authorizes_and_uses_pit_issuer_sector_evidence(tmp_path, capsys):
+    sessions = _sessions(date(2025, 1, 2), 130)
+    store_dir = tmp_path / "pit"
+    calendar_csv = tmp_path / "sessions.csv"
+    market_input = tmp_path / "market-input.json"
+    routed_output = tmp_path / "routed-market-input.json"
+    report_output = tmp_path / "discovery-report.json"
+    _build_pit_fixture(
+        store_dir,
+        calendar_csv,
+        market_input,
+        sessions,
+        with_sector=True,
+    )
+
+    rc = main([
+        "run-pit-discovery",
+        "--store-dir", str(store_dir),
+        "--exchange", "NSE",
+        "--start-date", sessions[0].isoformat(),
+        "--as-of-date", sessions[-1].isoformat(),
+        "--knowledge-cutoff", datetime.combine(sessions[-1], time(16, 0), IST).isoformat(),
+        "--permission-cutoff", "2026-12-18T20:00:00+05:30",
+        "--mode", "historical_public",
+        "--use", "backtest",
+        "--calendar-sessions-csv", str(calendar_csv),
+        "--calendar-source-id", "fixture:calendar",
+        "--calendar-grade", "verified_official",
+        "--families", "sector_rotation",
+        "--market-input", str(market_input),
+        "--output", str(routed_output),
+        "--report-output", str(report_output),
+    ])
+
+    assert rc == 0, capsys.readouterr().err
+    report = json.loads(report_output.read_text(encoding="utf-8"))
+    routed = json.loads(routed_output.read_text(encoding="utf-8"))
+
+    assert report["sector_evidence"]["classified_instruments"] == 1
+    assert report["sector_evidence"]["missing_or_unclassified_instruments"] == 0
+    assert report["sector_evidence"]["authorized_issuer_sources"] == ["fixture:issuer"]
+    assert routed["backtest_metadata"]["strategy_routing"]["discovery_signals"] == []
