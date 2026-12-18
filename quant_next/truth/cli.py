@@ -2598,6 +2598,62 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
             source_ids.update({security_revision.source_id, issuer_revision.source_id})
             source_hashes.update({security_revision.source_hash, issuer_revision.source_hash})
 
+        benchmark_revision_ids = []
+        benchmark_metadata = {}
+        benchmark_source_rows = (
+            ("nifty_500_tri", args.nifty_500_tri_source_id, "NIFTY_500_TRI", "benchmark_tri"),
+            ("investable_universe", args.investable_universe_source_id, "INVESTABLE_UNIVERSE", "universe_benchmark"),
+        )
+        supplied_benchmark_sources = [source_id for _, source_id, _, _ in benchmark_source_rows if source_id]
+        if supplied_benchmark_sources and len(supplied_benchmark_sources) != 2:
+            raise ValueError(
+                "provide both --nifty-500-tri-source-id and --investable-universe-source-id, or neither"
+            )
+        for label, source_id, benchmark_id, data_type in benchmark_source_rows:
+            if not source_id:
+                continue
+            entity_key = f"{benchmark_id}|{session_date.isoformat()}"
+            revision = store.query_at(
+                entity_key,
+                "benchmark_return_observation",
+                knowledge_cutoff=decision_cutoff,
+                effective_at=effective_at,
+                mode=TemporalMode.HISTORICAL_PUBLIC,
+                require_vendor=True,
+            )
+            if revision is None or revision.availability_uncertain:
+                raise ValueError(
+                    f"no verified, decision-time {label} benchmark return for {session_date}"
+                )
+            payload = revision.payload
+            if (
+                payload.get("benchmark_id") != benchmark_id
+                or payload.get("benchmark_kind") != label
+                or not isinstance(payload.get("simple_return"), str)
+                or not isinstance(payload.get("source_ref"), str)
+                or not payload.get("source_ref")
+            ):
+                raise ValueError(f"PIT {label} benchmark revision has invalid payload")
+            benchmark_authorization = authorize(source_id, data_type)
+            if revision.source_id != source_id:
+                raise ValueError(
+                    f"PIT {label} benchmark revision source does not match supplied source ID"
+                )
+            permission_revision_ids.add(benchmark_authorization.revision_id)
+            source_ids.add(revision.source_id)
+            source_hashes.add(revision.source_hash)
+            benchmark_revision_ids.append(revision.revision_id)
+            if label == "nifty_500_tri":
+                benchmark_metadata.update({
+                    "nifty_500_tri_return": payload["simple_return"],
+                    "nifty_500_tri_source_ref": payload["source_ref"],
+                })
+            else:
+                benchmark_metadata.update({
+                    "investable_universe_return": payload["simple_return"],
+                    "investable_universe_source_ref": payload["source_ref"],
+                })
+
         return_panel_provenance = None
         if args.return_panel_json is not None:
             if not args.return_panel_json.is_file():
@@ -2685,6 +2741,7 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
             raise ValueError("backtest_metadata must be an object when supplied")
         enriched["backtest_metadata"] = {
             **prior_metadata,
+            **benchmark_metadata,
             "pit_enrichment": {
                 "operation": "pit_restrictions_and_sector_enrichment",
                 "input_file_sha256": hashlib.sha256(raw).hexdigest(),
@@ -2695,6 +2752,7 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
                 "quote_revision_ids": quote_revision_ids,
                 "restriction_revision_ids": restriction_revision_ids,
                 "sector_revision_ids": sector_revision_ids,
+                "benchmark_revision_ids": benchmark_revision_ids,
                 "return_panel": return_panel_provenance,
                 "permission_revision_ids": sorted(permission_revision_ids),
                 "source_ids": sorted(source_ids),
@@ -2702,7 +2760,9 @@ def _enrich_pit_market_input(args: argparse.Namespace) -> int:
                 "restriction_snapshot_count": len(restriction_revision_ids),
                 "sector_classification_count": len(sector_revision_ids),
                 "status": (
-                    "ENRICHED_REQUIRES_BENCHMARK_TAX_AND_COVERAGE_REVIEW"
+                    "ENRICHED_REQUIRES_TAX_AND_COVERAGE_REVIEW"
+                    if return_panel_provenance is not None and len(benchmark_revision_ids) == 2
+                    else "ENRICHED_REQUIRES_BENCHMARK_TAX_AND_COVERAGE_REVIEW"
                     if return_panel_provenance is not None
                     else "ENRICHED_REQUIRES_RETURN_PANEL_BENCHMARK_TAX_AND_COVERAGE_REVIEW"
                 ),
