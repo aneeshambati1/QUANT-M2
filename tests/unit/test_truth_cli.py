@@ -2007,10 +2007,12 @@ def test_ingest_nifty_500_tri_requires_complete_official_calendar_and_stores_dai
 
     store = PersistentPITStore(store_dir)
     try:
+        # The importer records the real system-ingestion clock. Query just after
+        # that clock so this test remains valid when the calendar date advances.
         first = store.query_at(
             "NIFTY_500_TRI|2026-12-16",
             "benchmark_return_observation",
-            knowledge_cutoff=datetime(2026, 12, 19, tzinfo=timezone.utc),
+            knowledge_cutoff=datetime.now(timezone.utc) + timedelta(seconds=1),
             effective_at=datetime(2026, 12, 16, tzinfo=timezone(timedelta(hours=5, minutes=30))),
             mode=__import__("quant_next.truth.pit_model", fromlist=["TemporalMode"]).TemporalMode.SYSTEM_REPLAY,
         )
