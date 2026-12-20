@@ -80,3 +80,10 @@ def test_workflows_use_current_node_24_compatible_action_majors() -> None:
         "actions/download-artifact@v8",
         "actions/upload-artifact@v7",
     }
+
+def test_paper_workflow_is_restricted_to_the_canonical_main_branch() -> None:
+    workflow = _load_workflow("paper-trading.yml")
+
+    # Paper state is a single canonical account. CI tests development branches;
+    # only an explicitly selected main-branch dispatch may persist that state.
+    assert workflow["jobs"]["paper-session"]["if"] == "${{ github.ref == 'refs/heads/main' }}"
