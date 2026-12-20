@@ -59,7 +59,7 @@ NSE's Data for Research programme accepts academic/non-commercial research appli
 
 Official page: https://www.nseindia.com/static/research/research-initiatives
 
-SEBI Circular SEBI/HO/DEPA-II/DEPA-II_SRG/P/CIR/2024/178 (20 December 2024) directs market infrastructure institutions to provide a reasonable amount of first-basket research data free of charge, up to 2 GB per researcher per year, where no extra computation is required. This is a bounded research-data provision, not a guarantee that NSE will provide every file or every date range requested.
+SEBI Circular SEBI/HO/DEPA-II/DEPA-II_SRG/P/CIR/2024/178 (20 December 2024) sets this research-data sharing policy for research/research publications undertaken by **accredited academic institutions**. Under its first-basket provision, MIIs are to provide a reasonable amount of eligible research data free of charge, up to 2 GB per researcher per year, where no extra computation is required. The circular also allows cost-basis fees for very high-volume or processed/value-added requests. This is not automatically available to an unaffiliated individual student and is not a guarantee that NSE will supply every requested file/date range. Ask NSE whether your project can apply through your junior college or another accredited academic institution, and get eligibility and permitted-use terms in writing before relying on this route.
 
 Circular: https://www.sebi.gov.in/sebi_data/attachdocs/dec-2024/1734693561713.pdf
 
