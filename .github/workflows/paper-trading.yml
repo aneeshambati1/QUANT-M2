@@ -59,7 +59,8 @@ concurrency:
 
 jobs:
   paper-session:
-    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/build/') }}
+    # Keep one canonical paper account; development branches must not persist paper state.
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
