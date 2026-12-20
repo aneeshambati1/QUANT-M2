@@ -58,23 +58,16 @@ class SimulationHarness:
         report = harness.run(trading_dates, adjusted_prices, universe)
     """
 
-    DEFAULT_VOLUME = 1_000_000
-
     def __init__(self, engine: PaperTradingEngine, orchestrator: TradingOrchestrator):
         self._engine = engine
         self._orchestrator = orchestrator
-        self._uuid_map: Dict[str, UUID] = {}
-
-    def _uuid_for(self, symbol: str) -> UUID:
-        """Stable symbol→UUID mapping matching discovery families' convention."""
-        if symbol not in self._uuid_map:
-            self._uuid_map[symbol] = UUID(int=hash(symbol) % (2 ** 128))
-        return self._uuid_map[symbol]
 
     def run(self, trading_dates: List[date],
             adjusted_prices: Dict[str, List[Tuple[date, Decimal]]],
             universe: set,
             volumes: Optional[Dict[str, int]] = None,
+            volatilities: Optional[Dict[str, Decimal]] = None,
+            instrument_ids: Optional[Dict[str, UUID | str]] = None,
             ) -> SimulationReport:
         """Execute the full multi-day simulation.
 
@@ -84,7 +77,7 @@ class SimulationHarness:
                            lookback windows but not simulated).
             adjusted_prices: symbol -> [(date, adjusted_close)] sorted ascending
             universe: Set of eligible symbols
-            volumes: Optional per-symbol daily volume (defaults applied otherwise)
+            volumes: Optional per-symbol daily volume. Missing values do not fill.
 
         Returns:
             Frozen SimulationReport with NAV curve and diagnostics.
@@ -93,6 +86,31 @@ class SimulationHarness:
             raise ValueError("trading_dates must not be empty")
 
         volumes = volumes or {}
+        volatilities = volatilities or {}
+        if universe and instrument_ids is None:
+            raise ValueError(
+                "instrument_ids are required; simulation never manufactures IDs from symbols"
+            )
+        instrument_ids = instrument_ids or {}
+        missing_ids = set(universe) - set(instrument_ids)
+        if missing_ids:
+            raise ValueError(f"Missing canonical IDs for {len(missing_ids)} universe instruments")
+        normalized_ids: Dict[str, UUID] = {}
+        for symbol in universe:
+            value = instrument_ids[symbol]
+            if isinstance(value, UUID):
+                normalized_ids[symbol] = value
+            elif isinstance(value, str) and value.strip():
+                try:
+                    normalized_ids[symbol] = UUID(value.strip())
+                except ValueError:
+                    try:
+                        normalized_ids[symbol] = UUID(hex=value.strip())
+                    except ValueError as exc:
+                        raise ValueError(f"Invalid canonical UUID for {symbol}") from exc
+            else:
+                raise TypeError(f"Invalid canonical instrument ID type for {symbol}")
+        instrument_ids = normalized_ids
 
         # Bind orchestrator to engine; register no-op strategy callback so the
         # engine follows its tested code path (orchestrator submits orders itself).
@@ -117,12 +135,18 @@ class SimulationHarness:
                     current_prices[sym] = avail[-1][1]
 
             # 2. Engine market data (prices + volumes keyed by UUID)
-            prices_by_uuid = {self._uuid_for(sym): p for sym, p in current_prices.items()}
+            prices_by_uuid = {instrument_ids[sym]: p for sym, p in current_prices.items()}
             volumes_by_uuid = {
-                self._uuid_for(sym): volumes.get(sym, self.DEFAULT_VOLUME)
-                for sym in universe if sym in current_prices
+                instrument_ids[sym]: volumes[sym]
+                for sym in universe if sym in current_prices and sym in volumes
             }
-            self._engine.update_market_data(td, prices_by_uuid, volumes_by_uuid)
+            volatilities_by_uuid = {
+                instrument_ids[sym]: volatilities[sym]
+                for sym in universe if sym in current_prices and sym in volatilities
+            }
+            self._engine.update_market_data(
+                td, prices_by_uuid, volumes_by_uuid, volatilities_by_uuid
+            )
 
             # 3. PIT price slices for discovery/optimizer (only data <= td)
             pit_prices = {
@@ -131,7 +155,9 @@ class SimulationHarness:
             }
 
             # 4. Orchestrator: discovery → exits → optimization → order submission
-            summary = self._orchestrator.run_day(td, pit_prices, universe, current_prices)
+            summary = self._orchestrator.run_day(
+                td, pit_prices, universe, current_prices, instrument_ids=instrument_ids
+            )
             total_signals += summary.get("n_signals", 0)
             total_exits += summary.get("n_exits", 0)
             total_orders += summary.get("n_orders_submitted", 0)

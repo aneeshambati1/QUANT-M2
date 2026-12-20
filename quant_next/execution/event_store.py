@@ -2,6 +2,9 @@
 
 from datetime import datetime
 from decimal import Decimal
+from dataclasses import replace
+import hashlib
+import json
 from enum import Enum
 from typing import List, Optional, Dict, Set, Callable, Tuple
 from uuid import UUID
@@ -14,6 +17,10 @@ from quant_next.execution.events import (
     OrderCancelledEvent, OrderRejectedEvent, OrderSide, OrderType
 )
 from quant_next.core.exceptions import DuplicateEventError, ExecutionError
+from quant_next.execution.event_journal import (
+    SQLiteExecutionEventJournal, deserialize_execution_event,
+    serialize_execution_event,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +42,9 @@ class EventStore:
     - Complete history enables deterministic replay
     """
     
-    def __init__(self):
+    def __init__(self, journal_path: Optional[str] = None):
         self._lock = threading.RLock()
+        self._closed = False
         self._events: List[ExecutionEvent] = []
         self._event_ids: Set[UUID] = set()
         self._content_hashes: Set[str] = set()
@@ -48,7 +56,85 @@ class EventStore:
         self._handler_critical: Dict[Tuple[EventType, int], bool] = {}
         self._delivery_status: Dict[Tuple[UUID, int], DeliveryState] = {}
         self._delivery_errors: Dict[Tuple[UUID, int], str] = {}
+        self._journal = SQLiteExecutionEventJournal(journal_path) if journal_path else None
+        if self._journal is not None:
+            try:
+                journal_rows = self._journal.load()
+                for expected_sequence, row in enumerate(journal_rows, 1):
+                    sequence_number, event_id, content_hash, payload_json, hash_version = row
+                    if sequence_number != expected_sequence:
+                        raise ExecutionError(
+                            f"Execution journal sequence {sequence_number} is not {expected_sequence}"
+                        )
+                    try:
+                        event = deserialize_execution_event(payload_json)
+                    except Exception as exc:
+                        raise ExecutionError(
+                            f"Execution journal event {sequence_number} cannot be decoded: {exc}"
+                        ) from exc
+                    if event.event_id != UUID(event_id) or event.sequence_number != sequence_number:
+                        raise ExecutionError("Execution journal row does not match its event payload")
+                    if event.event_id in self._event_ids:
+                        raise ExecutionError("Execution journal contains duplicate event IDs")
+                    if content_hash in self._content_hashes:
+                        raise ExecutionError("Execution journal contains duplicate content hashes")
     
+                    if hash_version == 2:
+                        expected_hash = event.compute_hash()
+                    elif hash_version == 1:
+                        # Legacy digest covered only base event fields. Keep this
+                        # compatibility path strictly limited to rows explicitly
+                        # marked with the old hash version.
+                        legacy_payloads = []
+                        for legacy_sequence in {0, event.sequence_number}:
+                            legacy_payloads.append({
+                                "event_id": str(event.event_id),
+                                "event_type": event.event_type.value,
+                                "timestamp": event.timestamp.isoformat(),
+                                "order_id": str(event.order_id),
+                                "security_id": str(event.security_id),
+                                "sequence_number": legacy_sequence,
+                                "metadata": event.metadata,
+                            })
+                        legacy_hashes = {
+                            hashlib.sha256(
+                                json.dumps(item, sort_keys=True).encode()
+                            ).hexdigest()
+                            for item in legacy_payloads
+                        }
+                        if content_hash not in legacy_hashes:
+                            raise ExecutionError(
+                                f"Legacy execution journal content hash mismatch at sequence {sequence_number}"
+                            )
+                        expected_hash = content_hash
+                    else:
+                        raise ExecutionError(f"Unsupported execution hash version {hash_version}")
+    
+                    if expected_hash != content_hash:
+                        raise ExecutionError(
+                            f"Execution journal content hash mismatch at sequence {sequence_number}"
+                        )
+    
+                    self._validate_event(event)
+                    self._events.append(event)
+                    self._event_ids.add(event.event_id)
+                    self._content_hashes.add(content_hash)
+                    self._sequence_counter = sequence_number
+                    self._update_order_state(event)
+        
+            except Exception as exc:
+                # Failed recovery must release the SQLite connection opened by
+                # the journal constructor, including validation failures below load().
+                try:
+                    self._journal.close()
+                except Exception:
+                    logger.exception("Failed to close execution journal after recovery error")
+                self._closed = True
+                if isinstance(exc, ExecutionError):
+                    raise
+                raise ExecutionError(
+                    f"Execution journal integrity/recovery validation failed: {exc}"
+                ) from exc
     def register_handler(self, event_type: EventType, 
                         handler: Callable[[ExecutionEvent], None],
                         critical: bool = False) -> None:
@@ -85,6 +171,8 @@ class EventStore:
             return self._append_locked(event)
     
     def _append_locked(self, event: ExecutionEvent) -> bool:
+        if self._closed:
+            raise ExecutionError("Execution event store is closed")
         # Check for duplicate by event_id
         if event.event_id in self._event_ids:
             logger.warning(f"Duplicate event rejected: {event.event_id}")
@@ -103,13 +191,23 @@ class EventStore:
         # Validate event
         self._validate_event(event)
         
-        # Assign sequence number if not set
+        # All persisted events use a contiguous monotonic sequence. A caller
+        # may leave it at zero for automatic assignment, or provide exactly
+        # the next expected value; gaps and stale sequence numbers are invalid.
+        expected_sequence = self._sequence_counter + 1
         if event.sequence_number == 0:
-            self._sequence_counter += 1
-            event = self._assign_sequence(event, self._sequence_counter)
-        
-        # Append to store
+            event = self._assign_sequence(event, expected_sequence)
+        elif event.sequence_number != expected_sequence:
+            raise ExecutionError(
+                f"Event sequence {event.sequence_number} is not the expected {expected_sequence}"
+            )
+        if self._journal is not None:
+            self._journal.append(
+                event.sequence_number, str(event.event_id), content_hash,
+                serialize_execution_event(event),
+            )
         self._events.append(event)
+        self._sequence_counter = max(self._sequence_counter, event.sequence_number)
         self._event_ids.add(event.event_id)
         self._content_hashes.add(content_hash)
         
@@ -123,7 +221,66 @@ class EventStore:
         return True
     
     def _validate_event(self, event: ExecutionEvent) -> None:
-        """Validate event before appending."""
+        """Validate event identity and financial fields before persistence/replay."""
+        if not isinstance(event, ExecutionEvent):
+            raise ExecutionError("Event must be an ExecutionEvent")
+        if not isinstance(event.event_id, UUID):
+            raise ExecutionError("Event ID must be a UUID")
+        if not isinstance(event.order_id, UUID) or not isinstance(event.security_id, UUID):
+            raise ExecutionError("Order and security IDs must be UUIDs")
+        if not isinstance(event.event_type, EventType):
+            raise ExecutionError("Event type must be an EventType")
+        if not isinstance(event.timestamp, datetime):
+            raise ExecutionError("Event timestamp must be a datetime")
+        if (
+            isinstance(event.sequence_number, bool)
+            or not isinstance(event.sequence_number, int)
+            or event.sequence_number < 0
+        ):
+            raise ExecutionError("Event sequence number must be a non-negative integer")
+        if not isinstance(event.metadata, dict):
+            raise ExecutionError("Event metadata must be a dictionary")
+        try:
+            event.compute_hash()
+        except (TypeError, ValueError) as exc:
+            raise ExecutionError(f"Event contains invalid or non-finite data: {exc}") from exc
+
+        if event.event_type == EventType.ORDER_CREATED:
+            if not isinstance(event, OrderCreatedEvent):
+                raise ExecutionError("ORDER_CREATED must use OrderCreatedEvent")
+            if event.order_id in self._order_states:
+                raise ExecutionError(f"Order {event.order_id} already exists")
+            if not isinstance(event.side, OrderSide) or not isinstance(event.order_type, OrderType):
+                raise ExecutionError("Order side and type must be valid execution enums")
+            if (
+                not isinstance(event.quantity, Decimal)
+                or not event.quantity.is_finite()
+                or event.quantity <= 0
+            ):
+                raise ExecutionError("Order quantity must be a positive finite Decimal")
+            if event.price is not None and (
+                not isinstance(event.price, Decimal)
+                or not event.price.is_finite()
+                or event.price <= 0
+            ):
+                raise ExecutionError("Order price must be a positive finite Decimal when supplied")
+        elif event.event_type == EventType.FILL_RECEIVED:
+            if not isinstance(event, FillReceivedEvent):
+                raise ExecutionError("FILL_RECEIVED must use FillReceivedEvent")
+            if (
+                not isinstance(event.fill_id, UUID)
+                or not isinstance(event.fill_quantity, Decimal)
+                or not event.fill_quantity.is_finite()
+                or event.fill_quantity <= 0
+                or not isinstance(event.fill_price, Decimal)
+                or not event.fill_price.is_finite()
+                or event.fill_price <= 0
+                or not isinstance(event.fees, Decimal)
+                or not event.fees.is_finite()
+                or event.fees < 0
+                or not isinstance(event.is_partial, bool)
+            ):
+                raise ExecutionError("Fill requires valid UUID and positive finite quantity/price and non-negative fees")
         if event.event_type != EventType.ORDER_CREATED:
             if event.order_id not in self._order_states:
                 raise ExecutionError(
@@ -131,18 +288,102 @@ class EventStore:
                 )
             
             order_state = self._order_states[event.order_id]
-            
-            if event.event_type == EventType.FILL_RECEIVED:
-                if not order_state.is_active:
+
+            if event.event_type == EventType.ORDER_SUBMITTED:
+                if not isinstance(event, OrderSubmittedEvent):
+                    raise ExecutionError("ORDER_SUBMITTED must use OrderSubmittedEvent")
+                if order_state.status != OrderStatus.CREATED:
                     raise ExecutionError(
-                        f"Cannot fill terminal order {event.order_id} "
-                        f"(status: {order_state.status.value})"
+                        f"Cannot submit order in status {order_state.status.value}"
+                    )
+                created_timestamp = order_state.created_at
+                created_aware = (
+                    created_timestamp.tzinfo is not None
+                    and created_timestamp.utcoffset() is not None
+                )
+                submitted_aware = (
+                    event.timestamp.tzinfo is not None
+                    and event.timestamp.utcoffset() is not None
+                )
+                if created_aware != submitted_aware:
+                    raise ExecutionError(
+                        "Submission timestamp timezone awareness must match order creation"
+                    )
+                if event.timestamp < created_timestamp:
+                    raise ExecutionError(
+                        "Submission timestamp cannot precede order creation"
+                    )
+
+            elif event.event_type == EventType.FILL_RECEIVED:
+                if order_state.status not in {
+                    OrderStatus.SUBMITTED, OrderStatus.PARTIALLY_FILLED
+                }:
+                    raise ExecutionError(
+                        f"Cannot fill order before submission or in terminal status "
+                        f"{order_state.status.value}"
+                    )
+                state_timestamp = order_state.updated_at
+                state_aware = (
+                    state_timestamp.tzinfo is not None
+                    and state_timestamp.utcoffset() is not None
+                )
+                event_aware = (
+                    event.timestamp.tzinfo is not None
+                    and event.timestamp.utcoffset() is not None
+                )
+                if state_aware != event_aware:
+                    raise ExecutionError(
+                        "Fill timestamp timezone awareness must match the order lifecycle"
+                    )
+                if event.timestamp < state_timestamp:
+                    raise ExecutionError(
+                        "Fill timestamp cannot precede the order's latest lifecycle event"
                     )
             
             elif event.event_type == EventType.ORDER_CANCELLED:
-                if order_state.is_terminal:
+                if not isinstance(event, OrderCancelledEvent):
+                    raise ExecutionError("ORDER_CANCELLED must use OrderCancelledEvent")
+                if not order_state.can_transition_to(OrderStatus.CANCELLED):
                     raise ExecutionError(
-                        f"Cannot cancel terminal order {event.order_id}"
+                        f"Cannot cancel order in status {order_state.status.value}"
+                    )
+                previous = order_state.updated_at
+                event_aware = (
+                    event.timestamp.tzinfo is not None
+                    and event.timestamp.utcoffset() is not None
+                )
+                previous_aware = (
+                    previous.tzinfo is not None
+                    and previous.utcoffset() is not None
+                )
+                if event_aware != previous_aware or event.timestamp < previous:
+                    raise ExecutionError(
+                        "Cancellation timestamp cannot precede the latest order event"
+                    )
+
+            elif event.event_type == EventType.ORDER_REJECTED:
+                if not isinstance(event, OrderRejectedEvent):
+                    raise ExecutionError("ORDER_REJECTED must use OrderRejectedEvent")
+                if order_state.status not in {
+                    OrderStatus.CREATED, OrderStatus.SUBMITTED
+                }:
+                    raise ExecutionError(
+                        f"Cannot reject order in status {order_state.status.value}"
+                    )
+                previous = order_state.updated_at
+                event_aware = (
+                    event.timestamp.tzinfo is not None
+                    and event.timestamp.utcoffset() is not None
+                )
+                previous_aware = (
+                    previous.tzinfo is not None
+                    and previous.utcoffset() is not None
+                )
+                if event_aware != previous_aware or event.timestamp < previous:
+                    raise ExecutionError(
+                        "Rejection timestamp "
+                        f"{event.timestamp.isoformat()} cannot precede latest order event "
+                        f"{previous.isoformat()}"
                     )
     
     def _assign_sequence(self, event: ExecutionEvent, seq: int) -> ExecutionEvent:
@@ -199,7 +440,8 @@ class EventStore:
                 security_id=event.security_id,
                 sequence_number=seq,
                 metadata=event.metadata,
-                reason=event.reason if hasattr(event, 'reason') else None
+                cancelled_quantity=event.cancelled_quantity,
+                reason=event.reason
             )
         elif isinstance(event, OrderRejectedEvent):
             return OrderRejectedEvent(
@@ -210,7 +452,7 @@ class EventStore:
                 security_id=event.security_id,
                 sequence_number=seq,
                 metadata=event.metadata,
-                reason=event.reason if hasattr(event, 'reason') else None
+                rejection_reason=event.rejection_reason
             )
         else:
             return ExecutionEvent(
@@ -352,6 +594,17 @@ class EventStore:
                     self._delivery_errors[(eid, idx)] = f"{type(e).__name__}: {e}"
         return {'retried': retried, 'succeeded': succeeded}
     
+    def latest_market_snapshot(self):
+        """Read and verify the newest immutable market-mark snapshot, if journaled."""
+        if self._journal is None:
+            return None
+        return self._journal.latest_market_snapshot()
+
+    def close(self) -> None:
+        """Close the optional durable journal connection."""
+        if self._journal is not None:
+            self._journal.close()
+
     def get_order_state(self, order_id: UUID) -> Optional[OrderState]:
         """Get current state of an order."""
         return self._order_states.get(order_id)
@@ -370,7 +623,8 @@ class EventStore:
         """Get all active (non-terminal) orders."""
         return [s for s in self._order_states.values() if s.is_active]
     
-    def get_pending_buy_exposure(self, security_id: Optional[UUID] = None) -> Dict[UUID, Decimal]:
+    def get_pending_buy_exposure(self, security_id: Optional[UUID] = None,
+                                 exclude_order_id: Optional[UUID] = None) -> Dict[UUID, Decimal]:
         """Get pending buy exposure by security.
         
         Critical for risk: pending buys count toward exposure at all
@@ -379,6 +633,8 @@ class EventStore:
         exposure: Dict[UUID, Decimal] = {}
         
         for state in self._order_states.values():
+            if exclude_order_id is not None and state.order_id == exclude_order_id:
+                continue
             if state.side == OrderSide.BUY and state.is_active:
                 if security_id is None or state.security_id == security_id:
                     if state.security_id not in exposure:
@@ -408,3 +664,25 @@ class EventStore:
                 for et in EventType
             }
         }
+    def save_market_snapshot(self, session_date, snapshot_id: str, provenance_ref: str, prices: Dict) -> str:
+        """Persist verified market marks in the optional durable journal."""
+        if self._closed:
+            raise ExecutionError("Execution event store is closed")
+        if self._journal is None:
+            raise ExecutionError("Market snapshot persistence requires a durable execution journal")
+        return self._journal.save_market_snapshot(session_date, snapshot_id, provenance_ref, prices)
+
+    def get_market_snapshot(self, session_date):
+        """Read one checksummed market-mark snapshot from the durable journal."""
+        if self._journal is None:
+            raise ExecutionError("Market snapshot recovery requires a durable execution journal")
+        return self._journal.get_market_snapshot(session_date)
+
+    def close(self) -> None:
+        """Flush and close the durable journal."""
+        with self._lock:
+            if self._closed:
+                return
+            if self._journal is not None:
+                self._journal.close()
+            self._closed = True

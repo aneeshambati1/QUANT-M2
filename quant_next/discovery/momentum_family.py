@@ -15,8 +15,10 @@ from typing import List, Dict, Optional, Any, Tuple
 from uuid import UUID, uuid4
 import logging
 
+from quant_next.discovery.price_series import ordered_asof_prices
 from quant_next.discovery.base import (
-    DiscoveryFamily, DiscoverySignal, SignalStrength,
+    DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid,
+    deterministic_signal_id,
 )
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismStatus, MechanismHorizon,
@@ -31,9 +33,9 @@ logger = logging.getLogger(__name__)
 
 
 class MomentumFamily(DiscoveryFamily):
-    LOOKBACK_DAYS = 252
-    SKIP_DAYS = 21
-    MIN_VALID_OBS = 200
+    LOOKBACK_SESSIONS = 252
+    SKIP_SESSIONS = 21
+    MIN_VALID_OBS = LOOKBACK_SESSIONS + 1
     LIQUIDITY_FLOOR = Decimal("5000000")
     IPO_SEASONING_DAYS = 120
     CONSISTENCY_THRESHOLD = 0.5
@@ -70,6 +72,8 @@ class MomentumFamily(DiscoveryFamily):
             sizing_approach="Equal-weight within signal-strength tier",
             execution_requirements="Next-day open entry; limit orders preferred",
             validation_plan="Walk-forward vs ZCB across multiple regimes",
+            baseline_comparison=("Equal-weight eligible-universe buy-and-hold, cash, "
+                                 "and sector-adjusted momentum baselines."),
         )
 
     def scan(self, market_data: Dict[str, Any],
@@ -85,40 +89,62 @@ class MomentumFamily(DiscoveryFamily):
         """
         adj_prices: Dict[str, List[Tuple[date, Decimal]]] = market_data.get("adjusted_prices", {})
         universe: set = market_data.get("universe", set())
+        turnover_by_symbol = market_data.get("average_daily_turnover_20")
+        if turnover_by_symbol is not None and not isinstance(turnover_by_symbol, dict):
+            raise ValueError("average_daily_turnover_20 must be a symbol-to-Decimal mapping")
 
         scores: Dict[str, float] = {}
-        for sym in universe:
+        for sym in sorted(universe):
+            if turnover_by_symbol is not None:
+                average_turnover = turnover_by_symbol.get(sym)
+                if (
+                    not isinstance(average_turnover, Decimal)
+                    or not average_turnover.is_finite()
+                    or average_turnover < self.LIQUIDITY_FLOOR
+                ):
+                    continue
             series = adj_prices.get(sym, [])
-            if len(series) < self.MIN_VALID_OBS:
-                continue
-            # Filter to [as_of - lookback - skip, as_of - skip]
-            cutoff_end = as_of - timedelta(days=self.SKIP_DAYS)
-            cutoff_start = as_of - timedelta(days=self.LOOKBACK_DAYS + self.SKIP_DAYS)
-            window = [(d, p) for d, p in series if cutoff_start <= d <= cutoff_end]
+            window = ordered_asof_prices(series, as_of=as_of)
             if len(window) < self.MIN_VALID_OBS:
                 continue
-            ret = float((window[-1][1] - window[0][1]) / window[0][1]) if window[0][1] > 0 else 0.0
-            # Trend consistency: fraction of positive-return months
+            # The 12-1 return is measured from t-252 sessions to t-21
+            # sessions. Use the dated observations, not calendar-day slicing.
+            momentum_history = window[:-self.SKIP_SESSIONS]
+            if len(momentum_history) < 2:
+                continue
+            ret = float((momentum_history[-1][1] - momentum_history[0][1]) / momentum_history[0][1])
+            # This is a long-only momentum family. A cross-section of losers
+            # must not turn its least-bad name into a momentum buy.
+            # Trend consistency uses the 11 non-overlapping one-month returns
+            # across the same 12-1 measurement window.
             monthly_returns = []
-            for i in range(12):
-                idx = len(window) - 1 - i * 21
-                if idx >= 21:
-                    mr = float((window[idx][1] - window[idx - 21][1]) / window[idx - 21][1])
+            for i in range(11):
+                idx = len(momentum_history) - 1 - i * self.SKIP_SESSIONS
+                if idx >= self.SKIP_SESSIONS:
+                    mr = float((momentum_history[idx][1] - momentum_history[idx - self.SKIP_SESSIONS][1]) / momentum_history[idx - self.SKIP_SESSIONS][1])
                     monthly_returns.append(mr)
             consistency = sum(1 for r in monthly_returns if r > 0) / max(len(monthly_returns), 1)
-            scores[sym] = ret if consistency >= self.CONSISTENCY_THRESHOLD else ret * 0.5
+            if ret <= 0:
+                continue
+            consistency_multiplier = min(1.0, consistency / self.CONSISTENCY_THRESHOLD)
+            scores[sym] = (ret * consistency_multiplier, ret, consistency)
 
         if not scores:
             return []
 
         # Cross-sectional ranking
-        ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+        ranked = sorted(scores.items(), key=lambda x: (-x[1][0], x[0]))
         n = len(ranked)
         signals: List[DiscoverySignal] = []
-        for rank_idx, (sym, score) in enumerate(ranked):
+        for rank_idx, (sym, (score, raw_return, consistency)) in enumerate(ranked):
             pctile = 1.0 - rank_idx / max(n, 1)
             if pctile < 0.60:
                 continue
+            instrument_uuid = resolve_instrument_uuid(market_data, sym)
+            if instrument_uuid is None:
+                logger.warning("Skipping %s momentum signal: no canonical PIT instrument ID", sym)
+                continue
+
             if pctile >= 0.80:
                 strength = SignalStrength.STRONG
                 horizon = MechanismHorizon.SHORT_TERM
@@ -127,20 +153,20 @@ class MomentumFamily(DiscoveryFamily):
                 horizon = MechanismHorizon.MEDIUM_TERM
 
             signals.append(DiscoverySignal(
-                signal_id=uuid4(),
-                security_id=UUID(int=hash(sym) % (2**128)),  # placeholder; resolved by SecurityMaster
+                signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, "momentum_12_1"),
+                security_id=instrument_uuid,
                 family_name=self.family_name,
                 signal_date=as_of,
                 signal_strength=strength,
                 thesis=f"12-1 momentum rank {pctile:.0%}",
-                supporting_evidence=[f"return={score:.4f}", f"consistency={pctile:.0%}"],
+                supporting_evidence=[f"return_12_1={raw_return:.4f}", f"consistency_adjusted_score={score:.4f}", f"trend_consistency={consistency:.0%}", f"rank_pctile={pctile:.0%}"],
                 contradicting_evidence=[],
                 bear_case="Momentum reversal risk in regime change",
-                estimated_edge=Decimal(str(round(score, 6))),
-                confidence_score=pctile,
+                estimated_edge=None,
+                confidence_score=None,
                 expected_horizon=horizon,
                 causal_source_type=CausalSourceType.PRICE_PATTERN,
                 causal_entity_id=sym,
-                raw_features={"momentum_score": score, "percentile": pctile},
+                raw_features={"momentum_score": score, "raw_return_12_1": raw_return, "trend_consistency": consistency, "percentile": pctile},
             ))
         return signals

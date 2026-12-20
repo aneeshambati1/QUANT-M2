@@ -3,6 +3,7 @@ import pytest
 import warnings
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 from quant_next.accounting.tax_aware_pnl import TaxAwarePnLComputer
 from quant_next.execution.tax_wiring import FillTaxWire
@@ -80,12 +81,34 @@ class TestNoActiveShimInProduction:
     def test_live_loop_uses_canonical_path(self):
         """live_loop.py imports TaxAwarePnLComputer, not IndianTaxEngine."""
         import quant_next.intelligence.live_loop as ll
-        source = open(ll.__file__).read()
+        source = Path(ll.__file__).read_text(encoding="utf-8")
         assert "TaxAwarePnLComputer" in source
         assert "IndianTaxEngine" not in source
 
     def test_backtest_runner_no_indian_tax_engine_import(self):
         """backtest_runner.py does not import IndianTaxEngine."""
         import quant_next.evaluation.backtest_runner as br
-        source = open(br.__file__).read()
+        source = Path(br.__file__).read_text(encoding="utf-8")
         assert "IndianTaxEngine" not in source
+
+
+    def test_backtest_tax_uses_transfer_date_schedule(self):
+        """Tax rates switch on the statutory transfer date."""
+        from quant_next.evaluation.backtest_runner import BacktestRunner
+
+        runner = BacktestRunner(adapter=None)  # type: ignore
+        # Before 23-Jul-2024: s.111A rate 15%; on/after: 20%.
+        assert runner._tax_on_close(
+            date(2024, 6, 1), date(2024, 6, 15), 1000.0
+        ) == pytest.approx(150.0)
+        assert runner._tax_on_close(
+            date(2024, 7, 22), date(2024, 7, 23), 1000.0
+        ) == pytest.approx(200.0)
+        # Calendar-month holding rule: anniversary + one day remains STCG;
+        # anniversary + two days qualifies as LTCG (rate depends on transfer date).
+        assert runner._tax_on_close(
+            date(2023, 7, 21), date(2024, 7, 22), 2000.0
+        ) == pytest.approx(300.0)
+        assert runner._tax_on_close(
+            date(2023, 7, 21), date(2024, 7, 23), 2000.0
+        ) == pytest.approx(250.0)

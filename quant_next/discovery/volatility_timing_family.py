@@ -19,7 +19,8 @@ from uuid import UUID, uuid4
 import math
 import logging
 
-from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength
+from quant_next.discovery.price_series import ordered_asof_prices
+from quant_next.discovery.base import DiscoveryFamily, DiscoverySignal, SignalStrength, resolve_instrument_uuid, deterministic_signal_id
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismHorizon, DataRequirement, FailureCondition,
 )
@@ -68,6 +69,8 @@ class VolatilityTimingFamily(DiscoveryFamily):
             sizing_approach="Reduced size vs directional families; vol-of-vol uncertainty",
             execution_requirements="Limit orders essential; wide spreads during transition",
             validation_plan="Walk-forward vs ZCB; measure hit rate of compression→expansion",
+            baseline_comparison=("Cash, unconditional volatility exposure, and "
+                                 "simple rolling-volatility threshold baselines."),
         )
 
     def scan(self, market_data: Dict[str, Any],
@@ -77,9 +80,9 @@ class VolatilityTimingFamily(DiscoveryFamily):
         universe = market_data.get("universe", set())
 
         signals: List[DiscoverySignal] = []
-        for sym in universe:
+        for sym in sorted(universe):
             series = adj_prices.get(sym, [])
-            avail = [(d, p) for d, p in series if d <= as_of]
+            avail = ordered_asof_prices(series, as_of=as_of)
             if len(avail) < self.MIN_VALID_OBS:
                 continue
 
@@ -99,12 +102,17 @@ class VolatilityTimingFamily(DiscoveryFamily):
                 continue
 
             ratio = short_vol / long_vol
+            instrument_uuid = resolve_instrument_uuid(market_data, sym)
+            if instrument_uuid is None:
+                if ratio < self.COMPRESSION_RATIO_THRESHOLD or ratio > self.EXPANSION_RATIO_THRESHOLD:
+                    logger.warning("Skipping %s volatility signal: no canonical PIT instrument ID", sym)
+                continue
 
             if ratio < self.COMPRESSION_RATIO_THRESHOLD:
                 strength = SignalStrength.STRONG if ratio < self.STRONG_COMPRESSION else SignalStrength.MODERATE
                 signals.append(DiscoverySignal(
-                    signal_id=uuid4(),
-                    security_id=UUID(int=hash(sym) % (2**128)),
+                    signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, "compression"),
+                    security_id=instrument_uuid,
                     family_name=self.family_name,
                     signal_date=as_of,
                     signal_strength=strength,
@@ -112,8 +120,8 @@ class VolatilityTimingFamily(DiscoveryFamily):
                     supporting_evidence=[f"short_vol={short_vol:.4f}", f"long_vol={long_vol:.4f}"],
                     contradicting_evidence=["Compression may persist indefinitely"],
                     bear_case="No catalyst; compression continues without breakout",
-                    estimated_edge=Decimal(str(round((1.0 - ratio) * long_vol, 6))),
-                    confidence_score=max(0.0, min(1.0, 1.0 - ratio)),
+                    estimated_edge=None,
+                    confidence_score=None,
                     expected_horizon=MechanismHorizon.SHORT_TERM,
                     causal_source_type=CausalSourceType.PRICE_PATTERN,
                     causal_entity_id=sym,
@@ -122,8 +130,8 @@ class VolatilityTimingFamily(DiscoveryFamily):
                 ))
             elif ratio > self.EXPANSION_RATIO_THRESHOLD:
                 signals.append(DiscoverySignal(
-                    signal_id=uuid4(),
-                    security_id=UUID(int=hash(sym) % (2**128)),
+                    signal_id=deterministic_signal_id(self.family_name, instrument_uuid, as_of, "expansion"),
+                    security_id=instrument_uuid,
                     family_name=self.family_name,
                     signal_date=as_of,
                     signal_strength=SignalStrength.MODERATE,
@@ -131,8 +139,8 @@ class VolatilityTimingFamily(DiscoveryFamily):
                     supporting_evidence=[f"short_vol={short_vol:.4f}", f"long_vol={long_vol:.4f}"],
                     contradicting_evidence=["Expansion may continue if structural"],
                     bear_case="Vol stays elevated; position suffers continued turbulence",
-                    estimated_edge=Decimal(str(round((ratio - 1.0) * long_vol * 0.3, 6))),
-                    confidence_score=max(0.0, min(1.0, (ratio - 1.0) / 2.0)),
+                    estimated_edge=None,
+                    confidence_score=None,
                     expected_horizon=MechanismHorizon.SHORT_TERM,
                     causal_source_type=CausalSourceType.PRICE_PATTERN,
                     causal_entity_id=sym,

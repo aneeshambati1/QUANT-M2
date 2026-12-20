@@ -37,6 +37,14 @@ logger = logging.getLogger(__name__)
 # applicable surcharge rate and any verified statutory cost explicitly.
 RATE_CHANGE_DATE = date(2024, 7, 23)
 
+
+def _require_finite_decimal(name: str, value: Decimal, *, non_negative: bool = False) -> None:
+    if not isinstance(value, Decimal) or not value.is_finite():
+        raise ValueError(f"{name} must be a finite Decimal")
+    if non_negative and value < 0:
+        raise ValueError(f"{name} must be non-negative")
+
+
 STCG_RATE_OLD = Decimal('0.15')
 STCG_RATE_NEW = Decimal('0.20')
 LTCG_RATE_OLD = Decimal('0.10')
@@ -68,8 +76,11 @@ def grandfathered_cost_of_acquisition(actual_cost: Decimal,
     Returns actual_cost unchanged when FMV is not supplied. Never reduces cost
     below the actual cost, and never above the sale consideration via (b).
     """
+    _require_finite_decimal("actual_cost", actual_cost, non_negative=True)
+    _require_finite_decimal("sale_consideration", sale_consideration, non_negative=True)
     if fmv_31jan2018 is None:
         return actual_cost
+    _require_finite_decimal("fmv_31jan2018", fmv_31jan2018, non_negative=True)
     return max(actual_cost, min(fmv_31jan2018, sale_consideration))
 
 
@@ -156,19 +167,39 @@ class TaxCalculator:
                 long-term disposals. The caller must supply a cost already
                 verified for split/bonus basis; this module does not derive FMV.
         """
-        if surcharge_rate < 0:
-            raise ExecutionError(f"surcharge_rate cannot be negative, got {surcharge_rate}")
+        try:
+            _require_finite_decimal("surcharge_rate", surcharge_rate, non_negative=True)
+        except ValueError as exc:
+            raise ExecutionError(str(exc)) from exc
+        if tax_lot_ledger is None or loss_pool_manager is None:
+            raise ExecutionError("tax lot ledger and loss pool manager are required")
+        overrides = dict(statutory_cost_overrides or {})
+        for disposal_id, amount in overrides.items():
+            if not isinstance(disposal_id, UUID):
+                raise ExecutionError("statutory cost override keys must be disposal UUIDs")
+            try:
+                _require_finite_decimal(
+                    "statutory cost override", amount, non_negative=True
+                )
+            except ValueError as exc:
+                raise ExecutionError(str(exc)) from exc
         self.ledger = tax_lot_ledger
         self.loss_pools = loss_pool_manager
         self.surcharge_rate = min(surcharge_rate, SURCHARGE_CAP_RATE)
-        self.statutory_cost_overrides = dict(statutory_cost_overrides or {})
+        self.statutory_cost_overrides = overrides
         self._finalized_years: set = set()
 
     def set_statutory_cost_override(self, disposal_id: UUID,
                                     statutory_cost: Decimal) -> None:
         """Register a verified s.112A(6) cost of acquisition for one disposal."""
-        if statutory_cost < 0:
-            raise ExecutionError(f"statutory cost cannot be negative, got {statutory_cost}")
+        if not isinstance(disposal_id, UUID):
+            raise ExecutionError("disposal_id must be a UUID")
+        try:
+            _require_finite_decimal(
+                "statutory cost", statutory_cost, non_negative=True
+            )
+        except ValueError as exc:
+            raise ExecutionError(str(exc)) from exc
         self.statutory_cost_overrides[disposal_id] = statutory_cost
 
     def _gain_for(self, d: Disposal) -> Decimal:

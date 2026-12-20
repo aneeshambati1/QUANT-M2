@@ -1,6 +1,6 @@
 """Unit tests for FeedbackIntelligence outcome attribution."""
 import pytest
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
 from quant_next.research.feedback_intelligence import (
@@ -16,11 +16,12 @@ AS_OF = date(2024, 12, 31)
 def _make_record(family="momentum", outcome=OpportunityOutcome.TRADED, ret="0.05"):
     return OpportunityRecord(
         opportunity_id=uuid4(), security_id=uuid4(), mechanism_spec_id=uuid4(),
-        family=family, discovered_at=__import__("datetime").datetime.utcnow(),
+        family=family, discovered_at=datetime(2024, 12, 1, 12, tzinfo=timezone.utc),
         discovery_date=AS_OF - timedelta(days=30), thesis="test",
         supporting_evidence=[], contradicting_evidence=[], bear_case="risk",
         expected_horizon=MechanismHorizon.SHORT_TERM, estimated_capacity=Decimal("100000"),
-        outcome=outcome, actual_return=Decimal(ret), actual_hold_days=20,
+        outcome=outcome, outcome_date=AS_OF,
+        actual_return=Decimal(ret), actual_hold_days=20,
     )
 
 class TestFeedbackBasics:

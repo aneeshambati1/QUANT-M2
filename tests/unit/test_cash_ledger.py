@@ -4,7 +4,9 @@ import pytest
 from datetime import date
 from decimal import Decimal
 
-from quant_next.accounting.cash_ledger import CashLedger, CashTransactionType
+from quant_next.accounting.cash_ledger import (
+    CashLedger, CashTransactionType, CashTransaction, CashRestrictionEvent,
+)
 from quant_next.core.exceptions import InsufficientFundsError
 
 
@@ -268,6 +270,22 @@ class TestCashLedgerAsOf:
         assert pos.unsettled_payables == Decimal('0')
         assert pos.unsettled_receivables == Decimal('0')
 
+    def test_future_transaction_is_invisible_before_trade_date(self):
+        ledger = CashLedger(initial_balance=Decimal("100000"))
+        ledger.record_sale_proceeds(
+            amount=Decimal("50000"),
+            transaction_date=date(2020, 1, 5),
+            settlement_date=date(2020, 1, 7),
+        )
+
+        before_trade = ledger.get_position(as_of=date(2020, 1, 4))
+        assert before_trade.settled_cash == Decimal("100000")
+        assert before_trade.unsettled_receivables == Decimal("0")
+        assert before_trade.unsettled_payables == Decimal("0")
+
+        trade_date = ledger.get_position(as_of=date(2020, 1, 5))
+        assert trade_date.unsettled_receivables == Decimal("50000")
+
     def test_per_call_date_does_not_mutate_persistent_date(self):
         """A per-call as_of leaves the persistent clock untouched."""
         self.ledger.set_as_of(date(2020, 1, 2))
@@ -371,3 +389,110 @@ class TestCashLedgerReturnedTransactions:
             assert txn.running_balance == expected
             assert self.ledger.get_transactions()[-1] is txn
         assert self.ledger.validate_invariants() == []
+
+
+def test_cash_ledger_rejects_non_finite_initial_and_transaction_amounts():
+    with pytest.raises(ValueError, match="initial_balance must be a finite non-negative Decimal"):
+        CashLedger(initial_balance=Decimal("NaN"))
+    with pytest.raises(ValueError, match="initial_balance must be a finite non-negative Decimal"):
+        CashLedger(initial_balance=Decimal("Infinity"))
+
+    ledger = CashLedger()
+    with pytest.raises(ValueError, match="positive finite Decimal"):
+        ledger.deposit(Decimal("NaN"), date(2024, 1, 1), date(2024, 1, 1))
+    with pytest.raises(ValueError, match="positive finite Decimal"):
+        ledger.record_purchase(Decimal("Infinity"), date(2024, 1, 1), date(2024, 1, 2))
+    assert ledger.get_transactions() == []
+
+
+def test_cash_transaction_and_restriction_records_validate_types():
+    with pytest.raises(ValueError, match="finite non-zero Decimal"):
+        CashTransaction(
+            transaction_id=__import__("uuid").uuid4(),
+            transaction_type=CashTransactionType.DEPOSIT,
+            amount=Decimal("NaN"),
+            transaction_date=date(2024, 1, 1),
+            settlement_date=date(2024, 1, 1),
+            description="invalid",
+        )
+    with pytest.raises(TypeError, match="transaction dates"):
+        CashTransaction(
+            transaction_id=__import__("uuid").uuid4(),
+            transaction_type=CashTransactionType.DEPOSIT,
+            amount=Decimal("10"),
+            transaction_date="2024-01-01",
+            settlement_date=date(2024, 1, 1),
+            description="invalid",
+        )
+    with pytest.raises(ValueError, match="restricted_cash must be a finite non-negative Decimal"):
+        CashRestrictionEvent(date(2024, 1, 1), Decimal("Infinity"))
+
+
+def test_cash_position_is_an_immutable_snapshot():
+    ledger = CashLedger(initial_balance=Decimal("1000"), as_of=date(2024, 1, 2))
+    snapshot = ledger.get_position()
+    with pytest.raises(AttributeError):
+        snapshot.settled_cash = Decimal("999999")
+    assert ledger.get_position().settled_cash == Decimal("1000")
+
+
+def test_cash_ledger_rejects_non_finite_buying_power_and_reconciliation_values():
+    ledger = CashLedger(initial_balance=Decimal("1000"), as_of=date(2024, 1, 2))
+    with pytest.raises(ValueError, match="reserve_pct must be a finite Decimal"):
+        ledger.get_buying_power(Decimal("NaN"))
+    with pytest.raises(ValueError, match="reserve_pct must be a finite Decimal"):
+        ledger.get_buying_power(Decimal("Infinity"))
+    with pytest.raises(ValueError, match="expected_balance must be a finite Decimal"):
+        ledger.reconcile(Decimal("NaN"), date(2024, 1, 2))
+    with pytest.raises(TypeError, match="as_of must be a datetime.date"):
+        ledger.reconcile(Decimal("1000"), "2024-01-02")
+    with pytest.raises(ValueError, match="end_date cannot precede start_date"):
+        ledger.get_transactions(date(2024, 2, 1), date(2024, 1, 1))
+
+def test_point_in_time_cash_query_does_not_inflate_current_withdrawal_capacity():
+    from datetime import timedelta
+
+    today = date(2026, 12, 17)
+    ledger = CashLedger(initial_balance=Decimal("1000"), as_of=today)
+    ledger.deposit(
+        Decimal("1000"),
+        transaction_date=today + timedelta(days=1),
+        settlement_date=today + timedelta(days=1),
+        reference_id="future-deposit",
+    )
+
+    assert ledger.get_position(today + timedelta(days=1)).settled_cash == Decimal("2000")
+    # The future projection is read-only. It must not make tomorrow's deposit
+    # spendable for a withdrawal dated today.
+    with pytest.raises(InsufficientFundsError):
+        ledger.withdraw(
+            Decimal("1500"),
+            transaction_date=today,
+            settlement_date=today,
+            reference_id="must-not-spend-future-cash",
+        )
+    assert ledger.get_position(today).settled_cash == Decimal("1000")
+
+
+def test_historical_cash_query_does_not_reduce_current_withdrawal_capacity():
+    today = date(2026, 12, 17)
+    ledger = CashLedger(initial_balance=Decimal("1000"), as_of=today)
+    ledger.deposit(
+        Decimal("500"),
+        transaction_date=today,
+        settlement_date=today,
+        reference_id="today-deposit",
+    )
+
+    historical = ledger.get_position(date(2026, 12, 16))
+    assert historical.settled_cash == Decimal("1000")
+    # The deposit's transaction date is after the historical cutoff, so it
+    # must not leak into even the unsettled receivable projection.
+    assert historical.unsettled_receivables == Decimal("0")
+    ledger.withdraw(
+        Decimal("1200"),
+        transaction_date=today,
+        settlement_date=today,
+        reference_id="today-withdrawal",
+    )
+    assert ledger.get_position(today).settled_cash == Decimal("300")

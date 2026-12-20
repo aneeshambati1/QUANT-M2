@@ -86,10 +86,48 @@ class CorporateActionEvent:
     cash_amount_per_share: Decimal = Decimal("0")
     description: str = ""
     provenance: Optional[DataProvenance] = None
+
+    def __post_init__(self) -> None:
+        if type(self.ex_date) is not date:
+            raise TypeError("corporate-action ex_date must be a datetime.date")
+        if self.record_date is not None and type(self.record_date) is not date:
+            raise TypeError("corporate-action record_date must be a datetime.date or None")
+        if self.record_date is not None and self.record_date < self.ex_date:
+            raise ValueError("corporate-action record_date must be on or after ex_date")
+        if self.announcement_date is not None and type(self.announcement_date) is not date:
+            raise TypeError("corporate-action announcement_date must be a datetime.date or None")
+        if (
+            isinstance(self.ratio_numerator, bool)
+            or not isinstance(self.ratio_numerator, int)
+            or isinstance(self.ratio_denominator, bool)
+            or not isinstance(self.ratio_denominator, int)
+            or self.ratio_numerator <= 0
+            or self.ratio_denominator <= 0
+        ):
+            raise ValueError("corporate-action ratios must be positive integers")
+        if (
+            not isinstance(self.cash_amount_per_share, Decimal)
+            or not self.cash_amount_per_share.is_finite()
+            or self.cash_amount_per_share < 0
+        ):
+            raise ValueError("cash_amount_per_share must be a non-negative finite Decimal")
+
     @property
     def price_adjustment_factor(self) -> Decimal:
-        if self.action_type in ("SPLIT", "BONUS"):
-            return Decimal(self.ratio_numerator) / Decimal(self.ratio_denominator)
+        """Historical-price multiplier for a corporate action.
+
+        Split ratios are expressed as new shares per old share (2:1 is 2/1),
+        so historical prices move by the reciprocal. Bonus ratios are bonus
+        shares per existing share (1:1 halves the old price).
+        """
+        if self.action_type == "SPLIT":
+            return Decimal(self.ratio_denominator) / Decimal(self.ratio_numerator)
+        if self.action_type == "BONUS":
+            # numerator/denominator is bonus shares granted per existing share.
+            # Price is diluted by the total post-bonus share count.
+            return Decimal(self.ratio_denominator) / Decimal(
+                self.ratio_numerator + self.ratio_denominator
+            )
         return Decimal("1")
 
 @dataclass(frozen=True)

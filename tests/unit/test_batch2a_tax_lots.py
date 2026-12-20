@@ -529,11 +529,20 @@ class TestPersistenceBoundary:
 
         fresh = TaxLotLedger()
         fresh.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+        with pytest.raises(TaxLotError, match="unique existing tax lots"):
+            fresh.restore_bonus_action_references(snap)
+        assert not fresh.has_acquisition_reference("b1")
+
+        # Restore the complete tax-lot state before restoring its dedup references.
+        fresh._lots = dict(ledger._lots)
+        fresh._acquisition_history = list(ledger._acquisition_history)
+        fresh._fifo_counters = dict(ledger._fifo_counters)
         n = fresh.restore_bonus_action_references(snap)
         assert n == 1
         assert fresh.has_acquisition_reference("b1")
         b2 = fresh.create_bonus_lots(sec, date(2024, 6, 15), 1, 1, reference_id="b1")
-        assert len(fresh.get_lots_for_security(sec, include_disposed=True)) == 1
+        assert len(b2) == 1
+        assert len(fresh.get_lots_for_security(sec, include_disposed=True)) == 2
 
     def test_in_process_only_documented(self):
         ledger = TaxLotLedger()
@@ -542,3 +551,189 @@ class TestPersistenceBoundary:
         ledger.adjust_for_split(sec, 2, 1, action_id="s1")
         assert ledger.applied_corporate_actions() is not None
         assert ledger.bonus_action_references() is not None
+
+
+def test_restore_split_snapshot_rejects_boolean_integer_coercion():
+    fresh = TaxLotLedger()
+    with pytest.raises(TaxLotError, match="ratios and lots_adjusted must be integers"):
+        fresh.restore_applied_corporate_actions({
+            "bad-split": {
+                "security_id": str(uuid4()),
+                "ratio_numerator": True,
+                "ratio_denominator": 2,
+                "lots_adjusted": 1,
+            }
+        })
+    assert fresh.applied_corporate_actions() == {}
+
+
+def test_restore_demerger_snapshot_rejects_truthy_string_boolean():
+    fresh = TaxLotLedger()
+    source, child, lot_id = uuid4(), uuid4(), uuid4()
+    with pytest.raises(TaxLotError, match="child_stt_paid must be a boolean"):
+        fresh.restore_demerger_action_references({
+            "bad-demerger": {
+                "source_security_id": str(source),
+                "target_security_id": str(child),
+                "effective_date": "2024-06-01",
+                "ratio_numerator": 1,
+                "ratio_denominator": 1,
+                "child_cost_allocation_pct": "0.25",
+                "child_acquisition_date": "2024-06-01",
+                "child_stt_paid": "false",
+                "eligible_lot_ids": [str(lot_id)],
+                "source_id": "official-circular",
+                "source_sha256": "a" * 64,
+                "child_lot_ids": [],
+            }
+        })
+    assert fresh.demerger_action_references() == {}
+
+
+def test_split_reference_restore_is_atomic_across_multiple_records():
+    ledger = TaxLotLedger()
+    valid = {
+        "valid-split": {
+            "security_id": str(uuid4()),
+            "ratio_numerator": 2,
+            "ratio_denominator": 1,
+            "lots_adjusted": 3,
+        },
+        "invalid-split": {
+            "security_id": str(uuid4()),
+            "ratio_numerator": True,
+            "ratio_denominator": 1,
+            "lots_adjusted": 1,
+        },
+    }
+    with pytest.raises(TaxLotError, match="must be integers"):
+        ledger.restore_applied_corporate_actions(valid)
+    assert ledger.applied_corporate_actions() == {}
+    assert ledger._durable_dedup_acknowledged is False
+
+
+def test_bonus_reference_restore_is_atomic_across_multiple_records():
+    original = TaxLotLedger()
+    sec = uuid4()
+    original.acquire(sec, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+    original.create_bonus_lots(sec, date(2024, 6, 1), 1, 1, reference_id="bonus-good")
+    good_record = original.bonus_action_references()["bonus-good"]
+    invalid_record = dict(good_record)
+    invalid_record["ratio_numerator"] = True
+
+    fresh = TaxLotLedger()
+    fresh._lots = dict(original._lots)
+    fresh._acquisition_history = list(original._acquisition_history)
+    fresh._fifo_counters = dict(original._fifo_counters)
+    with pytest.raises(TaxLotError, match="ratios must be positive integers"):
+        fresh.restore_bonus_action_references({
+            "bonus-good": good_record,
+            "bonus-bad": invalid_record,
+        })
+    assert fresh.bonus_action_references() == {}
+
+
+def test_demerger_reference_restore_is_atomic_across_multiple_records():
+    fresh = TaxLotLedger()
+    source, child = uuid4(), uuid4()
+    lot = fresh.acquire(source, date(2020, 1, 1), Decimal("100"), Decimal("10"))
+    valid_record = {
+        "source_security_id": str(source),
+        "target_security_id": str(child),
+        "effective_date": "2024-06-01",
+        "ratio_numerator": 1,
+        "ratio_denominator": 1,
+        "child_cost_allocation_pct": "0.25",
+        "child_acquisition_date": "2024-06-01",
+        "child_stt_paid": True,
+        "eligible_lot_ids": [str(lot.lot_id)],
+        "source_id": "official-circular",
+        "source_sha256": "b" * 64,
+        "child_lot_ids": [],
+    }
+    invalid_record = dict(valid_record)
+    invalid_record["child_stt_paid"] = "false"
+    with pytest.raises(TaxLotError, match="child_stt_paid must be a boolean"):
+        fresh.restore_demerger_action_references({
+            "demerger-good": valid_record,
+            "demerger-bad": invalid_record,
+        })
+    assert fresh.demerger_action_references() == {}
+    assert fresh._durable_dedup_acknowledged is False
+
+
+def test_split_api_rejects_boolean_ratios_and_non_string_action_ids():
+    ledger = TaxLotLedger()
+    security_id = uuid4()
+    ledger.acquire(security_id, date(2024, 1, 1), Decimal("100"), Decimal("10"))
+    with pytest.raises(TaxLotError, match="positive integers"):
+        ledger.adjust_for_split(security_id, True, 1, "split-bool")
+    with pytest.raises(TaxLotError, match="action_id must be a non-empty string"):
+        ledger.adjust_for_split(security_id, 2, 1, 123)
+    assert ledger.get_total_position(security_id) == Decimal("10")
+    assert ledger.applied_corporate_actions() == {}
+
+
+def test_split_transformation_is_atomic_when_any_lot_cannot_be_represented(monkeypatch):
+    import quant_next.accounting.tax_lots as tax_lots_module
+
+    ledger = TaxLotLedger()
+    security_id = uuid4()
+    first = ledger.acquire(
+        security_id, date(2024, 1, 1), Decimal("100"), Decimal("10")
+    )
+    second = ledger.acquire(
+        security_id, date(2024, 1, 2), Decimal("200"), Decimal("5")
+    )
+    original_replace = tax_lots_module.replace
+    calls = {"count": 0}
+
+    def fail_on_second_lot(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise ArithmeticError("synthetic precision failure")
+        return original_replace(*args, **kwargs)
+
+    monkeypatch.setattr(tax_lots_module, "replace", fail_on_second_lot)
+    with pytest.raises(TaxLotError, match="invalid financial state"):
+        ledger.adjust_for_split(security_id, 2, 1, "split-atomic")
+
+    monkeypatch.setattr(tax_lots_module, "replace", original_replace)
+    assert ledger._lots[first.lot_id].quantity == Decimal("10")
+    assert ledger._lots[second.lot_id].quantity == Decimal("5")
+    assert ledger.applied_corporate_actions() == {}
+
+
+def test_bonus_lot_creation_is_atomic_when_a_later_generated_lot_fails(monkeypatch):
+    import quant_next.accounting.tax_lots as tax_lots_module
+
+    ledger = TaxLotLedger()
+    security_id = uuid4()
+    first = ledger.acquire(
+        security_id, date(2020, 1, 1), Decimal("100"), Decimal("10")
+    )
+    second = ledger.acquire(
+        security_id, date(2020, 1, 2), Decimal("120"), Decimal("20")
+    )
+    before_lots = dict(ledger._lots)
+    before_history = list(ledger._acquisition_history)
+    before_fifo = dict(ledger._fifo_counters)
+    original_tax_lot = tax_lots_module.TaxLot
+    calls = {"count": 0}
+
+    def fail_on_second_bonus(**kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise ValueError("synthetic second-lot construction failure")
+        return original_tax_lot(**kwargs)
+
+    monkeypatch.setattr(tax_lots_module, "TaxLot", fail_on_second_bonus)
+    with pytest.raises(TaxLotError, match="bonus lot construction failed"):
+        ledger.create_bonus_lots(
+            security_id, date(2024, 6, 1), 1, 1, reference_id="bonus-atomic"
+        )
+
+    assert ledger._lots == before_lots
+    assert ledger._acquisition_history == before_history
+    assert ledger._fifo_counters == before_fifo
+    assert ledger.bonus_action_references() == {}

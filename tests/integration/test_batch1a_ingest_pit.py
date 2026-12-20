@@ -1,4 +1,4 @@
- """Batch 1A REAL DuckDB PIT-store integration (auto-skipped when duckdb absent)."""
+"""Batch 1A REAL DuckDB PIT-store integration (auto-skipped when duckdb absent)."""
 import pytest
 from datetime import date, datetime, timezone
 duckdb=pytest.importorskip("duckdb")
@@ -10,6 +10,14 @@ from quant_next.truth.identity_resolver import PITIdentityResolver
 LEG=("SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN\n"
      "RELIANCE,EQ,2500,2550,2480,2540,2538,2495,1000000,2500000000,01-JAN-2024,5000,INE002A01018\n")
 WRONG=LEG.replace("01-JAN-2024","15-JAN-2024")
+NSE_UDIFF_HEADER = (
+    "TradDt,TckrSymb,SctySrs,ISIN,OpnPric,HghPric,LwPric,ClsPric,"
+    "LastPric,PrvsClsgPric,TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd,DlvryQty,DlvryPct\n"
+)
+NSE_UDIFF_ROW = (
+    "2024-01-01,TEST,EQ,INE117A01022,10,11,9,10,10,9,1000,10000,10,500,50\n"
+)
+
 D=lambda s: datetime.fromisoformat(s).replace(tzinfo=timezone.utc)
 @pytest.fixture
 def store(tmp_path):
@@ -52,3 +60,49 @@ class TestIngestToPIT:
         f=tmp_path/"PR010124.csv"; f.write_text(LEG)
         _engine(tmp_path,store).ingest_file(f,date(2024,1,1)); store.export_parquet()
         assert (store.parquet_dir/"eod_ohlcv_raw.parquet").exists()
+
+
+def test_nse_udiff_missing_trading_date_is_quarantined(tmp_path, store):
+    path = tmp_path / "udiff-missing-date.csv"
+    row = NSE_UDIFF_ROW.replace("2024-01-01", "")
+    path.write_text(NSE_UDIFF_HEADER + row, encoding="utf-8")
+
+    result = _engine(tmp_path, store).ingest_file(path, date(2024, 1, 1))
+
+    assert result.quarantined
+    assert result.date_mismatch
+    assert result.internal_date is None
+    assert result.rows_persisted == 0
+    assert result.parse_errors == 1
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_eod_ohlcv_raw WHERE exchange='NSE'"
+    ).fetchone()[0] == 0
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_data_quality_issues WHERE category='invalid_internal_date'"
+    ).fetchone()[0] == 1
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_data_quality_issues WHERE category='date_integrity_failure'"
+    ).fetchone()[0] == 1
+
+
+def test_nse_udiff_mixed_trading_dates_quarantine_entire_file(tmp_path, store):
+    path = tmp_path / "udiff-mixed-date.csv"
+    second = NSE_UDIFF_ROW.replace("2024-01-01", "2024-01-02").replace("TEST", "TEST2")
+    path.write_text(NSE_UDIFF_HEADER + NSE_UDIFF_ROW + second, encoding="utf-8")
+
+    result = _engine(tmp_path, store).ingest_file(path, date(2024, 1, 1))
+
+    assert result.quarantined
+    assert result.date_mismatch
+    assert result.internal_date is None
+    assert result.observations == 2
+    assert result.rows_persisted == 0
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_eod_ohlcv_raw WHERE exchange='NSE'"
+    ).fetchone()[0] == 0
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_data_quality_issues WHERE category='mixed_internal_dates'"
+    ).fetchone()[0] == 1
+    assert store.con.execute(
+        "SELECT COUNT(*) FROM fact_data_quality_issues WHERE category='date_integrity_failure'"
+    ).fetchone()[0] == 1

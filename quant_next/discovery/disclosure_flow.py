@@ -28,7 +28,7 @@ import numpy as np
 import logging
 
 from quant_next.discovery.base import (
-    DiscoveryFamily, DiscoverySignal, SignalStrength
+    DiscoveryFamily, DiscoverySignal, SignalStrength, deterministic_signal_id,
 )
 from quant_next.research.mechanism_spec import (
     MechanismSpec, MechanismStatus, MechanismHorizon,
@@ -350,7 +350,7 @@ class DisclosureFlowFamily(DiscoveryFamily):
                 contradicting.append(f"Weak cash conversion: OCF/EBITDA={es.ocf_to_ebitda:.2f}")
             
             signal = DiscoverySignal(
-                signal_id=uuid4(),
+                signal_id=deterministic_signal_id(self.family_name, es.security_id, es.filing_date.date(), f"earnings:{es.report_period}:{es.raw_filing_ref}"),
                 security_id=es.security_id,
                 family_name=self.family_name,
                 signal_date=es.filing_date.date(),
@@ -370,13 +370,8 @@ class DisclosureFlowFamily(DiscoveryFamily):
                     "Next quarter could revert if this was a one-off. "
                     "Institutional digestion may already be complete."
                 ),
-                estimated_edge=Decimal(str(es.pat_surprise_pct / 100 * 0.3))
-                    if es.pat_surprise_pct else None,
-                confidence_score=min(1.0, (
-                    (abs(es.pat_surprise_pct or 0) / 50.0) * 0.4 +
-                    (min(es.margin_change_bps, 500) / 500.0) * 0.3 +
-                    (min((es.ocf_to_ebitda or 0.5), 1.0)) * 0.3
-                )) if es.pat_surprise_pct else 0.3,
+                estimated_edge=None,
+                confidence_score=None,
                 expected_horizon=MechanismHorizon.MEDIUM_TERM,
                 executability_notes="Enter next-tradable open via limit-at-touch or VWAP",
                 circuit_risk=circuits.get(es.security_id, False),
@@ -445,7 +440,7 @@ class DisclosureFlowFamily(DiscoveryFamily):
                 strength = SignalStrength.WEAK
             
             signal = DiscoverySignal(
-                signal_id=uuid4(),
+                signal_id=deterministic_signal_id(self.family_name, ow.security_id, ow.filing_date.date(), f"order_win:{ow.raw_filing_ref}"),
                 security_id=ow.security_id,
                 family_name=self.family_name,
                 signal_date=ow.filing_date.date(),
@@ -469,8 +464,8 @@ class DisclosureFlowFamily(DiscoveryFamily):
                     "Margin profile unknown — could be low-margin EPC. "
                     "Revenue recognition may span multiple quarters."
                 ),
-                estimated_edge=Decimal(str(min(ow.order_to_revenue_ratio * 0.2, 0.15))),
-                confidence_score=min(1.0, ow.order_to_revenue_ratio * 2),
+                estimated_edge=None,
+                confidence_score=None,
                 expected_horizon=MechanismHorizon.MEDIUM_TERM,
                 executability_notes="Enter next-tradable open; avoid if gap > 5%",
                 circuit_risk=False,

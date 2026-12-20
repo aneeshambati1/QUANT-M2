@@ -126,8 +126,8 @@ class TestRiskInvariants:
                 if side == OrderSide.BUY:
                     assert not auth.authorized, \
                         f"Buy order passed during halt! qty={qty}"
-                # Note: Sells might be allowed even during halt depending on implementation
-                # This test focuses on buys which MUST be blocked
+                else:
+                    assert auth.authorized, f"Risk-reducing sell was blocked during halt! qty={qty}"
     
     def test_no_silent_limit_changes(self):
         """Limits cannot be changed silently at runtime."""

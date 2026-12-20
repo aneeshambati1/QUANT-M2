@@ -43,3 +43,29 @@ class TestSnapshotValidation:
         with tempfile.TemporaryDirectory() as td:
             ss = StateSnapshotter(Path(td))
             assert ss.load_latest_valid() is None
+
+
+    def test_capture_rejects_non_finite_or_invalid_snapshot_values(self):
+        with tempfile.TemporaryDirectory() as td:
+            ss = StateSnapshotter(Path(td))
+            with pytest.raises(ValueError, match="finite Decimal"):
+                ss.capture(Decimal("NaN"), {}, Decimal("100"), 1)
+            with pytest.raises(ValueError, match="finite Decimal"):
+                ss.capture(Decimal("100"), {}, Decimal("Infinity"), 1)
+            with pytest.raises(ValueError, match="non-negative integer"):
+                ss.capture(Decimal("100"), {}, Decimal("100"), -1)
+            with pytest.raises(ValueError, match="non-finite or non-JSON"):
+                ss.capture(
+                    Decimal("100"), {"A": {"quantity": float("nan")}},
+                    Decimal("100"), 1,
+                )
+
+    def test_metadata_tampering_invalidates_snapshot_even_when_payload_checksum_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as td:
+            ss = StateSnapshotter(Path(td))
+            ss.capture(Decimal("100"), {}, Decimal("100"), 1)
+            path = list(Path(td).glob("snapshot_*.json"))[0]
+            record = __import__("json").loads(path.read_text())
+            record["metadata"]["journal_sequence"] = 999
+            path.write_text(__import__("json").dumps(record))
+            assert ss.load_latest_valid() is None

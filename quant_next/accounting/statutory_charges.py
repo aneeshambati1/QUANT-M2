@@ -1,15 +1,14 @@
-"""Versioned Indian equity market statutory charge schedule (Stage 2A).
+"""Legacy diagnostic charge estimates — NOT a source-verified legal schedule.
 
-Separates TRADING CHARGES from CAPITAL GAINS TAX. Each charge has an
-effective date and source reference.
+Separates trading charges from capital-gains tax, but its fixed/partial rate
+tables are historical estimates only. They are not a complete current,
+exchange-group-aware, effective-dated or contract-note-reconciled schedule.
 
-Sources:
-- NSE Circular NSE/CM/47498 (STT)
-- BSE Notice 20240723-27 (exchange charges)
-- SEBI Master Circular on Fees
-- Stamp Duty: Finance Act 2020
-- GST: CGST Act, 18% on brokerage + exchange charges
-- DP Charges: NSDL/CDSL tariff
+Do not use this module to attest statutory correctness or production costs.
+Use the provenance-bearing FeeSchedule and TaxPolicyRegistry only after the
+exact primary source documents are archived, hashed, reviewed and effective-
+dated. In particular, the legacy flat BSE charge cannot represent the
+group-specific BSE equity-segment notice effective 2027-01-01.
 """
 from datetime import date
 from decimal import Decimal

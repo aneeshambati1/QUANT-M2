@@ -42,9 +42,10 @@ class SignalAllocator:
     """Research-benchmark allocator with market-state awareness."""
 
     BASE_POSITION_WEIGHT = Decimal("0.05")
+    MAX_POSITION_WEIGHT = Decimal("0.05")
     STRONG_MULTIPLIER = Decimal("2.0")
     MAX_POSITIONS = 15
-    MAX_SECTOR_WEIGHT = Decimal("0.30")
+    MAX_SECTOR_WEIGHT = Decimal("0.25")
     MIN_CASH_RESERVE = Decimal("0.05")
     HIGH_VOL_CASH_RESERVE = Decimal("0.20")
     TRANSITIONAL_CASH_RESERVE = Decimal("0.10")
@@ -52,6 +53,15 @@ class SignalAllocator:
     def __init__(self, nav: Decimal, available_cash: Decimal,
                  existing_positions: Dict[UUID, Dict],
                  sector_map: Optional[Dict[str, str]] = None):
+        for name, value in (("nav", nav), ("available_cash", available_cash)):
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"{name} must be a finite Decimal")
+        if nav <= 0 or available_cash < 0:
+            raise ValueError("nav must be positive and available_cash cannot be negative")
+        if not isinstance(existing_positions, dict):
+            raise TypeError("existing_positions must be a dictionary")
+        if sector_map is not None and not isinstance(sector_map, dict):
+            raise TypeError("sector_map must be a dictionary or None")
         self.nav = nav
         self.available_cash = available_cash
         self.existing_positions = existing_positions
@@ -66,7 +76,13 @@ class SignalAllocator:
 
         prices = prices or {}
         cash_reserve = self._compute_cash_reserve(market_state)
-        deployable = self.nav * (Decimal("1") - cash_reserve)
+        # Existing cash is a hard funding ceiling; the regime reserve is a
+        # separate portfolio policy ceiling. Neither may be bypassed by a
+        # strong-signal multiplier.
+        deployable = min(
+            self.available_cash / self.nav,
+            Decimal("1") - cash_reserve,
+        )
 
         ranked = sorted(signals, key=lambda s: (
             0 if s.signal_strength == SignalStrength.STRONG else 1,
@@ -103,7 +119,10 @@ class SignalAllocator:
                 continue
 
             multiplier = self.STRONG_MULTIPLIER if sig.signal_strength == SignalStrength.STRONG else Decimal("1")
-            weight = self.BASE_POSITION_WEIGHT * multiplier
+            weight = min(
+                self.BASE_POSITION_WEIGHT * multiplier,
+                self.MAX_POSITION_WEIGHT,
+            )
 
             sector = self.sector_map.get(sym, "UNKNOWN")
             current_sector_w = sector_weights.get(sector, Decimal("0"))

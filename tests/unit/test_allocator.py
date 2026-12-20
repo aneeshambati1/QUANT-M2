@@ -44,7 +44,7 @@ class TestAllocationBasics:
         decisions = alloc.allocate([sig], prices={"A": Decimal("100")})
         buys = [d for d in decisions if d.action == "BUY"]
         assert len(buys) == 1
-        assert buys[0].target_weight == Decimal("0.10")
+        assert buys[0].target_weight == Decimal("0.05")
 
     def test_moderate_signal_gets_base_weight(self):
         sig = _make_signal("B", SignalStrength.MODERATE, conf=0.7)
@@ -83,6 +83,26 @@ class TestCashReserve:
         assert total_weight <= Decimal("0.95")
 
 
+class TestAvailableCashAndHardCaps:
+    def test_strong_signal_cannot_exceed_hard_single_name_limit(self):
+        sig = _make_signal("A", SignalStrength.STRONG)
+        alloc = SignalAllocator(nav=Decimal("1000000"), available_cash=Decimal("1000000"), existing_positions={})
+        decision = alloc.allocate([sig], prices={"A": Decimal("100")})[0]
+        assert decision.target_weight <= Decimal("0.05")
+
+    def test_deployment_is_capped_by_available_cash(self):
+        sigs = [_make_signal(f"C{i}", SignalStrength.STRONG) for i in range(10)]
+        alloc = SignalAllocator(nav=Decimal("1000000"), available_cash=Decimal("20000"), existing_positions={})
+        decisions = alloc.allocate(sigs, prices={f"C{i}": Decimal("100") for i in range(10)})
+        assert sum(d.target_weight for d in decisions if d.action == "BUY") <= Decimal("0.02")
+
+    def test_invalid_nav_or_cash_is_rejected(self):
+        with pytest.raises(ValueError):
+            SignalAllocator(nav=Decimal("0"), available_cash=Decimal("1"), existing_positions={})
+        with pytest.raises(ValueError):
+            SignalAllocator(nav=Decimal("1"), available_cash=Decimal("-1"), existing_positions={})
+
+
 class TestPositionAndSectorLimits:
     def test_max_positions_enforced(self):
         sigs = [_make_signal(f"S{i}") for i in range(25)]
@@ -100,7 +120,7 @@ class TestPositionAndSectorLimits:
         decisions = alloc.allocate(sigs, prices={f"S{i}": Decimal("100") for i in range(10)})
         tech_weight = sum(d.target_weight for d in decisions
                           if d.action == "BUY" and sectors.get(d.symbol) == "TECH")
-        assert tech_weight <= Decimal("0.30")
+        assert tech_weight <= Decimal("0.25")
 
 
 class TestDecisionStructure:

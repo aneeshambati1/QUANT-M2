@@ -13,6 +13,10 @@ Batch 2A corrections:
   position BEFORE any cash write. Registered as a CRITICAL handler.
 - Reconciliation validates recorded AMOUNTS and payloads against the
   fill event, not merely the existence of references.
+- Optional SQLite-backed EventStore history is replayed on attachment so
+  fresh cash/lot ledgers can be rebuilt from accepted fills.
+- Optional TaxAwarePnLComputer projection consumes existing Disposal
+  records; it never repeats the tax-lot disposal.
 """
 
 from datetime import date, datetime, timedelta
@@ -30,6 +34,7 @@ from quant_next.execution.accounting_guard import (
 )
 from quant_next.accounting.tax_lots import TaxLotLedger
 from quant_next.accounting.cash_ledger import CashLedger
+from quant_next.accounting.tax_aware_pnl import TaxAwarePnLComputer
 from quant_next.core.exceptions import ExecutionError, InsufficientFundsError
 
 logger = logging.getLogger(__name__)
@@ -54,19 +59,30 @@ class FillProcessor:
     def __init__(self, event_store: EventStore,
                 tax_lot_ledger: TaxLotLedger,
                 cash_ledger: CashLedger,
-                settlement_cycle: Optional[Callable[[date], int]] = None):
+                settlement_cycle: Optional[Callable[[date], int]] = None,
+                tax_aware_pnl: Optional[TaxAwarePnLComputer] = None,
+                symbol_resolver: Optional[Callable[[UUID], str]] = None):
+        if tax_aware_pnl is not None and tax_aware_pnl.ledger is not tax_lot_ledger:
+            raise ValueError("tax_aware_pnl must use the same TaxLotLedger as FillProcessor")
+        if tax_aware_pnl is not None and symbol_resolver is None:
+            raise ValueError("symbol_resolver is required when tax_aware_pnl is enabled")
+        if tax_aware_pnl is None and symbol_resolver is not None:
+            raise ValueError("symbol_resolver requires tax_aware_pnl")
         self.event_store = event_store
         self.tax_lots = tax_lot_ledger
         self.cash = cash_ledger
         self._cash_guard = CashAccountingGuard(cash_ledger)
         # Configurable so Batch 2B can substitute a real exchange calendar.
         self._settlement_cycle = settlement_cycle or self._default_settlement_cycle
-        
+        self.tax_aware_pnl = tax_aware_pnl
+        self._symbol_resolver = symbol_resolver
+        self._processed_fills: Set[Tuple[UUID, UUID]] = set()
         self.event_store.register_handler(
             EventType.FILL_RECEIVED, self._on_fill_received, critical=True
         )
-        
-        self._processed_fills: Set[Tuple[UUID, UUID]] = set()
+        for stored_event in self.event_store.replay():
+            if stored_event.event_type == EventType.FILL_RECEIVED:
+                self._on_fill_received(stored_event)
     
     @staticmethod
     def _default_settlement_cycle(trade_date: date) -> int:
@@ -187,7 +203,7 @@ class FillProcessor:
             )
         
         # D4: GROSS proceeds per unit + explicit disposal costs; trade date.
-        self.tax_lots.dispose(
+        disposals = self.tax_lots.dispose(
             security_id=event.security_id,
             disposal_date=trade_date,
             quantity=event.fill_quantity,
@@ -195,6 +211,15 @@ class FillProcessor:
             disposal_costs=event.fees,
             reference_id=disp_ref
         )
+        if self.tax_aware_pnl is not None:
+            symbol = self._symbol_resolver(event.security_id)
+            if not isinstance(symbol, str) or not symbol.strip():
+                raise ValueError("symbol_resolver returned an invalid security symbol")
+            self.tax_aware_pnl.record_accepted_disposals(
+                symbol=symbol, trade_date=trade_date,
+                quantity=event.fill_quantity, price_per_share=event.fill_price,
+                disposals=disposals, reference_id=disp_ref,
+            )
     
     def _calculate_settlement_date(self, trade_timestamp: datetime) -> date:
         """Settlement date from trade timestamp using configured cycle.
@@ -238,7 +263,40 @@ class FillProcessor:
             trade_date = ev.timestamp.date()
             settle = self._calculate_settlement_date(ev.timestamp)
             notional = ev.notional
-            
+
+            # Fee schedule detail is carried by the immutable fill event even
+            # though the cash ledger books one aggregate fee debit per fill.
+            metadata = ev.metadata or {}
+            breakdown = metadata.get("fee_breakdown")
+            if breakdown is not None:
+                try:
+                    declared_total = Decimal(str(breakdown["total"]))
+                    line_total = sum(
+                        (Decimal(str(line["amount"])) for line in breakdown["lines"]),
+                        Decimal("0"),
+                    )
+                    if declared_total != ev.fees:
+                        problems.append(
+                            f"Fill {fid}: fee breakdown total {declared_total} != event fees {ev.fees}"
+                        )
+                    if line_total != declared_total:
+                        problems.append(
+                            f"Fill {fid}: fee line sum {line_total} != breakdown total {declared_total}"
+                        )
+                    if metadata.get("fee_model") == "effective_dated_schedule":
+                        for required_key in ("schedule_id", "schedule_grade", "exchange", "trade_date"):
+                            if not breakdown.get(required_key):
+                                problems.append(
+                                    f"Fill {fid}: effective-dated fee breakdown missing {required_key}"
+                                )
+                        if breakdown.get("trade_date") != trade_date.isoformat():
+                            problems.append(
+                                f"Fill {fid}: fee schedule trade date "
+                                f"{breakdown.get('trade_date')} != fill date {trade_date}"
+                            )
+                except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                    problems.append(f"Fill {fid}: malformed fee breakdown metadata ({exc})")
+
             def check_cash(ref: str, signed_amount: Decimal,
                            t_date: date, s_date: date, label: str) -> None:
                 group = by_ref.get(ref, [])

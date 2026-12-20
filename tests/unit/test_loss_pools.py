@@ -187,3 +187,46 @@ class TestLossPoolManager:
         # Should pass validation
         errors = manager.validate_integrity()
         assert len(errors) == 0
+
+
+def test_duplicate_disposal_cannot_be_registered_as_two_loss_pool_entries():
+    manager = LossPoolManager()
+    disposal = manager and TestLossPoolManager()._create_loss_disposal(
+        Decimal("-5000"), HoldingPeriod.SHORT_TERM
+    )
+    manager.add_loss(disposal, assessment_year=2021)
+    with pytest.raises(ValueError, match="already been registered"):
+        manager.add_loss(disposal, assessment_year=2021)
+    assert sum(len(items) for items in manager._by_year.values()) == 1
+    assert len(manager._pools) == 1
+
+
+def test_loss_pool_rejects_non_finite_loss_and_gain_values():
+    manager = LossPoolManager()
+    disposal = TestLossPoolManager()._create_loss_disposal(
+        Decimal("-5000"), HoldingPeriod.SHORT_TERM
+    )
+    from dataclasses import replace
+    with pytest.raises(ValueError, match="finite Decimal"):
+        manager.add_loss(
+            replace(disposal, realized_gain_loss=Decimal("NaN")),
+            assessment_year=2021,
+        )
+    with pytest.raises(ValueError, match="finite non-negative Decimal"):
+        manager.utilize_loss(
+            Decimal("Infinity"), HoldingPeriod.SHORT_TERM, 2021
+        )
+    with pytest.raises(TypeError, match="gain_character"):
+        manager.utilize_loss(Decimal("100"), "short_term", 2021)
+
+
+def test_loss_pool_entry_source_disposal_ids_are_immutable():
+    manager = LossPoolManager()
+    disposal = TestLossPoolManager()._create_loss_disposal(
+        Decimal("-5000"), HoldingPeriod.SHORT_TERM
+    )
+    entry_id = manager.add_loss(disposal, assessment_year=2021)
+    entry = manager._pools[entry_id]
+    assert isinstance(entry.source_disposal_ids, tuple)
+    with pytest.raises(AttributeError):
+        entry.source_disposal_ids.append(uuid4())

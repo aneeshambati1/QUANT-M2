@@ -6,6 +6,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from quant_next.accounting.tax_calculator import TaxCalculator
+from quant_next.core.exceptions import ExecutionError
 from quant_next.accounting.tax_lots import TaxLotLedger
 from quant_next.accounting.loss_pools import LossPoolManager
 from quant_next.core.enums import HoldingPeriod
@@ -173,3 +174,31 @@ class TestTaxCalculator:
         assert 'estimated_stcg' in estimate
         assert 'estimated_total_tax' in estimate
         assert estimate['estimated_stcg'] == Decimal('2500')  # (150-100)*50
+
+
+def test_tax_calculator_rejects_non_finite_surcharge_and_grandfathering_costs():
+    ledger = TaxLotLedger()
+    pools = LossPoolManager()
+    with pytest.raises(ExecutionError, match="surcharge_rate must be a finite Decimal"):
+        TaxCalculator(ledger, pools, surcharge_rate=Decimal("NaN"))
+    with pytest.raises(ExecutionError, match="statutory cost override must be a finite Decimal"):
+        TaxCalculator(
+            ledger, pools,
+            statutory_cost_overrides={uuid4(): Decimal("Infinity")},
+        )
+    calculator = TaxCalculator(ledger, pools)
+    with pytest.raises(ExecutionError, match="statutory cost must be a finite Decimal"):
+        calculator.set_statutory_cost_override(uuid4(), Decimal("NaN"))
+
+
+def test_grandfathering_cost_function_rejects_non_finite_values():
+    from quant_next.accounting.tax_calculator import grandfathered_cost_of_acquisition
+
+    with pytest.raises(ValueError, match="actual_cost must be a finite Decimal"):
+        grandfathered_cost_of_acquisition(
+            Decimal("NaN"), Decimal("100"), Decimal("120")
+        )
+    with pytest.raises(ValueError, match="fmv_31jan2018 must be a finite Decimal"):
+        grandfathered_cost_of_acquisition(
+            Decimal("100"), Decimal("Infinity"), Decimal("120")
+        )

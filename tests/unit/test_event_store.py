@@ -1,13 +1,14 @@
 """Unit tests for event store."""
 
 import pytest
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
 from quant_next.execution.event_store import EventStore
 from quant_next.execution.events import (
-    OrderCreatedEvent, FillReceivedEvent, OrderCancelledEvent,
+    OrderCreatedEvent, OrderSubmittedEvent, FillReceivedEvent,
+    OrderCancelledEvent, OrderRejectedEvent,
     EventType, OrderSide, OrderType, OrderStatus
 )
 from quant_next.core.exceptions import DuplicateEventError, ExecutionError
@@ -172,33 +173,31 @@ class TestEventStore:
         assert exposure[security_id] == Decimal('200')
     
     def test_invalid_state_transition_rejected(self):
-        """Test that invalid state transitions are rejected."""
+        """Direct fill events cannot bypass the submitted-order gate."""
         store = EventStore()
         order_id = uuid4()
         security_id = uuid4()
-        
-        # Create and immediately try to fill (without submit)
+
         store.append(OrderCreatedEvent(
             event_id=uuid4(), event_type=EventType.ORDER_CREATED,
-            timestamp=datetime.utcnow(), order_id=order_id,
+            timestamp=datetime.now(timezone.utc), order_id=order_id,
             security_id=security_id, sequence_number=0,
             side=OrderSide.BUY, order_type=OrderType.MARKET,
-            quantity=Decimal('100')
+            quantity=Decimal("100"),
         ))
-        
-        # Try to fill without submitting - should work in this implementation
-        # but in production you might want stricter validation
+
         fill_event = FillReceivedEvent(
             event_id=uuid4(), event_type=EventType.FILL_RECEIVED,
-            timestamp=datetime.utcnow(), order_id=order_id,
+            timestamp=datetime.now(timezone.utc), order_id=order_id,
             security_id=security_id, sequence_number=0,
-            fill_quantity=Decimal('100'), fill_price=Decimal('50')
+            fill_quantity=Decimal("100"), fill_price=Decimal("50"),
         )
-        
-        # This should succeed since CREATED -> PARTIALLY_FILLED isn't explicitly blocked
-        # In stricter implementation, you'd require SUBMITTED first
-        store.append(fill_event)
-    
+        with pytest.raises(ExecutionError, match="before submission"):
+            store.append(fill_event)
+
+        assert len(store.get_all_events()) == 1
+        assert store.get_order_state(order_id).status == OrderStatus.CREATED
+
     def test_event_replay(self):
         """Test event replay functionality."""
         store = EventStore()
@@ -220,3 +219,94 @@ class TestEventStore:
         # Verify sequence ordering
         for i in range(len(events) - 1):
             assert events[i].sequence_number < events[i+1].sequence_number
+
+def test_event_store_rejects_submission_before_creation_and_duplicate_submission():
+    from quant_next.execution.events import OrderSubmittedEvent
+
+    store = EventStore()
+    order_id, security_id = uuid4(), uuid4()
+    created_at = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+    store.append(OrderCreatedEvent(
+        event_id=uuid4(),
+        event_type=EventType.ORDER_CREATED,
+        timestamp=created_at,
+        order_id=order_id,
+        security_id=security_id,
+        sequence_number=0,
+        side=OrderSide.BUY,
+        order_type=OrderType.LIMIT,
+        quantity=Decimal("1"),
+        price=Decimal("10"),
+    ))
+
+    with pytest.raises(ExecutionError, match="cannot precede order creation"):
+        store.append(OrderSubmittedEvent(
+            event_id=uuid4(),
+            event_type=EventType.ORDER_SUBMITTED,
+            timestamp=datetime(2026, 12, 17, 8, 59, tzinfo=timezone.utc),
+            order_id=order_id,
+            security_id=security_id,
+            sequence_number=0,
+        ))
+    assert store.get_order_state(order_id).status == OrderStatus.CREATED
+
+    store.append(OrderSubmittedEvent(
+        event_id=uuid4(),
+        event_type=EventType.ORDER_SUBMITTED,
+        timestamp=datetime(2026, 12, 17, 9, 1, tzinfo=timezone.utc),
+        order_id=order_id,
+        security_id=security_id,
+        sequence_number=0,
+    ))
+    with pytest.raises(ExecutionError, match="Cannot submit order"):
+        store.append(OrderSubmittedEvent(
+            event_id=uuid4(),
+            event_type=EventType.ORDER_SUBMITTED,
+            timestamp=datetime(2026, 12, 17, 9, 2, tzinfo=timezone.utc),
+            order_id=order_id,
+            security_id=security_id,
+            sequence_number=0,
+        ))
+    assert len(store.get_all_events()) == 2
+
+def test_terminal_order_cannot_be_cancelled_or_rejected_by_direct_event_append():
+    store = EventStore()
+    order_id = uuid4()
+    security_id = uuid4()
+    created_at = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)
+
+    store.append(OrderCreatedEvent(
+        event_id=uuid4(), event_type=EventType.ORDER_CREATED,
+        timestamp=created_at, order_id=order_id, security_id=security_id,
+        sequence_number=0, side=OrderSide.BUY, order_type=OrderType.MARKET,
+        quantity=Decimal("1"),
+    ))
+    store.append(OrderSubmittedEvent(
+        event_id=uuid4(), event_type=EventType.ORDER_SUBMITTED,
+        timestamp=created_at + timedelta(seconds=1), order_id=order_id,
+        security_id=security_id, sequence_number=0,
+    ))
+    store.append(FillReceivedEvent(
+        event_id=uuid4(), event_type=EventType.FILL_RECEIVED,
+        timestamp=created_at + timedelta(seconds=2), order_id=order_id,
+        security_id=security_id, sequence_number=0,
+        fill_quantity=Decimal("1"), fill_price=Decimal("10"),
+    ))
+
+    for event in (
+        OrderCancelledEvent(
+            event_id=uuid4(), event_type=EventType.ORDER_CANCELLED,
+            timestamp=created_at + timedelta(seconds=3), order_id=order_id,
+            security_id=security_id, sequence_number=0,
+        ),
+        OrderRejectedEvent(
+            event_id=uuid4(), event_type=EventType.ORDER_REJECTED,
+            timestamp=created_at + timedelta(seconds=3), order_id=order_id,
+            security_id=security_id, sequence_number=0,
+        ),
+    ):
+        with pytest.raises(ExecutionError):
+            store.append(event)
+
+    assert len(store.get_all_events()) == 3
+    assert store.get_order_state(order_id).status == OrderStatus.FILLED

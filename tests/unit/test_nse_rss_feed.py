@@ -1,6 +1,5 @@
-"""Unit tests for NSERSSFeedAdapter."""
-import pytest
-from datetime import datetime
+"""Tests for the explicitly research-only NSE RSS snapshot adapter."""
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from quant_next.market_data.nse_rss_feed import NSERSSFeedAdapter
@@ -52,24 +51,25 @@ class TestRSSParsing:
     def test_parse_valid_rss(self):
         feed = NSERSSFeedAdapter()
         feed.subscribe(["RELIANCE", "NIFTY"])
-        feed._last_poll = datetime(2024, 1, 1, 10, 0)
+        feed._last_poll = datetime.now(timezone.utc)
         count = feed._parse_rss(self.SAMPLE_RSS)
         assert count == 2
         snap = feed.get_snapshot("RELIANCE")
         assert snap is not None
         assert snap.last_price == Decimal("2500")
+        assert snap.as_of.tzinfo is timezone.utc
 
     def test_parse_filters_unsubscribed(self):
         feed = NSERSSFeedAdapter()
         feed.subscribe(["RELIANCE"])
-        feed._last_poll = datetime(2024, 1, 1, 10, 0)
+        feed._last_poll = datetime.now(timezone.utc)
         count = feed._parse_rss(self.SAMPLE_RSS)
         assert count == 1
         assert feed.get_snapshot("NIFTY 50") is None
 
     def test_parse_invalid_xml_no_crash(self):
         feed = NSERSSFeedAdapter()
-        feed._last_poll = datetime(2024, 1, 1)
+        feed._last_poll = datetime.now(timezone.utc)
         count = feed._parse_rss("not valid xml <<<>>>")
         assert count == 0
 
@@ -77,8 +77,17 @@ class TestRSSParsing:
         feed = NSERSSFeedAdapter()
         feed.subscribe(["RELIANCE"])
         received = []
-        feed.set_tick_callback(lambda t: received.append(t))
-        feed._last_poll = datetime(2024, 1, 1, 10, 0)
+        feed.set_tick_callback(lambda tick: received.append(tick))
+        feed._last_poll = datetime.now(timezone.utc)
         feed._parse_rss(self.SAMPLE_RSS)
         assert len(received) == 1
         assert received[0].symbol == "RELIANCE"
+        assert received[0].timestamp.tzinfo is timezone.utc
+
+    def test_poll_interval_must_be_positive(self):
+        try:
+            NSERSSFeedAdapter(poll_interval=0)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("poll interval must be positive")

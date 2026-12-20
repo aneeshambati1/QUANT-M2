@@ -88,3 +88,137 @@ class TestWFReportStructure:
             families=[MomentumFamily()], train_days=252, test_days=63)
         with pytest.raises(ValueError, match="Insufficient"):
             validator.run(prices, universe, short_dates)
+
+
+def test_walk_forward_uses_only_supplied_exchange_sessions():
+    # Weekends are deliberately absent: the validator must not synthesize
+    # calendar-day "sessions" between the supplied exchange sessions.
+    sessions = []
+    cursor = date(2026, 1, 1)
+    while len(sessions) < 30:
+        if cursor.weekday() < 5:
+            sessions.append(cursor)
+        cursor += timedelta(days=1)
+
+    class CapturingValidator(MultiFamilyWalkForwardValidator):
+        observed_windows = []
+
+        def _run_split(
+            self, families, adjusted_prices, universe, test_start, test_end,
+            initial_cash, instrument_ids, volumes, volatilities, all_dates,
+        ):
+            selected = [day for day in all_dates if test_start <= day <= test_end]
+            self.observed_windows.append(selected)
+            return self._empty_result()
+
+    validator = CapturingValidator(
+        families=[MomentumFamily()], train_days=10, test_days=5, step_days=5,
+    )
+    report = validator.run(
+        adjusted_prices={}, universe={"SYNTH"}, all_dates=sessions,
+    )
+
+    assert report.n_splits > 0
+    assert validator.observed_windows
+    for window in validator.observed_windows:
+        assert all(day in sessions for day in window)
+        assert all(day.weekday() < 5 for day in window)
+        assert len(window) == 5
+
+
+def test_walk_forward_does_not_convert_failed_split_into_zero_return(monkeypatch):
+    from quant_next.evaluation import multi_family_wf
+
+    validator = MultiFamilyWalkForwardValidator(
+        families=[MomentumFamily()], train_days=10, test_days=5, step_days=5,
+    )
+
+    def fail_simulation(*args, **kwargs):
+        raise ValueError("synthetic simulation failure")
+
+    monkeypatch.setattr(multi_family_wf.SimulationHarness, "run", fail_simulation)
+
+    start = date(2026, 2, 2)
+    with pytest.raises(RuntimeError, match="walk-forward split simulation failed"):
+        validator._run_split(
+            [MomentumFamily()],
+            {},
+            set(),
+            start,
+            start,
+            Decimal("1000000"),
+            {},
+            {},
+            {},
+            [start],
+        )
+
+
+@pytest.mark.parametrize(
+    "bad_dates, error, message",
+    [
+        ([date(2026, 1, 2), date(2026, 1, 1)], ValueError, "strictly increasing"),
+        ([date(2026, 1, 1), date(2026, 1, 1)], ValueError, "strictly increasing"),
+        ([date(2026, 1, 1), "2026-01-02"], TypeError, "datetime.date"),
+    ],
+)
+def test_walk_forward_rejects_invalid_exchange_session_calendar(bad_dates, error, message):
+    validator = MultiFamilyWalkForwardValidator(
+        families=[MomentumFamily()], train_days=1, test_days=1, step_days=1,
+    )
+    with pytest.raises(error, match=message):
+        validator.run(adjusted_prices={}, universe={"SYNTH"}, all_dates=bad_dates)
+
+def test_walk_forward_constructor_rejects_empty_or_duplicate_families():
+    with pytest.raises(ValueError, match="non-empty sequence"):
+        MultiFamilyWalkForwardValidator(families=[])
+    with pytest.raises(ValueError, match="names must be unique"):
+        MultiFamilyWalkForwardValidator(
+            families=[MomentumFamily(), MomentumFamily()]
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("train_days", 0),
+        ("train_days", True),
+        ("test_days", -1),
+        ("step_days", 0),
+        ("step_days", 1.5),
+    ],
+)
+def test_walk_forward_constructor_rejects_invalid_window_sizes(field, value):
+    kwargs = {field: value}
+    with pytest.raises(ValueError, match=f"{field} must be a positive integer"):
+        MultiFamilyWalkForwardValidator(
+            families=[MomentumFamily()],
+            **kwargs,
+        )
+
+
+def test_walk_forward_constructor_rejects_non_family_values():
+    with pytest.raises(TypeError, match="DiscoveryFamily"):
+        MultiFamilyWalkForwardValidator(families=[object()])
+
+def test_walk_forward_rejects_unknown_data_grade_and_malformed_universe():
+    validator = MultiFamilyWalkForwardValidator(families=[MomentumFamily()])
+    with pytest.raises(ValueError, match="data_type must be exactly"):
+        validator.run(
+            adjusted_prices={},
+            universe={"A"},
+            all_dates=[date(2026, 1, 1), date(2026, 1, 2)],
+            data_type="synthtic",
+        )
+    with pytest.raises(ValueError, match="non-empty set"):
+        validator.run(
+            adjusted_prices={},
+            universe=set(),
+            all_dates=[date(2026, 1, 1), date(2026, 1, 2)],
+        )
+    with pytest.raises(TypeError, match="non-empty strings"):
+        validator.run(
+            adjusted_prices={},
+            universe={""},
+            all_dates=[date(2026, 1, 1), date(2026, 1, 2)],
+        )
