@@ -33,6 +33,11 @@ visibility to private before paper use; do not treat artifact retention as an
 access-control mechanism. See the
 [GitHub artifact-access documentation](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts).
 
+**Canonical branch restriction:** paper sessions may be dispatched only from `main`.
+Development branches are intentionally excluded so experiments cannot create separate
+persisted paper-account histories. Use CI and test fixtures to validate branch changes;
+merge reviewed code before starting or continuing the canonical paper track.
+
 `QUANT_MARKET_DATA_API_KEY` is a market-data credential only. It is not a
 broker credential and never enables real-money routing.
 
